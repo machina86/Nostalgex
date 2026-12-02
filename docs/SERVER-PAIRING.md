@@ -1,0 +1,154 @@
+# Pairing contract and access policy
+
+Phase 1B domain foundation, not a live pairing API. `server/pairing.mjs` and
+`server/access-policy.mjs` are tested independently. The running service still
+exposes only status, reports pairing unavailable and accepts no credentials.
+The HTTP routes below are proposed integration points, not implemented endpoints.
+
+## Transport decision
+
+Support explicitly enabled LAN HTTP alongside optional trusted HTTPS. Require
+an explicit server opt-in and client acknowledgement before sending credentials
+over HTTP. The future setting is not wired into the current status-only service.
+
+- Trusted HTTPS: validate hostname, expiry and certificate chain. A trusted
+  certificate should not cause certificate warnings. Do not automatically accept
+  self-signed certificates, disable validation or fall back to HTTP after a TLS
+  failure. Certificates can be supplied through a configured TLS ingress; no
+  automatic certificate service is included in this slice.
+- LAN HTTP: allow a verified private effective peer address only, after opt-in.
+  The policy accepts RFC 1918 IPv4, IPv6 ULA and loopback, including mapped IPv4.
+  Public, unspecified, multicast and link-local peers are denied. This is a
+  deployment boundary, not encryption or proof of identity.
+- Routed private networks are supported. The client and server need not be on
+  the same subnet or VLAN. HTTP routing and firewall access to the selected TCP
+  port are required; direct media playback also needs access to the provider.
+  Broadcast discovery may not cross VLANs, so manual URL entry is mandatory.
+
+`transportAllowed` takes trusted connection context, not HTTP headers. An HTTP
+adapter must derive TLS from the actual socket or a validated TLS ingress, and
+derive the effective peer from the socket or explicitly trusted proxy chain.
+Checking only the backend's private Docker peer would incorrectly admit public
+traffic forwarded by nginx. Trusting arbitrary `X-Forwarded-For` or
+`X-Forwarded-Proto` headers would also bypass the boundary. Configure/validate
+ingress trust and strip forged forwarding headers before enabling pairing.
+Certificate validation belongs on the client/ingress, not in this address helper.
+
+Configured origins, Host validation, CSRF protection for browser administration,
+and DNS-rebinding defenses remain HTTP-adapter requirements. A private source
+address alone does not make a browser request trustworthy. Status/discovery may
+help find a candidate, but neither creates trust or authorizes a connection.
+After pairing, bind credentials to the persisted server identity and retain the
+chosen URL/transport. A name or IP change must not silently replace that identity.
+
+## Proposed pairing flow
+
+Use the device-code interaction pattern: a secret code stays on the requesting
+device, while a short human code is shown on the TV for approval on another
+device. This is a custom Nostalgex contract inspired by
+[RFC 8628](https://www.rfc-editor.org/rfc/rfc8628), not an OAuth implementation or
+a Plex authentication replacement.
+
+| Proposed operation | Boundary |
+|---|---|
+| `POST /api/v1/pairing/requests` | Validate transport, request size, origin where applicable, start rate/capacity and label. Return a secret device code, human code, expiry and polling interval. Client cannot request a role or library grant. |
+| `POST /api/v1/pairing/poll` | Secret code in request body, never URL. Return only pending/approved/denied and polling guidance, not other devices or provider metadata. |
+| `POST /api/v1/admin/pairing/approve` | Authenticate an administrator first, show/confirm the TV code and untrusted label safely, then independently resolve provider/library access. Approval alone is not provider-access proof. |
+| `POST /api/v1/admin/pairing/deny` | Administrator only; a device cannot deny another request using its human code. |
+| `POST /api/v1/pairing/token` | Consume an approved grant once and atomically issue/persist a scoped credential. This operation needs a durable transaction/recovery design before it is wired. |
+| Device management/revocation | Administrator only. Revoke a known device credential without rotating the server UUID or unrelated credentials. Device credentials never authorize administration. |
+
+The implemented manager uses 256-bit random device codes and eight-character
+human codes, keeps only their SHA-256 digests internally, expires requests after
+five monotonic minutes, bounds pending requests and starts to 32 per minute, and
+applies polling backoff. Limits are initial domain bounds, not device performance
+measurements. HTTP ingress needs its own per-peer/body/connection limits, plus
+short-code attempt limits after admin authentication. Current status-only body
+rejection is not a JSON pairing parser.
+
+`authorizeAdmin` defaults to deny and `resolveGrant` defaults to no verified
+scope. Both callbacks must be supplied by real adapters before deployment. Hook
+errors are replaced with generic policy errors rather than leaking provider/auth
+messages. If expiry, cancellation, denial or another approval occurs during a
+slow provider check, its eventual result cannot revive or overwrite the request.
+The device secret is required to consume a grant; the visible human code cannot
+retrieve it, and consumption cannot be replayed.
+
+Pending state is intentionally in memory and disappears on restart. The manager
+does not issue bearer tokens, write credentials, persist approvals or implement
+HTTP authentication. It must not be exposed directly as a complete auth system.
+In particular, `consume` removes a domain grant; production issuance needs to
+coordinate it with durable credential creation and handle a lost response or
+failed write explicitly. A restart must never resurrect a consumed request or
+revoked credential.
+
+## Provider and library authorization
+
+The scope shape validated by `validateAccessGrant` is:
+
+```text
+providerKind: plex | jellyfin | emby
+providerServerId: stable provider identity
+principalId: independently verified provider user identity
+libraryIds: explicit nonempty list of authorized native library IDs
+```
+
+Validation checks shape and defensively copies/freezes the scope; it does not
+verify a Plex/Jellyfin/Emby account. The `resolveGrant` adapter must independently
+establish the principal and library access. IDs supplied by the TV, a discovered
+provider server ID, a device label or a user simply clicking approve are not
+sufficient evidence. This slice uses fixture adapters only; no live provider
+access verifier exists yet. Accepting the common scope format does not establish
+headless support or equivalent authorization behavior for all three providers.
+
+After authenticating a device, the future HTTP adapter loads its durable grant
+and resolves the requested resource from server-owned metadata. `allowsLibraryRead`
+requires an exact match on provider kind, provider server, principal and library.
+It denies missing/invalid grants, different principals on the same server and
+same-named libraries on different servers. It does not infer access from a channel
+number or media key, and cannot establish authentication by itself.
+
+Enforce authorization before metadata serialization, not after a playback error.
+For combined guide/config/channel responses, every included library must be
+authorized or the response must be deliberately filtered/rebuilt within scope.
+Do not return an owner's full lineup simply because some playback items fail
+for a restricted account. Revision/cursor caches must be keyed by authorized
+scope as well as lineup/revision. Freshness, provider permission changes, revoked
+grants and scope revalidation require a defined policy before data endpoints ship.
+
+The server uses its own approved provider login; Roku retains its own playback
+login. Do not forward Roku credentials to a discovered server or put provider
+tokens into grants, discovery, guide DTOs, URLs or logs. The source of independent
+provider-access proof remains an integration decision, not a capability claimed
+by these domain helpers.
+
+## Remaining work before network pairing
+
+1. Implement a local, non-anonymous administrator bootstrap and authenticated
+   admin session boundary. Do not let the first remote caller claim the server.
+2. Define/implement provider-access verification with fixtures, then Plex tests;
+   resolve its identity binding without exporting device playback credentials.
+3. Add bounded durable credential storage, hashed high-entropy credentials,
+   expiry/revocation, serialized atomic issuance and recovery tests. Persisted
+   authorization must fail closed on corruption or incompatible format.
+4. Connect transport/ingress/origin checks, bounded JSON parsing, request/attempt
+   limits, redacted errors and explicit HTTP opt-ins. Test forged forwarding
+   headers, public peers and private peers on different subnets.
+5. Wire versioned pairing/device routes and the admin UI; retain unavailable
+   status until those prerequisites function. Only later enable Roku onboarding.
+
+The minimal public status contract is unchanged. Legacy web settings remain
+independent and do not bypass a future authenticated canonical-config service.
+
+## Validation
+
+`npm run test:server-pairing` tests private/routed transport policy, default HTTP
+denial, mapped IPv4/IPv6, cross-principal/server/library denial, scope mutation,
+default-deny callbacks, secret versus human code, replay, expiry, cancellation,
+polling backoff, capacity recovery and races during provider verification.
+The suite is part of `npm test` and the existing CI path filters. It uses no
+network, credentials or provider accounts. It does not prove ingress security,
+durable credential handling, real provider authorization or Roku behavior.
+
+References: [Roku TLS certificates](https://developer.roku.com/dev/docs/ifhttpagent)
+and [OWASP REST security](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).

@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-01 (server pairing domain and access-policy contract)
+
+**Shipped.** Nothing released or published. Local work on `feature/server-sync` after `dd7e51f6`.
+
+**Changed.** Added a pairing state machine and a provider/library read policy before exposing credential endpoints. Pairing uses separate secret and human codes, short expiry, polling backoff and bounded pending state; it denies by default without admin and provider-verification adapters. Cancellation, expiry and competing approvals cannot be overwritten by a slow provider response. Library reads require matching provider, server, principal and library, with defensive scope copies. The transport policy permits explicitly enabled HTTP from private addresses across routed subnets, plus trusted HTTPS. Network ingress must establish those facts; forwarded headers are not accepted as proof by the policy module.
+
+**Validation.** New offline policy suite: 112 checks covering transport, scope isolation, expiry/replay, cancellation, mutation, concurrency and capacity. Full `npm test` passed on Node 22.23.5, including existing status/shared-settings tests and golden checks. Public-data leak rules also passed for the new untracked files. No live pairing or hardware validation.
+
+**Half-done.** These are domain modules, not an exposed pairing service. Running status remains unchanged, pairing unavailable. Administrator bootstrap, durable credential issuance/revocation, real provider-access verification and HTTP/TLS ingress enforcement still need adapters. No provider credentials or client code changed.
+
+**Next.** Connect those adapters with failure/recovery tests before enabling network pairing or returning any library metadata.
+
 ## 2026-12-01 (optional server status foundation, local development)
 
 **Shipped.** Nothing released or published. Local branch `feature/server-sync`, based on `2a1b413`.
