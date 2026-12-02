@@ -1,6 +1,6 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 // Pairing domain only: no HTTP routes, credential issuance or durable store.
-import { randomBytes, randomInt, createHash } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID, createHash } from 'node:crypto';
 import { validateAccessGrant } from './access-policy.mjs';
 
 export class PairingError extends Error {
@@ -59,9 +59,9 @@ export function createPairingManager({
       const deviceCode = randomBytes(32).toString('base64url');
       let userCode;
       do { userCode = Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join(''); } while (userCodes.has(digest(userCode)));
-      const entry = { key: digest(deviceCode), userKey: digest(userCode), label: label.trim(), expiresAt: now() + 300, nextPoll: 0, interval: 5, state: 'pending' };
+      const entry = { requestId: randomUUID(), key: digest(deviceCode), userKey: digest(userCode), label: label.trim(), expiresAt: now() + 300, nextPoll: 0, interval: 5, state: 'pending' };
       requests.set(entry.key, entry); userCodes.set(entry.userKey, entry); starts.push(now());
-      return { deviceCode, userCode: userCode.slice(0, 4) + '-' + userCode.slice(4), expiresIn: 300, interval: 5 };
+      return { requestId: entry.requestId, deviceCode, userCode: userCode.slice(0, 4) + '-' + userCode.slice(4), expiresIn: 300, interval: 5 };
     },
     poll(deviceCode) {
       const entry = fromDevice(deviceCode);
@@ -76,7 +76,7 @@ export function createPairingManager({
     async approve(userCode, credential) {
       const entry = await forAdmin(userCode, credential);
       let grant;
-      try { grant = validateAccessGrant(await resolveGrant({ label: entry.label }, credential)); } catch { fail('provider_access_unverified'); }
+      try { grant = validateAccessGrant(await resolveGrant({ requestId: entry.requestId, label: entry.label }, credential)); } catch { fail('provider_access_unverified'); }
       // A slow provider request may finish after cancellation, expiry or another
       // admin decision. Never resurrect it or override the winning decision.
       current(entry);

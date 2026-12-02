@@ -8,6 +8,8 @@ The existing browser tuner and shared lineup continue to work independently.
 Phase 1B adds tested pairing/access-policy modules without enabling network
 pairing. Local administrator bootstrap and durable credential primitives are
 also available; see [credential storage](SERVER-CREDENTIALS.md).
+The [Plex verification and issuance adapters](SERVER-PAIRING-ADAPTERS.md) connect
+those internal modules; network pairing remains disabled.
 See [the pairing contract](SERVER-PAIRING.md) for the chosen LAN HTTP
 and trusted HTTPS policy, implementation boundaries and remaining adapters.
 

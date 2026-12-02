@@ -45,7 +45,9 @@ acquires exclusive access. The returned internal interface provides:
 |---|---|
 | `authenticate(secret)` | Identify a valid administrator or unexpired device. Returns role/ID and device expiry, never hashes or provider scope. |
 | `authorizeLibrary(secret, resource)` | Require a valid device credential, unexpired provider-access proof and the existing exact provider/server/principal/library policy. An admin token alone authorizes no provider data. |
+| `isAvailable()` / `isAdministratorId(id)` | Internal readiness and current-administrator generation checks for issuance coordination, not authentication endpoints. |
 | `issueVerifiedDevice(...)` | Privileged adapter operation after independent provider verification and approval. Persist a scoped credential and pairing replay receipt before returning its one-time secret. Not a public enrollment method. |
+| `discardIssuedDevice({ deviceId, token })` | Privileged issuance cleanup; remove only the just-issued credential matching both ID and secret, without requiring an administrator secret that may have rotated. |
 | `updateVerifiedGrant(...)` | Privileged provider-verifier refresh. Cannot change the provider, server or principal attached to an existing device. |
 | `listDevices(adminSecret)` | Administrator-only management metadata, without secrets/hashes/provider scope. |
 | `findIssuedDevice(adminSecret, deviceCode)` | Administrator-only lookup of a live pairing receipt to identify/revoke an unclaimed issuance; never returns its token. |
@@ -111,8 +113,9 @@ If a response is lost after persistence, a retry does not create another valid
 token or return the old plaintext. The future pairing adapter must explicitly
 handle that outcome, for example by revoking the unclaimed device and starting a
 new pairing. It must also coordinate the domain manager's one-use grant
-consumption with storage failure, restart and cancellation. Those HTTP issuance
-and recovery adapters are not implemented by adding this store.
+consumption with storage failure, restart and cancellation. The [internal issuance coordinator](SERVER-PAIRING-ADAPTERS.md) now handles
+these races and withholds credentials on failed cleanup. HTTP integration and
+operational recovery controls remain unimplemented.
 
 The existing pairing manager uses monotonic relative expiry; stored receipts use
 UTC Unix seconds. Carry the trusted original deadline across that boundary.

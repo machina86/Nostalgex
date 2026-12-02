@@ -160,6 +160,8 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     return operation;
   }
   return {
+    isAvailable() { return available(); },
+    isAdministratorId(id) { return available() && state.administrator.id === id; },
     authenticate(secret) { return available() ? identify(secret) : null; },
     authorizeLibrary(secret, resource) {
       if (!available()) return false;
@@ -169,10 +171,11 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     },
     // Internal verifier/issuance adapter only. This is NOT a public enrollment
     // method and does not turn a caller-provided grant into provider proof.
-    async issueVerifiedDevice({ deviceCode, pairingExpiresAt, label, grant, grantValidUntil, expiresIn = MAX_AGE }) {
+    async issueVerifiedDevice({ deviceCode, pairingExpiresAt, label, grant, grantValidUntil, expiresIn = MAX_AGE, administratorId }) {
       const verified = snapshotGrant(grant);
       return mutate((draft) => {
         const time = now();
+        if (administratorId !== undefined && administratorId !== draft.administrator.id) fail('admin_authorization_changed');
         if (typeof deviceCode !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(deviceCode) || !stamp(pairingExpiresAt)
             || pairingExpiresAt <= time || pairingExpiresAt > time + 300 || !labelValid(label)
             || !Number.isSafeInteger(expiresIn) || expiresIn < 1 || expiresIn > MAX_AGE) fail('invalid_issuance');
@@ -200,6 +203,15 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
       if (!available()) fail('credential_store_unavailable');
       requireAdmin(adminSecret, state);
       return state.devices.filter((d) => d.expiresAt > now()).map(({ id, label, createdAt, expiresAt, grantValidUntil }) => ({ id, label, createdAt, expiresAt, grantValidUntil }));
+    },
+    discardIssuedDevice({ deviceId, token: secret }) {
+      return mutate((draft) => {
+        const record = draft.devices.find((d) => d.id === deviceId);
+        if (!record) return false; // Already revoked/expired is already unusable.
+        if (!matches(secret, record.tokenHash, 'device')) fail('invalid_issued_credential');
+        draft.devices = draft.devices.filter((d) => d.id !== deviceId);
+        return true;
+      });
     },
     findIssuedDevice(adminSecret, deviceCode) {
       if (!available()) fail('credential_store_unavailable');

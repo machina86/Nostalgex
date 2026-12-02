@@ -76,9 +76,9 @@ retrieve it, and consumption cannot be replayed.
 
 Pending state is intentionally in memory and disappears on restart. The manager
 does not issue bearer tokens, write credentials, persist approvals or implement
-HTTP authentication. The separate [credential store](SERVER-CREDENTIALS.md) now
-provides local bootstrap and durable primitives; it is not yet wired to this
-manager or the HTTP service. It must not be exposed directly as a complete auth system.
+HTTP authentication. The separate [credential store](SERVER-CREDENTIALS.md) provides local bootstrap
+and durable primitives. The internal issuance coordinator now connects the
+manager to that store; the HTTP service remains separate and unchanged. It must not be exposed directly as a complete auth system.
 In particular, `consume` removes a domain grant; production issuance needs to
 coordinate it with durable credential creation and handle a lost response or
 failed write explicitly. A restart must never resurrect a consumed request or
@@ -97,10 +97,14 @@ libraryIds: explicit nonempty list of authorized native library IDs
 
 Validation checks shape and defensively copies/freezes the scope; it does not
 verify a Plex/Jellyfin/Emby account. The `resolveGrant` adapter must independently
-establish the principal and library access. IDs supplied by the TV, a discovered
+establish the principal and library access. The initial
+[Plex verifier and issuance coordinator](SERVER-PAIRING-ADAPTERS.md) now implement
+that internal boundary with fixture tests; sign-in-proof acquisition and live
+HTTP integration are still pending. IDs supplied by the TV, a discovered
 provider server ID, a device label or a user simply clicking approve are not
-sufficient evidence. This slice uses fixture adapters only; no live provider
-access verifier exists yet. Accepting the common scope format does not establish
+sufficient evidence. The Plex client can perform bounded verification calls when supplied a trusted
+request-bound proof, but only fixture fetches have been tested. There is no
+production proof-acquisition flow or live Plex validation yet. Accepting the common scope format does not establish
 headless support or equivalent authorization behavior for all three providers.
 
 After authenticating a device, the future HTTP adapter loads its durable grant
@@ -128,11 +132,12 @@ by these domain helpers.
 
 1. Local administrator bootstrap now exists; connect it to an authenticated
    admin session boundary. Do not let the first remote caller claim the server.
-2. Define/implement provider-access verification with fixtures, then Plex tests;
-   resolve its identity binding without exporting device playback credentials.
-3. Durable storage primitives now exist with hashing, expiry/revocation,
-   serialized atomic writes and recovery tests. Integrate issuance with pairing
-   consumption and define lost-response recovery before adding a token route.
+2. The request-bound Plex verifier now exists with fixture coverage. Implement
+   server-owned sign-in proof acquisition and validate real account/profile
+   behavior without exporting device playback credentials.
+3. The coordinator now connects manager consumption to durable issuance and
+   cleanup. Add protected routes and operational recovery controls for lost
+   replies or uncertain cleanup before exposing a token endpoint.
 4. Connect transport/ingress/origin checks, bounded JSON parsing, request/attempt
    limits, redacted errors and explicit HTTP opt-ins. Test forged forwarding
    headers, public peers and private peers on different subnets.

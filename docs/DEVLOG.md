@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-01 (Plex access verification and durable pairing issuance)
+
+**Shipped.** Nothing released or published. Credential/bootstrap work committed locally as `45cc9a75`; subsequent work remains on `feature/server-sync`.
+
+**Changed.** Added a request-bound Plex verifier and a coordinator between pairing policy and credential persistence. The verifier checks the account, registered server connection, server identity and selected video-library access without scanning items or returning provider tokens. Initial shared-lineup access requires the indexer's account because another account can have content restrictions within the same library. Pairing now carries an opaque request ID. The coordinator binds approval to the current administrator, preserves original deadlines and withholds/discards credentials when cancellation, expiry or rotation races a write. Failed cleanup is an error, not a successful cancellation. Pending writes stay within the request capacity bound.
+
+**Validation.** Fixture provider and actual temporary-store coordinator suites cover identity/origin mismatch, scope denial, bounded fetches, replay, write/cleanup failure, cancellation and rotation races. Plex verifier: 87 checks. Issuance coordinator: 79 checks using real temporary credential persistence. Final full `npm test` passed on Node 22.23.5 after aligning the resources host with the official documentation; prior pairing/credential/golden tests also passed. Public-data leak checks passed, including new untracked files. No live Plex requests or credentials.
+
+**Half-done.** Live pairing stays unavailable. Server-owned Plex proof acquisition, trusted ingress/origin enforcement, HTTP routes/admin UI and live account/profile validation are still pending. Existing status, browser and client behavior remain unchanged.
+
+**Next.** Implement per-request proof acquisition and protected route adapters before exposing pairing or any media metadata.
+
 ## 2026-12-01 (local administrator bootstrap and durable device credentials)
 
 **Shipped.** Nothing released or published. Pairing/access policy committed locally as `bb1100a8`; credential storage is subsequent work on `feature/server-sync`.

@@ -44,7 +44,7 @@ const options = { now: () => time, authorizeAdmin: async (credential) => credent
 const manager = createPairingManager(options);
 for (const label of ['', '  ', '\nTV', 'x'.repeat(65), 17]) throws(() => manager.begin({ label }), 'invalid_label');
 const pair = manager.begin({ label: 'Fixture TV', role: 'admin', grant: { libraryIds: ['restricted'] } });
-equal(Object.keys(pair).sort(), ['deviceCode', 'expiresIn', 'interval', 'userCode']);
+equal(Object.keys(pair).sort(), ['deviceCode', 'expiresIn', 'interval', 'requestId', 'userCode']);
 equal(pair.deviceCode.length, 43); equal(pair.userCode.length, 9);
 equal(pair.expiresIn, 300); equal(pair.interval, 5);
 equal(manager.poll(pair.deviceCode), { state: 'pending', interval: 5 });
