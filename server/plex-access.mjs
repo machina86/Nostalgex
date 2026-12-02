@@ -3,7 +3,7 @@
 // come only from a trusted server-owned, per-request sign-in-proof adapter.
 import { transportAllowed, validateAccessGrant } from './access-policy.mjs';
 
-import { PlexAccessError, createPlexJsonClient } from './plex-client.mjs';
+import { PlexAccessError, createPlexJsonClient, plexPrincipalId } from './plex-client.mjs';
 export { PlexAccessError } from './plex-client.mjs';
 const fail = (code) => { throw new PlexAccessError(code); };
 const id = (value) => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
@@ -40,7 +40,7 @@ export function createPlexAccessVerifier({
     if (!proof || proof.requestId !== requestId || !secret(proof.accountToken)
         || !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= now() || proof.expiresAt > now() + 300) fail('provider_proof_required');
     const account = await json('https://plex.tv/api/v2/user', proof.accountToken);
-    const principal = id(account?.uuid) ? account.uuid : Number.isSafeInteger(account?.id) && account.id > 0 ? String(account.id) : id(account?.id) ? account.id : '';
+    const principal = plexPrincipalId(account);
     // Same library can contain different content for restricted users. Until
     // per-principal indexing exists, only the verified indexer account is safe.
     if (principal !== configured.principalId) fail('provider_access_denied');

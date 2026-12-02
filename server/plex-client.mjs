@@ -4,6 +4,12 @@ export class PlexAccessError extends Error {
 }
 const fail = (code) => { throw new PlexAccessError(code); };
 
+// Match the existing account UUID/native-ID fallback in all trusted adapters.
+export function plexPrincipalId(account) {
+  const id = (v) => typeof v === 'string' && v.trim() === v && v.length > 0 && v.length <= 128 && !/[\x00-\x1f\x7f]/.test(v);
+  return id(account?.uuid) ? account.uuid : Number.isSafeInteger(account?.id) && account.id > 0 ? String(account.id) : id(account?.id) ? account.id : '';
+}
+
 // Internal HTTP primitive. Callers own the fixed/verified URL boundary.
 export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fetch }) {
   return async function json(url, token, { method = 'GET' } = {}) {

@@ -136,3 +136,9 @@ revocation, separate proof/token expiry, rotation, concurrent issuance, bounded
 state, invalid-state preservation, file permissions/symlinks, secret-free CLI
 output and fail-closed write errors. It runs on Linux and explicitly reports
 not-run elsewhere. No live accounts, network pairing or Roku are exercised.
+
+
+The separate [indexer provisioning/vault adapter](SERVER-INDEXER.md) now retains
+server-owned Plex credentials in encrypted state with an external key. Provider
+secrets are never added to this hash-only device/administrator store. Its internal
+setup and revalidation methods do not enable live authentication routes.

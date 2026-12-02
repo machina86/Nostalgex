@@ -101,7 +101,9 @@ closes the pairing coordinator and sign-in broker before the caller closes the
 credential store. Its configuration is trusted process input, not an HTTP body.
 It still requires an independently authenticated indexer profile; a configuration
 string is not evidence of that authentication. No indexer bootstrap/storage or
-HTTP administrator session is supplied by this assembly.
+HTTP administrator session is supplied by this assembly. Independent provisioning
+and an encrypted provider vault are implemented separately in
+[the indexer adapter](SERVER-INDEXER.md), with fixture validation only.
 
 ## Initial same-principal restriction
 
@@ -165,9 +167,9 @@ surface cleanup failures for operational recovery, not suppress them as success.
 
 ## What is still needed before enabling network pairing
 
-- Independent indexer authentication/provisioning and explicit browser
-  confirmation for the internal request-bound PIN flow. Durable provider-secret
-  storage and permission revalidation are separate from hash-only device state.
+- Connect the independent indexer setup/vault and internal revalidation worker to
+  protected routes and explicit browser confirmation. Deploy its separate key and
+  bind pairing/index access to the current verified profile generation.
 - Trusted TLS/effective-peer and proxy/origin enforcement, explicit private LAN
   HTTP opt-ins, bounded JSON parsing and per-peer/attempt limits. The address
   helper alone is not ingress enforcement.

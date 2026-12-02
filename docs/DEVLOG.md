@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-01 (independent Plex indexer profile)
+
+**Shipped.** Nothing released or published. Request-bound pairing proofs committed locally as `a5b2ec9a`; indexer provisioning remains on `feature/server-sync`.
+
+**Changed.** Added independent server indexer consent using the existing PIN and access-verification adapters. The account identity comes from Plex rather than a supplied indexer ID. Selected server identity, registered origin and video-library access are verified before saving. A separate AES-256-GCM vault retains the server-owned account token with a key outside the canonical data directory. Local initialization refuses existing files and never prints the key. Writes are serialized and synced, with authorization rechecked before and after persistence. Failed or uncertain writes disable the handle. Reopened profiles require provider revalidation before indexing; failed revalidation withholds previous readiness. An internal worker rechecks the existing identity/scope without a new PIN.
+
+**Validation.** Fixture tests cover protected files, encryption/token redaction, missing/wrong/tampered keys/state, server binding, canonical locking, CLI initialization, restart revalidation, scope denial and cancellation/expiry/rotation/shutdown races. The new suite passes 172 checks; prior verifier/PIN suites pass 87/158 checks. Full `npm test` passed on Node 22.23.5 on the final source, and public-data/diff checks passed, including all five new untracked files. No live Plex requests, real provider credentials or media were used.
+
+**Half-done.** The runtime still exposes status only. HTTP ingress/admin sessions/UI, separate deployment key mounts, scheduled permission refresh, generation binding to future indexes/paired clients and live account/profile tests remain unimplemented. No Docker, Roku, playback or scheduling code changed. Encryption does not protect against compromise of a host holding both data and key.
+
+**Next.** Connect protected ingress and administrator sessions, then provider setup routes/UI and deployment mounts. Preserve generation/authorization boundaries before enabling pairing or metadata.
+
 ## 2026-12-01 (server-owned Plex PIN proofs)
 
 **Shipped.** Nothing released or published. Prior verification/coordinator work committed locally as `8e96dbf5`; this batch remains on `feature/server-sync`.

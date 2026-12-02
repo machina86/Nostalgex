@@ -100,8 +100,8 @@ verify a Plex/Jellyfin/Emby account. The `resolveGrant` adapter must independent
 establish the principal and library access. The initial
 [Plex verifier and issuance coordinator](SERVER-PAIRING-ADAPTERS.md) now implement
 that internal boundary with fixture tests. A server-owned PIN proof broker is
-connected internally; independent indexer setup and live HTTP integration remain
-pending. IDs supplied by the TV, a discovered
+connected internally; [independent indexer setup](SERVER-INDEXER.md) also exists
+with encrypted persistence and revalidation. Live HTTP integration remains pending. IDs supplied by the TV, a discovered
 provider server ID, a device label or a user simply clicking approve are not
 sufficient evidence. The Plex client can perform bounded verification calls when supplied a trusted
 request-bound proof, but only fixture fetches have been tested. There is no
@@ -133,10 +133,10 @@ claimed by these domain helpers.
 
 1. Local administrator bootstrap now exists; connect it to an authenticated
    admin session boundary. Do not let the first remote caller claim the server.
-2. The request-bound Plex verifier and server-owned PIN proof broker now have
-   fixture coverage. Add independent indexer authentication/provisioning and
-   explicit browser confirmation; validate real account/profile behavior without
-   exporting device playback credentials.
+2. The verifier, PIN broker and independent indexer setup/vault have fixture
+   coverage. Connect the verified profile generation and explicit browser
+   confirmation; validate real account/profile behavior without exporting device
+   playback credentials.
 3. The coordinator now connects manager consumption to durable issuance and
    cleanup. Add protected routes and operational recovery controls for lost
    replies or uncertain cleanup before exposing a token endpoint.

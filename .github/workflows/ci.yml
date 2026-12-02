@@ -84,6 +84,7 @@ jobs:
               - 'scripts/server-credentials-smoke.mjs'
               - 'scripts/server-plex-access-smoke.mjs'
               - 'scripts/server-plex-signin-smoke.mjs'
+              - 'scripts/server-indexer-smoke.mjs'
               - 'scripts/server-pairing-service-smoke.mjs'
               - 'docker/40-config.sh'
               - '.github/workflows/ci.yml'
