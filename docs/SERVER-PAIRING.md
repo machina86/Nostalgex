@@ -76,7 +76,9 @@ retrieve it, and consumption cannot be replayed.
 
 Pending state is intentionally in memory and disappears on restart. The manager
 does not issue bearer tokens, write credentials, persist approvals or implement
-HTTP authentication. It must not be exposed directly as a complete auth system.
+HTTP authentication. The separate [credential store](SERVER-CREDENTIALS.md) now
+provides local bootstrap and durable primitives; it is not yet wired to this
+manager or the HTTP service. It must not be exposed directly as a complete auth system.
 In particular, `consume` removes a domain grant; production issuance needs to
 coordinate it with durable credential creation and handle a lost response or
 failed write explicitly. A restart must never resurrect a consumed request or
@@ -124,13 +126,13 @@ by these domain helpers.
 
 ## Remaining work before network pairing
 
-1. Implement a local, non-anonymous administrator bootstrap and authenticated
+1. Local administrator bootstrap now exists; connect it to an authenticated
    admin session boundary. Do not let the first remote caller claim the server.
 2. Define/implement provider-access verification with fixtures, then Plex tests;
    resolve its identity binding without exporting device playback credentials.
-3. Add bounded durable credential storage, hashed high-entropy credentials,
-   expiry/revocation, serialized atomic issuance and recovery tests. Persisted
-   authorization must fail closed on corruption or incompatible format.
+3. Durable storage primitives now exist with hashing, expiry/revocation,
+   serialized atomic writes and recovery tests. Integrate issuance with pairing
+   consumption and define lost-response recovery before adding a token route.
 4. Connect transport/ingress/origin checks, bounded JSON parsing, request/attempt
    limits, redacted errors and explicit HTTP opt-ins. Test forged forwarding
    headers, public peers and private peers on different subnets.

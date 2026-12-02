@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-01 (local administrator bootstrap and durable device credentials)
+
+**Shipped.** Nothing released or published. Pairing/access policy committed locally as `bb1100a8`; credential storage is subsequent work on `feature/server-sync`.
+
+**Changed.** Added local administrator bootstrap that writes a new mode-0600 secret file rather than printing a token or accepting a first remote administrator. The separate, versioned credential store is bound to the server UUID, stores token hashes, serializes atomic synced writes, and persists device revocation, credential expiry, provider grants and pairing replay receipts. Read authorization also requires a fresh verified grant; admin identity alone proves no provider access. A Linux abstract-socket lease rejects simultaneous cooperating writers in one network namespace and is released after a crash. Deployment still requires one backend per volume. Persistence errors disable the open store until it is reopened. No npm dependencies added.
+
+**Validation.** Credential behavior suite: 100 checks, including concurrent/repeated issuance, bootstrap/rotation, restart/revocation, scope expiry, malformed state, failed writes and process-crash lease recovery. Full `npm test` passed on Node 22.23.5, including the prior pairing/status checks and existing golden/documentation regressions. Public-data leak checks also passed for new untracked files.
+
+**Half-done.** The live status API is unchanged; pairing remains unavailable. The credential primitives are not public enrollment endpoints. Provider-access proof, pairing/credential transaction integration, ingress enforcement and authenticated routes remain pending. No production credentials generated.
+
+**Next.** Implement the provider-verification and issuance adapters before enabling the HTTP pairing surface.
+
 ## 2026-12-01 (server pairing domain and access-policy contract)
 
 **Shipped.** Nothing released or published. Local work on `feature/server-sync` after `dd7e51f6`.

@@ -81,6 +81,7 @@ jobs:
               - 'server/**'
               - 'scripts/server-mode-smoke.mjs'
               - 'scripts/server-pairing-smoke.mjs'
+              - 'scripts/server-credentials-smoke.mjs'
               - 'docker/40-config.sh'
               - '.github/workflows/ci.yml'
               - 'package.json'

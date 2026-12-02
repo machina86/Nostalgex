@@ -6,7 +6,9 @@ status service always reports `setup_required`, `ready: false` and no capabiliti
 The existing browser tuner and shared lineup continue to work independently.
 
 Phase 1B adds tested pairing/access-policy modules without enabling network
-pairing. See [the pairing contract](SERVER-PAIRING.md) for the chosen LAN HTTP
+pairing. Local administrator bootstrap and durable credential primitives are
+also available; see [credential storage](SERVER-CREDENTIALS.md).
+See [the pairing contract](SERVER-PAIRING.md) for the chosen LAN HTTP
 and trusted HTTPS policy, implementation boundaries and remaining adapters.
 
 ## Local development
