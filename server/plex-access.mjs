@@ -3,9 +3,8 @@
 // come only from a trusted server-owned, per-request sign-in-proof adapter.
 import { transportAllowed, validateAccessGrant } from './access-policy.mjs';
 
-export class PlexAccessError extends Error {
-  constructor(code) { super(code); this.code = code; }
-}
+import { PlexAccessError, createPlexJsonClient } from './plex-client.mjs';
+export { PlexAccessError } from './plex-client.mjs';
 const fail = (code) => { throw new PlexAccessError(code); };
 const id = (value) => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
 const secret = (value) => typeof value === 'string' && value.length > 0 && value.length <= 8192 && !/[\x00-\x20\x7f]/.test(value);
@@ -29,34 +28,7 @@ export function createPlexAccessVerifier({
     if (!id(clientId) || typeof getProof !== 'function' || typeof fetcher !== 'function') throw new Error('Invalid verifier');
   } catch { fail('invalid_provider_configuration'); }
 
-  async function json(url, token) {
-    let reader, response;
-    try {
-      const headers = { Accept: 'application/json', 'X-Plex-Client-Identifier': clientId };
-      if (token) headers['X-Plex-Token'] = token;
-      response = await fetcher(url, { headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
-      if ([401, 403, 498].includes(response.status)) fail('provider_auth_failed');
-      if (!response.ok || response.redirected || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) fail('provider_unavailable');
-      if (Number(response.headers.get('content-length')) > 512 * 1024) fail('provider_unavailable');
-      reader = response.body?.getReader();
-      if (!reader) fail('provider_unavailable');
-      const parts = []; let bytes = 0;
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        bytes += chunk.value.byteLength;
-        if (bytes > 512 * 1024) fail('provider_unavailable');
-        parts.push(Buffer.from(chunk.value));
-      }
-      return JSON.parse(Buffer.concat(parts).toString('utf8'));
-    } catch (error) {
-      if (error instanceof PlexAccessError) throw error;
-      fail('provider_unavailable');
-    } finally {
-      if (reader) { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-      else if (response?.body) await response.body.cancel().catch(() => {});
-    }
-  }
+  const json = createPlexJsonClient({ clientId, fetch: fetcher });
 
   return async function verify({ requestId }) {
     if (!id(requestId)) fail('provider_proof_required');

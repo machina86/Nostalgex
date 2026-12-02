@@ -4,14 +4,15 @@ These are internal adapters with fixture validation. They do not enable pairing
 routes, collect real sign-ins, change Roku onboarding or modify the status-only
 service. The previously implemented policy and credential modules are now
 connected by `server/pairing-service.mjs`; `server/plex-access.mjs` supplies the
-Plex verification client when a trusted proof-acquisition adapter is available.
+Plex verification client. `server/plex-signin.mjs` now acquires request-bound
+proofs, and `server/plex-pairing.mjs` connects these internal adapters.
 
 ## Plex verification boundary
 
 `createPlexAccessVerifier` takes trusted configuration: Plex server origin,
 machine identifier, the indexer's independently established Plex principal,
 selected native library IDs and a stable client identifier. It also takes
-`getProof(requestId)`, supplied by a future server-owned sign-in flow. That lookup
+`getProof(requestId)`, supplied by the server-owned PIN sign-in adapter. That lookup
 must return a short-lived record containing the same request ID, an account token
 obtained through that separate sign-in, and its original expiry. The verifier
 does not accept a token, target URL or account ID from a device's request body.
@@ -45,15 +46,62 @@ Requests send tokens only in headers, reject redirects, time out after five
 seconds each, require JSON and cap response bodies at 512 KiB. Authentication
 failures, unavailable/malformed providers and denied scope use generic typed
 errors; no response bodies, tokens or configured URLs are logged. No TLS bypass,
-video proxy, token refresh or sign-in UI is introduced. A proof can expire while
+video proxy, token refresh or browser sign-in UI is introduced. A proof can expire while
 requests run, in which case no grant is returned.
 
 The resources host follows the current documented canonical origin so token
 requests need no redirect. Existing browser/Roku callers are unchanged.
 
 Protocol references: [Plex API documentation](https://developer.plex.tv/pms/).
-The implementation follows the existing account/resources flow; adding a new
-Plex sign-in/token-refresh lifecycle is separate work.
+The implementation follows the existing account/resources flow. JWT migration
+and token refresh remain separate work.
+
+## Server-owned PIN proof acquisition
+
+`createPlexSignIn` takes the credential store, a trusted `requestContext` lookup,
+a stable Plex client identifier, and clocks. `start(requestId, adminSecret)`
+requires a current administrator and an undecided pairing request. It creates a
+strong PIN at the fixed `https://plex.tv/api/v2/pins?strong=true` endpoint, using
+the traditional token flow documented by Plex and already used by the existing
+clients. It returns an official `https://app.plex.tv/auth` authorization URL,
+remaining lifetime and polling interval. It accepts no redirect destination,
+provider token, target server or asserted identity from the caller.
+
+An eventual administrator UI must present and explicitly confirm the particular
+pairing request before opening that URL. The URL contains a temporary PIN and
+must not be logged, sent through discovery or exposed to unauthenticated callers.
+Provider consent alone does not approve the pairing. After consent, authenticated
+`poll` fetches that PIN ID at the fixed Plex origin, validates the matching ID and
+code, and returns only `pending` or `proof_ready` with remaining lifetime. The
+account token stays in memory and is available only to the private `getProof`
+callback. Proof acquisition does not establish the TV's local playback identity.
+
+There are at most 32 records including provider calls still in flight, and 32
+create attempts per monotonic minute, including cancelled/failed attempts.
+Provider polls have a five-second minimum interval, one operation per record and
+the shared five-second/512 KiB JSON limits. Native PIN expiry and original pairing
+UTC/monotonic deadlines cap the lifetime at five minutes; no poll extends it.
+Transient poll failures preserve the same PIN and backoff. Cancelled or invalid
+in-flight records occupy capacity until their requests finish, preventing a
+cancel/start loop from creating unlimited pending work.
+
+Records are checked before and after provider work and on private proof lookup.
+Cancellation, denial, expiry, administrator rotation, store failure and shutdown
+invalidate local proofs and prevent late responses from restoring them. Expired
+or invalid records are removed on subsequent operations, and close clears them.
+This clears local references; it neither securely erases JavaScript memory nor
+revokes an already-created Plex authorization at Plex. That remote authorization
+may require removal through Plex's authorized-device controls. No provider token
+is persisted by these adapters, and a process restart loses all pending proofs.
+
+`createPlexPairingAdapters` wires the PIN lookup to access verification and the
+pairing coordinator. It checks the proof again after metadata verification, so
+sign-in cancellation during a provider call cannot approve the request. It also
+closes the pairing coordinator and sign-in broker before the caller closes the
+credential store. Its configuration is trusted process input, not an HTTP body.
+It still requires an independently authenticated indexer profile; a configuration
+string is not evidence of that authentication. No indexer bootstrap/storage or
+HTTP administrator session is supplied by this assembly.
 
 ## Initial same-principal restriction
 
@@ -117,8 +165,9 @@ surface cleanup failures for operational recovery, not suppress them as success.
 
 ## What is still needed before enabling network pairing
 
-- A bounded server-owned Plex sign-in/proof lookup bound to the pending request,
-  with explicit browser confirmation and independent indexer authentication.
+- Independent indexer authentication/provisioning and explicit browser
+  confirmation for the internal request-bound PIN flow. Durable provider-secret
+  storage and permission revalidation are separate from hash-only device state.
 - Trusted TLS/effective-peer and proxy/origin enforcement, explicit private LAN
   HTTP opt-ins, bounded JSON parsing and per-peer/attempt limits. The address
   helper alone is not ingress enforcement.
@@ -134,6 +183,7 @@ continues reporting pairing unavailable and setup-required readiness.
 
 ```sh
 npm run test:server-plex-access
+npm run test:server-plex-signin
 npm run test:server-pairing-service
 npm run test:server-credentials
 npm run test:server-pairing
@@ -143,4 +193,6 @@ Verification uses fixture fetch responses only, including identity/resource/orig
 binding, same-principal scope, unavailable/oversized/malformed/redirecting providers
 and secret redaction. Coordinator tests use the actual temporary credential store
 and held writes/provider callbacks to exercise races, revocation after restart,
-cleanup failure and admin recovery. No production credentials or media are used.
+cleanup failure and admin recovery. The PIN suite additionally covers in-flight invalidation, polling backoff, native
+expiry, capacity/start-rate bounds, request separation, token redaction and the
+assembled PIN-to-durable-issuance flow. No production credentials or media are used.

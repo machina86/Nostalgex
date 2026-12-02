@@ -64,6 +64,14 @@ export function createPairingService({ credentials, resolveAccessProof = async (
       records.set(record.key, record); byHuman.set(record.human, record); byId.set(record.requestId, record);
       return request;
     },
+    // Trusted in-process proof adapter only; contains no device/human secrets.
+    requestContext(requestId) {
+      ready(); prune();
+      const record = byId.get(requestId);
+      if (!record || record.cancelled) return null;
+      return Object.freeze({ requestId: record.requestId, expiresAt: record.expiresAt, expiresMono: record.expiresMono,
+        state: record.issuing ? 'issuing' : record.approving ? 'approving' : record.proof ? 'approved' : 'pending' });
+    },
     poll(code) {
       const record = device(code);
       if (!record.issuing) return manager.poll(code);

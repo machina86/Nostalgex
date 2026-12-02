@@ -99,12 +99,13 @@ Validation checks shape and defensively copies/freezes the scope; it does not
 verify a Plex/Jellyfin/Emby account. The `resolveGrant` adapter must independently
 establish the principal and library access. The initial
 [Plex verifier and issuance coordinator](SERVER-PAIRING-ADAPTERS.md) now implement
-that internal boundary with fixture tests; sign-in-proof acquisition and live
-HTTP integration are still pending. IDs supplied by the TV, a discovered
+that internal boundary with fixture tests. A server-owned PIN proof broker is
+connected internally; independent indexer setup and live HTTP integration remain
+pending. IDs supplied by the TV, a discovered
 provider server ID, a device label or a user simply clicking approve are not
 sufficient evidence. The Plex client can perform bounded verification calls when supplied a trusted
 request-bound proof, but only fixture fetches have been tested. There is no
-production proof-acquisition flow or live Plex validation yet. Accepting the common scope format does not establish
+production sign-in UI or live Plex validation yet. Accepting the common scope format does not establish
 headless support or equivalent authorization behavior for all three providers.
 
 After authenticating a device, the future HTTP adapter loads its durable grant
@@ -125,16 +126,17 @@ grants and scope revalidation require a defined policy before data endpoints shi
 The server uses its own approved provider login; Roku retains its own playback
 login. Do not forward Roku credentials to a discovered server or put provider
 tokens into grants, discovery, guide DTOs, URLs or logs. The source of independent
-provider-access proof remains an integration decision, not a capability claimed
-by these domain helpers.
+provider-access proof is the separate internal PIN flow, not a capability
+claimed by these domain helpers.
 
 ## Remaining work before network pairing
 
 1. Local administrator bootstrap now exists; connect it to an authenticated
    admin session boundary. Do not let the first remote caller claim the server.
-2. The request-bound Plex verifier now exists with fixture coverage. Implement
-   server-owned sign-in proof acquisition and validate real account/profile
-   behavior without exporting device playback credentials.
+2. The request-bound Plex verifier and server-owned PIN proof broker now have
+   fixture coverage. Add independent indexer authentication/provisioning and
+   explicit browser confirmation; validate real account/profile behavior without
+   exporting device playback credentials.
 3. The coordinator now connects manager consumption to durable issuance and
    cleanup. Add protected routes and operational recovery controls for lost
    replies or uncertain cleanup before exposing a token endpoint.

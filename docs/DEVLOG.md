@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-01 (server-owned Plex PIN proofs)
+
+**Shipped.** Nothing released or published. Prior verification/coordinator work committed locally as `8e96dbf5`; this batch remains on `feature/server-sync`.
+
+**Changed.** Added an internal administrator-authenticated Plex PIN broker and assembly connecting it to access verification and durable pairing issuance. Each proof belongs to one pending request and administrator generation. Account tokens remain in process memory; callers receive an official authorization URL and token-free poll states. Original pairing and native PIN deadlines, polling backoff, capacity including in-flight calls and a start-rate limit bound the work. Cancellation during metadata verification is checked before approval. The verifier and PIN broker now share the existing bounded JSON client instead of duplicating it.
+
+**Validation.** The new fixture suite passes 158 checks covering request isolation, token redaction, malformed/provider failures, cancellation/rotation/expiry/shutdown races, limits and the assembled flow using actual temporary credential persistence. Existing verifier and coordinator suites pass 87 and 79 checks. Full `npm test` passed on Node 22.23.5; the targeted PIN suite was repeated after making shutdown drain both adapters on error. Public-data checks passed, including the four new untracked files. No live Plex account or provider calls.
+
+**Half-done.** Runtime remains status-only with pairing unavailable. Independent indexer authentication/provisioning, secure provider-secret storage, protected HTTP ingress, administrator sessions/UI and live profile validation are still needed. Traditional Plex tokens match the existing clients; JWT refresh is not implemented. Local cancellation does not revoke a Plex authorization remotely.
+
+**Next.** Establish the authenticated indexer profile, then connect protected routes and explicit browser approval. Keep media metadata and pairing unavailable until those boundaries are complete.
+
 ## 2026-12-01 (Plex access verification and durable pairing issuance)
 
 **Shipped.** Nothing released or published. Credential/bootstrap work committed locally as `45cc9a75`; subsequent work remains on `feature/server-sync`.
