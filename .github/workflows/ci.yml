@@ -78,6 +78,9 @@ jobs:
               - 'scripts/filter-golden.json'
               - 'scripts/rating-golden.json'
             config:
+              - 'server/**'
+              - 'scripts/server-mode-smoke.mjs'
+              - 'docker/40-config.sh'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'package-lock.json'
@@ -147,6 +150,8 @@ jobs:
               - 'scripts/build-bundles.mjs'
               - 'scripts/site-media.mjs'
             docker:
+              - 'server/**'
+              - 'scripts/server-mode-docker-smoke.mjs'
               - '.github/workflows/ci.yml'
               - '.github/workflows/docker.yml'
               - 'Dockerfile'
@@ -339,6 +344,18 @@ jobs:
           tags: nostalgex:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build optional status service
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          load: true
+          push: false
+          tags: nostalgex-server:ci
+
+      - name: Optional status service and nginx integration
+        run: node scripts/server-mode-docker-smoke.mjs
 
       - name: Run and probe
         run: |

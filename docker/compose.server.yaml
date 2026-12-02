@@ -1,0 +1,35 @@
+# Experimental Phase 1A: status/identity only, no device synchronization yet.
+# From the repository root:
+# docker compose -f docker/compose.yaml -f docker/compose.server.yaml up --build -d
+services:
+  nostalgex:
+    # Build the matching nginx entrypoint; the released image lacks this routing.
+    image: nostalgex:server-mode-dev
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      NOSTALGEX_SERVER_MODE: "on"
+    depends_on:
+      nostalgex-server:
+        condition: service_healthy
+
+  nostalgex-server:
+    image: nostalgex-server:dev
+    build:
+      context: ..
+      dockerfile: docker/server.Dockerfile
+    environment:
+      NOSTALGEX_SERVER_MODE: "on"
+    # No host port: only nginx exposes the minimal public status endpoint.
+    read_only: true
+    volumes:
+      - nostalgex-server-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  nostalgex-server-data:

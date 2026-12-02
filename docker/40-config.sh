@@ -47,6 +47,40 @@ mkdir -p /tmp/nostalgex
 printf '{"tunerVersion":"%s","musicLookups":false,"enrichment":%s}\n' "$version" "$enrichment" \
   > /tmp/nostalgex/config.json
 
+# Optional backend routing. The ordinary image remains static unless explicitly on.
+# Fixed internal service name: no environment value is interpolated into nginx code.
+rm -f /tmp/nostalgex/server.conf
+case "${NOSTALGEX_SERVER_MODE:-off}" in
+  off) ;;
+  on)
+    cat > /tmp/nostalgex/server.conf <<'CONF'
+location ^~ /api/ {
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $nostalgex_api http://nostalgex-server:8090;
+    proxy_pass $nostalgex_api;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+    proxy_send_timeout 5s;
+    client_max_body_size 1k;
+    proxy_intercept_errors on;
+    error_page 502 504 =503 @nostalgex_api_unavailable;
+}
+location @nostalgex_api_unavailable {
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    return 503 '{"error":{"code":"server_unavailable"}}';
+}
+CONF
+    ;;
+  *)
+    echo "$0: NOSTALGEX_SERVER_MODE must be on or off." >&2
+    exit 1
+    ;;
+esac
+
 # The shared lineup: one location for one file, written only when it can work. A nginx
 # without the WebDAV module (the PUT) would refuse to start on the directive, so it is
 # checked here and the location is simply left out.

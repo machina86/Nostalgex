@@ -1,0 +1,11 @@
+# Optional status service. No npm install, provider credentials or web assets.
+FROM node:22-alpine
+WORKDIR /app
+COPY server/ ./server/
+COPY LICENSE ./LICENSE
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:8090/api/v1/status').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+CMD ["node", "server/index.mjs"]

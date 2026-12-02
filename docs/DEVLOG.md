@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-01 (optional server status foundation, local development)
+
+**Shipped.** Nothing released or published. Local branch `feature/server-sync`, based on `2a1b413`.
+
+**Changed.** Added an optional Node status service and a Compose override because the Docker tuner currently has no backend process. `GET /api/v1/status` exposes a persisted UUID, display name, API version, UTC seconds and explicit setup-required readiness. Identity creation is atomic and refuses corrupt or unsupported saved state instead of silently changing identity. The service has bounded requests, no media/configuration routes and no pairing capability. The default nginx deployment stays static; explicit opt-in adds API proxy routing and a separate data volume. Backend outage returns an API 503 while static web pages remain available. No dependency additions.
+
+**Validation.** Full `npm test` passed in Node 22.23.5; the older host 22.13.1 failed an unchanged weather test because its timezone data lacks America/Coyhaique, reproduced on the untouched baseline. Shared-lineup browser regression: 55 checks. API/identity/entrypoint smoke: 65 checks. Existing shared-settings smoke: 84 checks. Self-host build passed. Docker web/backend builds, merged Compose validation and 20 real nginx/backend integration checks passed, including container recreation, non-root/read-only operation, disabled mode and backend outage. No Roku, tvOS, provider playback or discovery behavior changed or physically tested.
+
+**Half-done.** This is status/identity only, not working server synchronization. Pairing, authorization, indexing, canonical configuration, scheduling and client integration remain unimplemented. No credentials are accepted or distributed.
+
+**Next.** Define the pairing transport and provider-access boundary before implementing authenticated resources.
+
 ## 2026-12-01 (web + Docker 1.0.25: OPEN ON WEATHER, the screen awake on CH 299 and cleaner subtitles, released as tuner-v1.0.25)
 
 **Why.** Chad, 2026-12-01: "open on weather should also be built on the other platforms" (N-100), and the Apple TV's #343 fix keeps the screen awake over CH 299 (N-099). The web plays the weather music through an `<audio>` element and nothing held a wake lock.

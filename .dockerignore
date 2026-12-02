@@ -22,6 +22,11 @@ public/*
 !public/weather/
 !scripts/
 !docker/
+# Optional backend source only; private planning remains excluded.
+!server/
+server/*
+!server/*.mjs
+!LICENSE
 scripts/devtools/
 scripts/.lineup-tmp.html
 **/.env*
