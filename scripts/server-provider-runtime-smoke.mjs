@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+// Real disposable vault/credentials/runtime; provider network replies are fixtures.
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
+import { initializeProviderVault, openProviderVault } from '../server/provider-vault.mjs';
+import { createPlexProfileRevalidator } from '../server/plex-profile.mjs';
+import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
+import { createServerRuntime, readRuntimeConfiguration } from '../server/runtime.mjs';
+
+const temporary = await mkdtemp(join(tmpdir(), 'nx-provider-runtime-')), fixtures = [], gates = [];
+let checks = 0, serial = 0, runtime;
+const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
+const rejects = async (fn, codes) => { await assert.rejects(async () => fn(), (e) => !codes || codes.includes(e.code)); checks++; };
+function gate() { let release; const wait = new Promise((done) => { release = done; }); const g = { wait, release }; gates.push(g); return g; }
+const origin = 'http://nostalgex.example.test:8080';
+const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+async function fixture(seed = true) {
+  let time = 1800000000, mono = 0;
+  const directory = join(temporary, 'data-' + serial++), keyFile = directory + '.key', tokenFile = directory + '.admin';
+  const now = () => time, monotonicNow = () => mono;
+  await bootstrapAdministrator({ dataDirectory: directory, tokenFile, now });
+  const secret = (await readFile(tokenFile, 'utf8')).trim(), credentials = await openCredentialStore({ dataDirectory: directory, now });
+  await initializeProviderVault({ dataDirectory: directory, keyFile });
+  let vault = await openProviderVault({ dataDirectory: directory, keyFile, now });
+  if (seed) await vault.saveVerifiedProfile({ accountToken: 'fixture-provider-token', allowLanHttp: false, clientId: 'client-fixture',
+    grant: { providerKind: 'plex', providerServerId: 'server-fixture', principalId: 'principal-fixture', libraryIds: ['1'] },
+    serverUrl: 'https://media.example.test:32400', verifiedAt: time, verifiedUntil: time + 300 }, { authorize: () => true });
+  await vault.close(); vault = await openProviderVault({ dataDirectory: directory, keyFile, now });
+  const f = { directory, keyFile, secret, credentials, vault, now, monotonicNow, mode: 'ok', calls: [], timers: new Map(),
+    advance(seconds) { time += seconds; mono += seconds; }, wall(seconds) { time += seconds; }, monotonic(seconds) { mono += seconds; },
+    async fetch(url, options) {
+      f.calls.push({ url, options });
+      if (f.hook) await f.hook(url, options);
+      if (f.mode === 'outage') return response({}, 503);
+      if (f.mode === 'revoked') return response({}, 401);
+      const path = new URL(url).pathname;
+      if (path === '/api/v2/user') return response({ uuid: 'principal-fixture' });
+      if (path === '/api/v2/resources') return response([{ clientIdentifier: 'server-fixture', provides: 'server', accessToken: 'fixture-resource-token', connections: [{ uri: 'https://media.example.test:32400' }] }]);
+      if (path === '/identity') return response({ MediaContainer: { machineIdentifier: 'server-fixture' } });
+      if (path === '/library/sections') return response({ MediaContainer: { Directory: f.mode === 'restricted' ? [] : [{ key: '1', type: 'movie' }] } });
+      throw new Error('Unexpected fixture request');
+    },
+    env: { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
+      NOSTALGEX_SERVER_DATA_DIR: directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin]),
+      NOSTALGEX_PROVIDER_MODE: 'on', NOSTALGEX_PROVIDER_KEY_FILE: keyFile },
+  };
+  fixtures.push(f); return f;
+}
+function maintenance(f, vault = f.vault) {
+  const revalidator = createPlexProfileRevalidator({ credentials: f.credentials, vault, fetch: f.fetch, now: f.now, monotonicNow: f.monotonicNow });
+  const worker = createProviderMaintenance({ vault, revalidator, now: f.now, monotonicNow: f.monotonicNow,
+    setTimer(fn, ms) { const timer = { fn, due: f.monotonicNow() + ms / 1000, unref() {} }; f.timers.set(timer, timer); return timer; },
+    clearTimer(timer) { f.timers.delete(timer); },
+  });
+  f.worker = worker;
+  f.fire = async () => { const timer = [...f.timers.values()][0]; assert.ok(timer); f.timers.delete(timer);
+    f.advance(Math.max(0, timer.due - f.monotonicNow())); timer.fn(); return worker.start(); };
+  return worker;
+}
+async function runtimeFor(f) {
+  await f.vault.close(); await f.credentials.close();
+  runtime = await createServerRuntime({ env: f.env, fetch: f.fetch });
+  runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
+}
+function ask(path, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: runtime.server.address().port, path, method, agent: false,
+      headers: { Host: 'nostalgex.example.test:8080', Origin: origin, ...headers } }, (res) => {
+      let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(text), text }));
+    }); req.on('error', reject); req.end(body);
+  });
+}
+async function login(f) {
+  const result = await ask('/api/v1/admin/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ administratorSecret: f.secret }) });
+  equal(result.status, 201); return { Cookie: result.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': result.body.csrfToken };
+}
+try {
+  const empty = await fixture(false), emptyWorker = maintenance(empty);
+  equal(await emptyWorker.start(), { state: 'not_configured', verificationRequired: true, retryIn: null });
+  equal(empty.calls.length, 0); equal(empty.timers.size, 0);
+  await rejects(() => emptyWorker.refresh(), ['provider_not_configured']);
+  const f = await fixture(), worker = maintenance(f);
+  equal(f.vault.getVerifiedProfile(), null); equal((await worker.start()).state, 'verified');
+  equal(f.calls.length, 4); equal(f.timers.size, 1); equal(worker.status().retryIn, 120);
+  await worker.start(); equal(f.calls.length, 4); // Start is idempotent, no extra worker.
+  await rejects(() => worker.refresh(), ['provider_retry_later']);
+  const initialGeneration = f.vault.getVerifiedProfile().generation;
+  await f.fire(); equal(worker.status().state, 'verified'); equal(f.vault.getVerifiedProfile().generation === initialGeneration, false);
+  f.mode = 'outage';
+  for (const delay of [15, 30, 60, 120, 240, 300, 300]) {
+    await f.fire(); equal(worker.status(), { state: 'provider_unavailable', verificationRequired: true, retryIn: delay });
+    equal(f.vault.getVerifiedProfile(), null); equal(f.timers.size, 1);
+  }
+  f.mode = 'ok'; await f.fire(); equal(worker.status().state, 'verified'); equal(worker.status().retryIn, 120);
+  f.advance(120); const entered = gate(), held = gate();
+  f.hook = async () => { entered.release(); await held.wait; };
+  equal(worker.refresh().state, 'verifying'); equal(f.vault.getVerifiedProfile(), null);
+  await entered.wait; await rejects(() => worker.refresh(), ['provider_verifying']); held.release(); await worker.start(); f.hook = undefined;
+  equal(f.timers.size, 1); equal(worker.status().state, 'verified');
+  f.advance(301); equal(worker.status().state, 'verification_required'); equal(f.vault.getVerifiedProfile(), null);
+  await f.fire(); equal(worker.status().state, 'verified');
+
+  for (const mode of ['revoked', 'restricted']) {
+    f.mode = mode; await f.fire(); equal(worker.status(), { state: 'authorization_required', verificationRequired: true, retryIn: 60 });
+    equal(f.timers.size, 0); equal(f.vault.getVerifiedProfile(), null);
+    await rejects(() => worker.refresh(), ['provider_retry_later']);
+    f.advance(60); f.mode = 'ok'; equal(worker.refresh().state, 'verifying'); await worker.start(); equal(worker.status().state, 'verified');
+  }
+  const publicText = JSON.stringify(worker.status());
+  for (const hidden of [f.secret, 'fixture-provider-token', 'principal-fixture', 'server-fixture', 'media.example.test', 'generation', 'grant']) equal(publicText.includes(hidden), false);
+
+  const bad = await fixture();
+  const badVault = { ...bad.vault, saveVerifiedProfile: (profile, options) => bad.vault.saveVerifiedProfile(profile, { authorize: (phase) => phase !== 'after' && options.authorize(phase) }) };
+  const brokenWorker = maintenance(bad, badVault); equal((await brokenWorker.start()).state, 'storage_unavailable');
+  equal(bad.timers.size, 0); await rejects(() => brokenWorker.close(), ['provider_cleanup_required']);
+
+  const closing = await fixture(), closeEntered = gate(), closeHeld = gate();
+  closing.hook = async () => { closeEntered.release(); await closeHeld.wait; };
+  const closeWorker = maintenance(closing), starting = closeWorker.start(); await closeEntered.wait;
+  const closePromise = closeWorker.close(); equal(closeWorker.close(), closePromise); closeHeld.release(); await closePromise; await starting;
+  equal(closeWorker.status().state, 'stopped'); equal(closing.vault.getVerifiedProfile(), null); equal(closing.timers.size, 0);
+  equal(closing.calls.length, 1); // Do not start further provider calls after shutdown.
+  for (const clock of ['utc', 'monotonic']) {
+    const g = await fixture(), w = maintenance(g); await w.start();
+    if (clock === 'utc') g.wall(-1); else g.monotonic(-1); equal(w.status().state, 'clock_unavailable'); equal(g.vault.getVerifiedProfile(), null);
+    await rejects(() => w.refresh(), ['provider_unavailable']); equal(g.timers.size, 0);
+  }
+
+  for (const extra of [{ NOSTALGEX_ADMIN_MODE: 'off' }, { NOSTALGEX_PROVIDER_MODE: 'yes' }, { NOSTALGEX_PROVIDER_KIND: 'jellyfin' },
+    { NOSTALGEX_PROVIDER_KEY_FILE: 'relative.key' }, { NOSTALGEX_PROVIDER_KEY_FILE: undefined }]) {
+    assert.throws(() => readRuntimeConfiguration({ ...f.env, ...extra })); checks++;
+  }
+  const missing = await fixture(false); await missing.vault.close(); await missing.credentials.close();
+  await rename(missing.keyFile, missing.keyFile + '.saved');
+  await rejects(() => createServerRuntime({ env: missing.env, fetch: missing.fetch }));
+  const checkStore = await openCredentialStore({ dataDirectory: missing.directory }); await checkStore.close(); checks++;
+  await rename(missing.keyFile + '.saved', missing.keyFile);
+
+  const unconfigured = await fixture(false); await runtimeFor(unconfigured);
+  const headers = await login(unconfigured), path = '/api/v1/admin/provider/status';
+  equal((await ask(path)).status, 401);
+  equal((await ask(path, { headers: { Cookie: headers.Cookie } })).status, 403);
+  equal((await ask(path, { headers })).body, { state: 'not_configured', verificationRequired: true, retryIn: null });
+  equal((await ask('/api/v1/admin/provider/revalidate', { method: 'POST', headers })).status, 409);
+  equal((await ask(path + '?credential=fixture', { headers })).status, 400);
+  equal((await ask(path, { method: 'POST', headers })).headers.allow, 'GET');
+  equal((await ask(path, { headers: { ...headers, 'Content-Length': '2' }, body: '{}' })).status, 413);
+  equal(unconfigured.calls.length, 0);
+  await runtime.close(); runtime = undefined;
+
+  const seeded = await fixture(); await runtimeFor(seeded);
+  equal(seeded.calls.length, 4); const seededHeaders = await login(seeded);
+  const actual = await ask(path, { headers: seededHeaders }); equal(actual.body.state, 'verified'); equal(actual.headers['cache-control'], 'no-store');
+  for (const hidden of ['fixture-provider-token', 'principal-fixture', 'media.example.test']) equal(actual.text.includes(hidden), false);
+  equal((await ask('/api/v1/admin/provider/revalidate', { method: 'POST', headers: seededHeaders })).status, 429);
+  const status = await ask('/api/v1/status'); equal(status.body.pairing.available, false); equal(status.body.capabilities, []); equal(status.body.readiness.ready, false);
+  await runtime.close(); runtime = undefined;
+  const reopened = await openProviderVault({ dataDirectory: seeded.directory, keyFile: seeded.keyFile });
+  equal(reopened.getVerifiedProfile(), null); equal(reopened.readForRevalidation().grant.libraryIds, ['1']); await reopened.close();
+
+  // Revoked provider consent must not prevent a local administrator logging in
+  // to inspect the recovery state. No old profile becomes verified on failure.
+  const revoked = await fixture(); revoked.mode = 'revoked'; await runtimeFor(revoked);
+  const recoveryHeaders = await login(revoked);
+  const recovery = await ask(path, { headers: recoveryHeaders });
+  equal(recovery.status, 200); equal(recovery.body.state, 'authorization_required'); equal(recovery.body.verificationRequired, true);
+  equal((await ask('/api/v1/status')).body.readiness.ready, false);
+  await runtime.close(); runtime = undefined;
+  console.log(`server-provider-runtime smoke: ${checks} checks passed (refresh/backoff, real vault/runtime, fixture provider, protected status)`);
+} finally {
+  for (const g of gates) g.release();
+  await runtime?.close();
+  for (const f of fixtures) { await f.worker?.close().catch(() => {}); await f.vault.close(); await f.credentials.close(); }
+  await rm(temporary, { recursive: true, force: true });
+}

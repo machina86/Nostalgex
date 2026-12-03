@@ -89,8 +89,9 @@ failures expire the expected cookie. Internal errors map to a generic 503.
 ## Integration still required
 
 The optional runtime mounts the adapter after explicit ingress configuration and
-local credential provisioning. Provider-vault key mounts, refresh/revalidation lifecycle, protected
-setup/pairing routes and browser UI remain separate pending work. A public status
+local credential provisioning. Separate [provider runtime opt-in](SERVER-PROVIDER-RUNTIME.md)
+now supplies key mounts, refresh/revalidation and protected maintenance operations.
+New-consent setup/pairing routes and browser UI remain pending. A public status
 response must not become a session or pairing capability claim.
 
 The manager exposes `authorize(input, { mutation: true })` for future protected

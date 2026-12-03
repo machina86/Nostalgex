@@ -1,0 +1,15 @@
+# Add after compose.yaml, compose.server.yaml and compose.admin.yaml.
+# Provision the external key directory as backend UID1000 before startup.
+services:
+  nostalgex-server:
+    environment:
+      NOSTALGEX_PROVIDER_MODE: "on"
+      NOSTALGEX_PROVIDER_KIND: "plex"
+      NOSTALGEX_PROVIDER_KEY_FILE: /run/nostalgex-provider/provider.key
+    volumes:
+      - type: bind
+        source: "${NOSTALGEX_PROVIDER_KEY_DIR:?Set an absolute private key directory outside the repository}"
+        target: /run/nostalgex-provider
+        read_only: true
+        bind:
+          create_host_path: false

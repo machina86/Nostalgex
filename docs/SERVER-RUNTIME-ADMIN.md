@@ -84,8 +84,9 @@ The CLI prints a generic result, never the secret. It refuses existing state or
 output rather than overwriting either. An uncertain bootstrap failure may leave
 an output file; inspect it privately before any retry. The runtime does not mount
 or retain that plaintext output. nginx never receives the backend volume or the
-secret file. Future provider-vault keys require a different private mount and
-provisioning procedure; they are not wired by this overlay.
+secret file. The separate [provider runtime overlay](SERVER-PROVIDER-RUNTIME.md)
+adds the private key mount and vault lifecycle; the administration overlay alone
+does not open provider secrets.
 
 The JSON [session contract](SERVER-ADMIN-SESSIONS.md) is available at
 `/api/v1/admin/session`: POST login, GET current session and DELETE with CSRF proof
@@ -126,6 +127,6 @@ only test containers/network/volume; local images and build cache remain.
 No provider account, physical Roku, actual TLS certificate, external routing or
 real network migration was tested. The tested
 [session-aware provider authorization hooks](SERVER-ADMIN-AUTHORIZATION.md) are
-now available internally. Next integrate separate vault-key deployment and startup revalidation with
-bounded refresh/recovery, then protected provider setup/pairing UI. Keep pairing
-unavailable and metadata inaccessible until those checks operate together.
+now available internally. The separate [provider runtime](SERVER-PROVIDER-RUNTIME.md)
+now supplies key deployment, startup revalidation and bounded refresh/recovery.
+Protected provider setup/pairing UI and current scope binding remain pending.

@@ -1,12 +1,19 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 // Provider-independent runtime. Never bootstrap credentials from a network call.
 import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, isAbsolute } from 'node:path';
 import { createStatusServer } from './server.mjs';
 import { createIngressPolicy } from './ingress.mjs';
 import { openCredentialStore } from './credentials.mjs';
 import { createAdminSessions } from './admin-sessions.mjs';
 import { createAdminSessionHandler } from './admin-session-http.mjs';
+import { openProviderVault } from './provider-vault.mjs';
+import { createPlexProfileRevalidator } from './plex-profile.mjs';
+import { createProviderMaintenance } from './provider-maintenance.mjs';
+import { createProviderMaintenanceHandler } from './provider-http.mjs';
+
+// Provider selection is confined to composition; refresh policy is generic.
+const providerFactories = Object.freeze({ plex: createPlexProfileRevalidator });
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -35,13 +42,27 @@ export function readRuntimeConfiguration(env = process.env) {
     if (origins.some((value) => value.startsWith('http:')) && !allowLanHttp) throw new Error('LAN HTTP opt-in required');
     if (origins.some((value) => value.startsWith('https:')) && !trustedProxyAddresses.length) throw new Error('TLS ingress required');
   }
-  return { dataDirectory, name, ingress };
+  let provider = null;
+  if (flag(env.NOSTALGEX_PROVIDER_MODE)) {
+    const kind = env.NOSTALGEX_PROVIDER_KIND || 'plex', keyFile = env.NOSTALGEX_PROVIDER_KEY_FILE;
+    if (!ingress || !Object.hasOwn(providerFactories, kind) || typeof keyFile !== 'string' || !isAbsolute(keyFile)
+        || keyFile.length > 4096 || /[\x00-\x1f\x7f]/.test(keyFile)) throw new Error('Invalid provider runtime configuration');
+    provider = { kind, keyFile };
+  }
+  return { dataDirectory, name, ingress, provider };
 }
 
-export async function createServerRuntime({ env = process.env } = {}) {
+export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, server, closePromise, closing = false;
   const pending = new Set();
+  async function closeStores() {
+    const results = [];
+    for (const close of [() => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
+      try { await close(); } catch (error) { results.push(error); }
+    }
+    if (results.length) throw new Error('Provider storage cleanup required');
+  }
   try {
     let handler;
     if (config.ingress) {
@@ -53,13 +74,23 @@ export async function createServerRuntime({ env = process.env } = {}) {
       credentials = await openCredentialStore({ dataDirectory: config.dataDirectory });
       sessions = createAdminSessions({ credentials });
       const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
+      let providerHandler;
+      if (config.provider) {
+        const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
+        if (!info.isFile()) throw new Error('Local provider vault provisioning required');
+        vault = await openProviderVault({ dataDirectory: config.dataDirectory, keyFile: config.provider.keyFile });
+        const revalidator = providerFactories[config.provider.kind]({ credentials, vault, fetch });
+        maintenance = createProviderMaintenance({ vault, revalidator });
+        await maintenance.start(); // Failure withholds verification but leaves admin recovery available.
+        providerHandler = createProviderMaintenanceHandler({ ingress: config.ingress, sessions, maintenance });
+      }
       handler = (request, response) => {
         if (closing) {
           response.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close' });
           response.end('{"error":{"code":"server_unavailable"}}\n');
           return true;
         }
-        const operation = sessionHandler(request, response);
+        const operation = Promise.resolve(providerHandler?.(request, response) || sessionHandler(request, response));
         pending.add(operation);
         operation.then(() => pending.delete(operation), () => pending.delete(operation));
         return operation;
@@ -72,6 +103,9 @@ export async function createServerRuntime({ env = process.env } = {}) {
         if (!closePromise) {
           closing = true;
           sessions?.close(); // Invalidate before draining login bodies.
+          // Stop timers/provider decisions before waiting for HTTP bodies.
+          const providerStop = maintenance?.close();
+          providerStop?.catch(() => {}); // Report below after all resources drain.
           closePromise = (async () => {
             const timer = setTimeout(() => server.closeAllConnections(), 5000);
             timer.unref();
@@ -80,7 +114,7 @@ export async function createServerRuntime({ env = process.env } = {}) {
                 if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error); else resolve();
               }));
               await Promise.allSettled([...pending]);
-            } finally { clearTimeout(timer); await credentials?.close(); }
+            } finally { clearTimeout(timer); await closeStores(); }
           })();
         }
         return closePromise;
@@ -88,7 +122,7 @@ export async function createServerRuntime({ env = process.env } = {}) {
     });
   } catch (error) {
     sessions?.close();
-    await credentials?.close();
+    await closeStores();
     throw error;
   }
 }

@@ -4,8 +4,9 @@ This is an internal, fixture-tested setup and persistence layer. The running
 server exposes status by default, with pairing unavailable and setup required.
 Optional [administration](SERVER-RUNTIME-ADMIN.md) mounts session operations only;
 it does not connect provider provisioning or grant indexing access.
-No HTTP routes, provider picker, administrator browser sessions, scans or device
-onboarding are enabled by these modules.
+No provider picker, new-consent HTTP routes, scans or device onboarding are enabled
+by these modules. Separate [provider maintenance runtime](SERVER-PROVIDER-RUNTIME.md)
+opens the vault and revalidates saved consent with protected status/retry operations.
 
 ## Separate indexer consent
 
@@ -93,9 +94,9 @@ per volume; this is not a distributed lock or multi-replica storage design.
 Separate key storage protects a data-volume copy that omits the key. It does not
 protect against a compromised backend, host administrator or a backup that
 contains both. The key and backend data need separate, access-controlled backup
-and restore procedures. Key rotation is not implemented. No Compose key mount
-is added yet; a later deployment slice must supply the key with the backend UID
-and keep it out of the nginx volume, image/build context and logs.
+and restore procedures. Key rotation is not implemented. The optional
+[provider runtime overlay](SERVER-PROVIDER-RUNTIME.md) supplies a separate read-only
+key directory owned by the backend UID, outside nginx, images/build context and logs.
 
 ## Restart and permission lifecycle
 
@@ -113,8 +114,8 @@ verification, performs the account/resource/identity/library checks and saves a
 new generation if the original generation is still current. A failed refresh
 leaves the profile unavailable. No new PIN or administrator root token is needed
 to revalidate an already consented profile. This method is not an unauthenticated
-HTTP route. Automatic scheduling/backoff and scanner integration are still work
-to do.
+HTTP route. The provider runtime now supplies scheduling/backoff through the
+shared extracted revalidator. Scanner integration remains pending.
 
 `clear({ authorize })` is an internal authorized mutation that persists an empty
 encrypted profile. The authorization callback, like `saveVerifiedProfile`, is a
@@ -131,13 +132,14 @@ registration and token refresh are not implemented. Protocol reference:
   [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
   trust configuration, the tested [session authorization hooks](SERVER-ADMIN-AUTHORIZATION.md), a
   provider/server/library picker and explicit consent.
-- Mount the separate key and open/close the vault with the backend. Close setup
-  and pairing adapters before stores; drain and report persistence errors.
+- The separate provider runtime now mounts the key and owns vault revalidation
+  and ordered close. Future setup/pairing adapters must drain before stores too.
 - Bind pairing, index generations and all future metadata reads to the current
   verified profile generation. Do not retain copied configuration after a profile
   change or use stale grants as proof that an old index is safe for a new account.
-- Schedule revalidation and define live permission-change/device grant refresh,
-  revocation and recovery controls before exposing metadata.
+- Scheduled revalidation now runs in the opted-in backend. Define device grant
+  refresh, current scope binding, revocation and remaining recovery controls
+  before exposing metadata.
 - Live Plex account/Home/restricted-profile validation and actual Docker/Roku/VLAN
   tests. The initial pairing same-indexer-account guard still applies; no general
   multi-user authorization or profile-switch behavior is claimed.

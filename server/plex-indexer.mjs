@@ -5,6 +5,7 @@ import { createPlexSignIn } from './plex-signin.mjs';
 import { createPlexAccessVerifier, PlexAccessError } from './plex-access.mjs';
 import { createPlexJsonClient, plexPrincipalId } from './plex-client.mjs';
 import { createAdministratorAuthorizer } from './admin-authorization.mjs';
+import { createPlexProfileRevalidator } from './plex-profile.mjs';
 
 const fail = (code) => { throw new PlexAccessError(code); };
 export function createPlexIndexerSetup({ credentials, vault, clientId, selection, administratorAuthorization = createAdministratorAuthorizer({ credentials }),
@@ -14,6 +15,7 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
     libraryIds: Object.freeze([...selection.libraryIds]), allowLanHttp: selection.allowLanHttp === true });
   createPlexAccessVerifier({ ...selected, indexerPrincipalId: 'configuration-check', clientId, fetch, now });
   const json = createPlexJsonClient({ clientId, fetch }), operations = new Set();
+  const revalidator = createPlexProfileRevalidator({ credentials, vault, fetch, now, monotonicNow });
   let row, closed = false;
   function admin(secret) {
     if (closed || !vault.isAvailable() || !credentials.isAvailable()) fail('indexer_setup_unavailable');
@@ -86,24 +88,7 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
     async revalidate() {
       if (closed || !credentials.isAvailable() || !vault.isAvailable()) fail('indexer_setup_unavailable');
       if (operations.size || live(row)) fail('indexer_setup_in_progress');
-      const previous = vault.readForRevalidation();
-      if (!previous) fail('indexer_not_configured');
-      vault.invalidateVerification(previous.generation);
-      const deadline = now() + 300, deadlineMono = monotonicNow() + 300;
-      const authorize = () => !closed && credentials.isAvailable() && vault.isGeneration(previous.generation)
-        && deadline > now() && deadlineMono > monotonicNow();
-      return track((async () => {
-        const proof = { requestId: randomUUID(), accountToken: previous.accountToken, expiresAt: deadline };
-        const verify = createPlexAccessVerifier({ serverUrl: previous.serverUrl, providerServerId: previous.grant.providerServerId,
-          indexerPrincipalId: previous.grant.principalId, libraryIds: previous.grant.libraryIds, allowLanHttp: previous.allowLanHttp,
-          clientId: previous.clientId, fetch, now, getProof: () => authorize() ? proof : null });
-        const result = await verify({ requestId: proof.requestId });
-        if (!authorize()) fail('indexer_setup_invalidated');
-        const { generation: oldGeneration, ...profile } = previous;
-        const saved = await vault.saveVerifiedProfile({ ...profile, grant: result.grant, verifiedAt: now(),
-          verifiedUntil: Math.min(result.verifiedUntil, now() + Math.floor(deadlineMono - monotonicNow())) }, { authorize });
-        return { state: 'configured', generation: saved.generation, verifiedUntil: result.verifiedUntil };
-      })());
+      return track(revalidator.revalidate());
     },
     cancel(id, secret) {
       const record = request(id, secret);
@@ -113,7 +98,7 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
     },
     async close() {
       closed = true; if (row) row.cancelled = true;
-      const results = await Promise.allSettled([signIn.close(), ...operations]); row = undefined;
+      const results = await Promise.allSettled([signIn.close(), revalidator.close(), ...operations]); row = undefined;
       // In-flight operation failures remain with their callers. Vault failure
       // stays observable; never silently report an uncertain persistence as OK.
       if (results.some((result) => result.status === 'rejected') && !vault.isAvailable()) fail('indexer_cleanup_required');

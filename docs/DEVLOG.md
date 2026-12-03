@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (provider vault runtime and maintenance)
+
+**Shipped.** Nothing released or pushed. Session-aware provider authorization committed locally as `54b864f1`; provider runtime changes remain uncommitted on `feature/server-sync`.
+
+**Changed.** Added explicit provider-mode configuration, a separate read-only key-directory overlay, backend vault ownership and startup revalidation. The refresh loop is independent of provider protocol; a composition registry selects the extracted Plex revalidator, shared with existing setup. One check runs at a time, stale verification is withheld immediately, temporary failures use capped backoff and authorization failures stop automatic retries. Protected status/retry operations provide fixed recovery states without exporting account, scope, address or secret data. Shutdown stops timers and further provider requests, drains work and closes the vault before credentials. Default deployments still open no provider vault; no new consent, scan, guide or pairing flow was enabled.
+
+**Validation.** Fixture-provider tests use real temporary encrypted storage and local HTTP to cover startup, cooldown/backoff, expired/revoked scope, current verification, shutdown and administrator recovery. Existing setup/authorization/runtime suites pass. Both Docker images build; the disposable Docker suite passes 65 checks including separate UID-1000/mode-0600 read-only key storage, protected maintenance through nginx, key isolation and four-file Compose parsing. Full `npm test` passes on Node22.23.5, including113 new provider-runtime checks; leak/diff checks pass including all six new untracked files. No live provider, physical Roku, actual TLS, routed VLAN or production restore tests.
+
+**Half-done.** The optional maintenance path works for existing saved consent, while an empty vault remains not-configured. There is no provider picker/consent UI, canonical lineup or media index. Current verified scope still needs to gate future pairing/metadata; refresh generations must not be confused with account/library changes. Pairing remains unavailable and public readiness stays setup-required.
+
+**Next.** Add authenticated provider resource/library selection and independent consent, using current session checks. Establish scope binding before pairing and metadata APIs, preserving a provider-independent core while completing Plex first.
+
 ## 2026-12-02 (session-aware provider authorization)
 
 **Shipped.** Nothing released or pushed. Optional administrator runtime committed locally as `24390d66`; provider authorization changes remain uncommitted on `feature/server-sync`.

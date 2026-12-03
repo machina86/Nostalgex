@@ -168,9 +168,9 @@ surface cleanup failures for operational recovery, not suppress them as success.
 
 ## What is still needed before enabling network pairing
 
-- Connect the independent indexer setup/vault and internal revalidation worker to
-  protected routes and explicit browser confirmation. Deploy its separate key and
-  bind pairing/index access to the current verified profile generation.
+- Connect independent indexer consent/setup to protected routes and explicit browser
+  confirmation. Separate [provider runtime](SERVER-PROVIDER-RUNTIME.md) now deploys
+  the key and revalidation worker; pairing/index access still needs current scope binding.
 - Mount the tested [ingress](SERVER-INGRESS.md) and
   [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
   proxy/origin configuration and private LAN HTTP opt-in. Connect trusted

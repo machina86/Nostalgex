@@ -18,6 +18,9 @@ The [protected ingress](SERVER-INGRESS.md) and
 local bootstrap, configured origins and exact proxy trust. Ordinary Compose and
 Server Mode startup keep the existing behavior; no provider setup or pairing UI
 is enabled. nginx overwrites API forwarding metadata and disables API request logs.
+The separately opted-in [provider runtime](SERVER-PROVIDER-RUNTIME.md) owns the
+encrypted vault/key lifecycle, revalidation and protected maintenance status/retry.
+It still enables no provider enrollment, indexing or pairing.
 
 ## Local development
 

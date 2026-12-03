@@ -12,8 +12,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 const prefix = 'nx-status-test-' + randomUUID();
 const network = prefix + '-network';
 const volume = prefix + '-data';
+const keyVolume = prefix + '-provider-key';
 const containers = [];
-let createdNetwork = false, createdVolume = false, checks = 0;
+let createdNetwork = false, createdVolume = false, createdKeyVolume = false, checks = 0;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
 function run(name, args) {
@@ -131,11 +132,13 @@ try {
       await bootstrapAdministrator({ dataDirectory: '/data', tokenFile: '/bootstrap/administrator.key' });
       process.stdout.write(await readFile('/bootstrap/administrator.key', 'utf8'));
     `);
-  function adminBackend() {
+  function adminBackend(provider = false) {
     run(service, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL',
       '-e', 'NOSTALGEX_SERVER_MODE=on', '-e', 'NOSTALGEX_ADMIN_MODE=on', '-e', 'NOSTALGEX_ALLOW_LAN_HTTP=on',
       '-e', 'NOSTALGEX_SERVER_ORIGINS=["http://nostalgex.example.test:8080"]',
       '-e', 'NOSTALGEX_TRUSTED_PROXY_ADDRESSES=' + JSON.stringify([proxyAddress]),
+      ...(provider ? ['-e', 'NOSTALGEX_PROVIDER_MODE=on', '-e', 'NOSTALGEX_PROVIDER_KEY_FILE=/run/nostalgex-provider/provider.key',
+        '-v', keyVolume + ':/run/nostalgex-provider:ro'] : []),
       '-v', volume + ':/data', 'nostalgex-server:ci']);
   }
   async function waitForAdmin() {
@@ -169,19 +172,50 @@ try {
   equal((await probe(browser, '/api/v1/admin/session')).status, 401);
   equal((await probe(loginHeaders, '/api/v1/admin/session', 'POST', JSON.stringify({ administratorSecret: adminSecret }))).status, 201);
 
+  // Provision a separate disposable key volume as UID1000. Docker copies the
+  // image's owned /data directory attributes when first populating this volume.
+  docker('stop', '-t', '8', service); docker('rm', service);
+  docker('volume', 'create', keyVolume); createdKeyVolume = true;
+  docker('run', '--rm', '--network', 'none', '-v', keyVolume + ':/data', 'nostalgex-server:ci', 'node', '-e', '');
+  const provision = docker('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+    '-v', volume + ':/data', '-v', keyVolume + ':/key-output', 'nostalgex-server:ci',
+    'node', 'server/provider-admin.mjs', 'init', '--data-dir', '/data', '--key-file', '/key-output/provider.key');
+  equal(provision, 'Provider vault initialized. Keep its key separate and private.');
+  adminBackend(true); await waitForAdmin();
+  const providerLogin = await probe(loginHeaders, '/api/v1/admin/session', 'POST', JSON.stringify({ administratorSecret: adminSecret }));
+  equal(providerLogin.status, 201);
+  const providerHeaders = { ...fixtureHeaders, Cookie: providerLogin.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': providerLogin.body.csrfToken };
+  const providerStatus = await probe(providerHeaders, '/api/v1/admin/provider/status');
+  equal(providerStatus.status, 200); equal(providerStatus.body, { state: 'not_configured', verificationRequired: true, retryIn: null });
+  equal((await probe({ ...fixtureHeaders, Cookie: providerHeaders.Cookie }, '/api/v1/admin/provider/status')).status, 403);
+  equal((await probe(providerHeaders, '/api/v1/admin/provider/revalidate', 'POST')).status, 409);
+  equal(docker('exec', service, 'stat', '-c', '%u:%a', '/run/nostalgex-provider/provider.key'), '1000:600');
+  equal(docker('exec', service, 'node', '-e', `try { require('fs').writeFileSync('/run/nostalgex-provider/provider.key', 'must-not-write'); process.exit(1); } catch (error) { if(error.code !== 'EROFS') process.exit(1); process.stdout.write('readonly'); }`), 'readonly');
+  equal(docker('exec', nginx, 'sh', '-c', 'test ! -e /run/nostalgex-provider/provider.key && echo private'), 'private');
+  const mounts = JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', service));
+  equal(mounts.find((mount) => mount.Name === keyVolume).RW, false);
+  equal(JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', nginx)).some((mount) => mount.Name === keyVolume), false);
+  equal((await probe({}, '/api/v1/status')).body.pairing.available, false);
+  docker('stop', '-t', '8', service); equal(docker('inspect', '--format', '{{.State.ExitCode}}', service), '0');
+
   // Compose is parsed only, never deployed. Fixture addresses are not local
   // network facts; production operators must choose their own unused subnet/IP.
-  const compose = JSON.parse(execFileSync('docker', ['compose', '-f', 'docker/compose.yaml', '-f', 'docker/compose.server.yaml', '-f', 'docker/compose.admin.yaml', 'config', '--format', 'json'], {
+  const compose = JSON.parse(execFileSync('docker', ['compose', '-f', 'docker/compose.yaml', '-f', 'docker/compose.server.yaml', '-f', 'docker/compose.admin.yaml', '-f', 'docker/compose.provider.yaml', 'config', '--format', 'json'], {
     encoding: 'utf8', env: { ...process.env, NOSTALGEX_SERVER_SUBNET: '192.168.1.0/24', NOSTALGEX_WEB_PROXY_IP: '192.168.1.2',
-      NOSTALGEX_SERVER_ORIGINS: '["http://nostalgex.example.test:8080"]', NOSTALGEX_ALLOW_LAN_HTTP: 'on' },
+      NOSTALGEX_SERVER_ORIGINS: '["http://nostalgex.example.test:8080"]', NOSTALGEX_ALLOW_LAN_HTTP: 'on', NOSTALGEX_PROVIDER_KEY_DIR: '/tmp/nostalgex-example-private' },
   }));
   equal(compose.services.nostalgex.networks.default.ipv4_address, '192.168.1.2');
   equal(compose.services['nostalgex-server'].environment.NOSTALGEX_TRUSTED_PROXY_ADDRESSES, '["192.168.1.2"]');
   equal(compose.services['nostalgex-server'].ports, undefined);
   equal(compose.services['nostalgex-server'].environment.NOSTALGEX_ADMIN_MODE, 'on');
+  equal(compose.services['nostalgex-server'].environment.NOSTALGEX_PROVIDER_MODE, 'on');
+  const keyMount = compose.services['nostalgex-server'].volumes.find((mount) => mount.target === '/run/nostalgex-provider');
+  equal(keyMount.read_only, true); equal(keyMount.bind.create_host_path === true, false); // Compose omits false fields in normalized JSON.
+  equal(compose.services.nostalgex.volumes.some((mount) => mount.target === '/run/nostalgex-provider'), false);
   console.log(`server-mode Docker smoke: ${checks} checks passed`);
 } finally {
   for (const name of new Set(containers)) { try { docker('rm', '-f', name); } catch { /* already gone */ } }
   if (createdVolume) docker('volume', 'rm', volume);
+  if (createdKeyVolume) docker('volume', 'rm', keyVolume);
   if (createdNetwork) docker('network', 'rm', network);
 }

@@ -7,8 +7,9 @@ interfaces. Plex PIN/indexer and pairing adapters accept it through the trusted
 `administratorAuthorization` constructor option.
 
 These hooks are not new HTTP endpoints. The optional runtime still mounts only
-login/session/logout; provider setup/pairing routes, UI, key mounts and scheduled
-revalidation remain pending. Public status stays setup-required with pairing
+login/session/logout by default. Separate [provider runtime opt-in](SERVER-PROVIDER-RUNTIME.md)
+adds key mounts, revalidation and protected maintenance status/retry. Provider
+setup/pairing routes and UI remain pending. Public status stays setup-required with pairing
 unavailable and no media capabilities.
 
 ## From a request to an internal handle
@@ -103,6 +104,6 @@ vault checks, final approval/denial races, queued issuance and durable discard
 across reopen. Existing root-credential suites continue passing unchanged.
 
 No live Plex/Jellyfin/Emby account, new deployed provider endpoint, physical Roku,
-TLS certificate or routed network is tested here. Next wire provider-vault key
-deployment/lifecycle and protected provider selection/consent routes using this
-bridge, with startup revalidation, bounded refresh/backoff and scope binding.
+TLS certificate or routed network is tested here. Vault lifecycle/refresh are now
+provided by the separate provider runtime. Next wire protected provider
+selection/consent routes using this bridge and current scope binding.
