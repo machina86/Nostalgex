@@ -4,7 +4,7 @@ import { createAdminRequestAuthorizer } from './admin-session-http.mjs';
 import { AdminSessionError } from './admin-sessions.mjs';
 import { IngressError, readJsonBody } from './ingress.mjs';
 
-const fields = new Map([['start', []], ['poll', ['requestId']], ['resources', ['requestId']],
+const fields = new Map([['start', []], ['resume', []], ['poll', ['requestId']], ['resources', ['requestId']],
   ['libraries', ['allowLanHttp', 'connectionId', 'requestId']], ['complete', ['confirm', 'libraryIds', 'requestId']], ['cancel', ['requestId']]]);
 const errors = new Map([
   ['slow_down', 429], ['signin_rate_limited', 429], ['signin_capacity', 429], ['provider_auth_failed', 409],
@@ -29,7 +29,7 @@ export function createProviderSetupHandler({ ingress, sessions, setup, maintenan
       const { authorization } = authorize(request);
       if (request.method !== 'POST') throw new AdminSessionError(405, 'method_not_allowed');
       let body = {};
-      if (operation === 'start') {
+      if (operation === 'start' || operation === 'resume') {
         if (request.headers['transfer-encoding'] !== undefined || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) throw new AdminSessionError(413, 'body_not_allowed');
       } else {
         body = await readJsonBody(request);
@@ -38,6 +38,7 @@ export function createProviderSetupHandler({ ingress, sessions, setup, maintenan
       }
       let result;
       if (operation === 'start') result = await setup.start(authorization);
+      if (operation === 'resume') result = setup.resume(authorization);
       if (operation === 'poll') result = await setup.poll(body.requestId, authorization);
       if (operation === 'resources') result = await setup.resources(body.requestId, authorization);
       if (operation === 'libraries') {

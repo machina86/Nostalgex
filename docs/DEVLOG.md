@@ -3,6 +3,74 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Plex sources in web settings)
+
+**Changed.** Normal single-server Plex sign-in now retains the resource's machine ID through both saved-login paths. Older logins keep their existing library preference keys. A fresh Settings read can resolve the older server's ID from Plex. Library reads distinguish a successful empty list from a failed source and reject paging that loses or repeats entries. That distinction matters when a lineup spans several servers.
+
+**Half-done.** This is the browser source-selection foundation on `feature/server-sync`. Full `npm test` passed on Node 22.23.5. Chromium saved-login fixtures passed 52 checks, and the targeted two-server fixture passed 5 checks after correcting it to keep already selected test servers enabled.
+
+**Next.** Use these listings to capture explicit included library IDs and effective lineup policy, then validate and persist them under administrator authority with complete provider consent.
+
+## 2026-12-03 (Server Mode web configuration)
+
+**Changed.** Mapped the normal Plex sign-in, saved-login, server and library settings, and channel restore paths. Single-server sign-in and legacy restore can lose the provider's stable server identifier. The library selector can also show partial results when a server fails. Sharing needs an explicit selection per server and independent verification before authorizing a combined lineup.
+
+**Half-done.** Drafted canonical revision and authorization rules for multi-server sharing on `feature/server-sync`. Full `npm test` passed on Node 22.23.5. This checkpoint changed documentation only.
+
+**Next.** Capture credential-free selections from existing settings, including older saved logins and failed library listings, before adding canonical writes or the Allow sync control.
+
+## 2026-12-02 (session continuity)
+
+**Changed.** Consolidated session evidence and the accepted web-first Server Mode direction: normal sign-in/server/library selection, then optional sharing in Settings. Endpoint/advanced pickers are not part of the product flow. Recorded current source changes, test provenance, live discovery results, remaining configuration/scope gaps and ordered integration steps. No application changes or deployment; all post-commit fixes remain uncommitted on `feature/server-sync`.
+
+## 2026-12-02 (Server Mode workflow alignment)
+
+**Changed.** Clarified the intended product flow: keep normal web-app provider sign-in and server/library selection, then enable optional sharing from Settings. Raw network-interface choices and an advanced address picker are not part of that flow. The existing production connection resolver already selects reachable routes automatically; backend integration should reuse its orchestration while preserving independent authorization and identity checks. The administrator page remains a development/provisioning surface.
+
+**Next.** Map existing web configuration to canonical backend state and verified scope before integrating the setting. No synchronization capability is enabled by this decision. No application/runtime changes or deployment in this session; previous uncommitted fixes retained.
+
+## 2026-12-02 (Plex discovery with many interfaces)
+
+**Changed.** Fixed server selection rejecting a valid Plex server when it advertises more than eight connection addresses. The picker now inspects up to 64 entries, filters invalid/unsupported origins and duplicates, and retains up to eight usable unique connections per server. Overall response/resource/server bounds remain, as do identity verification before resource-token use, private HTTP acknowledgement and explicit library confirmation. Added failure diagnostics containing only fixed stages/reasons and numeric HTTP status, never URLs, headers, response bodies, account details or tokens. A live retry identified the previous connection-limit rejection; another retry confirmed server choices now appear.
+
+**Validation.** Full `npm test` passes on Node22.23.5. Plex access97 and setup91 checks include oversized interface lists, filtering/deduplication, inspection/choice bounds, no token exposure and exact diagnostic output excluding sensitive inputs. Firefox and Chromium each pass 39 fixture checks with a twelve-interface server through same-window consent, selection, confirmation and encrypted persistence. Local Docker images rebuilt and the existing stack updated with data retained. Public leak and diff checks pass. No agent-authenticated live requests or credential inspection; unauthenticated container connectivity probes reached Plex. Live consent/return/server discovery confirmed by the operator; live library save, physical Roku, real TLS/VLAN and synchronization remain unverified. Changes are uncommitted on `feature/server-sync`.
+
+**Next.** Continue live connection/library selection and verification. Stable current provider-scope binding remains next before device approval/index/metadata; no shared-guide capability enabled.
+
+## 2026-12-02 (Plex same-window return and provider errors)
+
+**Changed.** Replaced the authorization popup with Plex's forwarding flow. Sign in to Plex navigates the current window with a fixed same-origin return page. After return, the administrator page restores its HttpOnly session, resumes only that session's pending setup and checks the original PIN before showing successful sign-in and connection choices. No credential, native PIN ID or request ID in the callback, browser storage or new cookie. Original expiry and session ownership apply; logout, expiry, cancellation and restart cannot recover an old request. The fixed public document accepts top-level cross-site returns, with Host/Origin/duplicate checks preserved; API and asset Fetch Metadata checks stay strict. Explicit library confirmation is still required.
+
+**Changed.** nginx now preserves typed backend provider errors. Previously its interception of upstream 502 responses could replace a Plex failure with the misleading generic server-unavailable message. Connection failures/timeouts at nginx still return server unavailable. This corrects error reporting; the specific cause of the live Plex failure still needs a retry.
+
+**Validation.** Full `npm test` passes on Node22.23.5, including 89 provider-setup checks covering same-session resume, other-session isolation, original deadlines, expiry/logout and input rejection. Firefox and Chromium each pass 39 fixture checks through same-window consent, cross-site return, Strict-cookie recovery, library confirmation and encrypted persistence without browser storage. Static page31 checks additionally reject wrong Host/Origin and duplicate headers on return navigation. Both images build and 83 disposable Docker checks pass, including preserved provider502 JSON and actual backend-outage503 behavior. Leak/diff checks pass. Existing local development stack updated with data retained. Live Plex completion, physical Roku, real TLS/VLAN remain unverified. Changes uncommitted on `feature/server-sync`.
+
+**Next.** Retry live Plex consent/server selection, then bind stable current provider scope before device approval and metadata access. No indexing, pairing or shared guides enabled.
+
+## 2026-12-02 (direct Plex sign-in)
+
+**Changed.** The administrator page's Sign in to Plex button now opens the authorization tab directly. It reserves a blank tab during the click, severs its opener, then navigates only after receiving and validating the official authorization URL. The existing manual link remains for blocked or closed tabs. Cancellation, logout, navigation or a failed setup closes a still-preparing tab; late replies cannot navigate it after authority changes. No provider tokens or browser credentials added to URLs.
+
+**Validation.** Firefox and Chromium each pass 39 fixture browser checks, including direct navigation, no opener/referrer, blocked-popup fallback and logout during delayed PIN creation. The new tab's Plex request is intercepted by the fixture; no live Plex sign-in performed by tests. Static asset25, leak and diff checks pass. Local Docker development stack rebuilt with existing data retained. No full npm or hardware test. Changes remain uncommitted on `feature/server-sync`.
+
+**Next.** Continue live Plex consent/selection testing; stable provider-scope binding remains next before device approval and metadata access.
+
+## 2026-12-02 (Firefox administrator sign-in)
+
+**Changed.** Fixed Firefox hiding the administrator login form because session restore sent `Origin: null`. The document's no-referrer policy affected same-origin-mode API fetches. API requests now explicitly use a same-origin referrer policy; document/link privacy, same-origin-only fetch targets, CSP, matching Origin and CSRF checks remain. Added Firefox to the existing fixture browser suite and CI alongside Chromium.
+
+**Validation.** Reproduced 403/null Origin in actual Firefox before the change. Firefox and Chromium each pass 34 fixture browser checks afterward, including native Origin/Referer, login, consent/library confirmation, encrypted persistence, reload and logout. Static assets25, sessions225 and ingress145 checks pass. Both local Docker images rebuilt and the existing development stack restarted with its same volumes/configuration and credentials. No live Plex or hardware test; full npm suite not rerun for this browser request-policy change. Changes uncommitted on `feature/server-sync`.
+
+**Next.** Retry live administrator sign-in and Plex setup, then stable verified-scope binding before device approval and metadata access.
+
+## 2026-12-02 (local development tooling)
+
+**Changed.** Kept personal Docker test automation outside the tracked source and build context. Removed its public npm entry and instructions; the general Docker setup recipe remains available in `docs/SERVER-ADMIN-UI.md`. No application behavior changed or release published.
+
+**Validation.** Relocated tooling passes 18 disposable Docker checks, including login and restart preservation. Syntax, public-file leak and tuner/build isolation checks pass. No live Plex or hardware test.
+
+**Next.** Live Plex setup validation, then stable provider-scope binding before device approval and metadata access.
+
 ## 2026-12-02 (administrator browser setup)
 
 **Shipped.** Nothing released or pushed. Authenticated provider selection committed locally as `1383e2cf`. The administrator page is included in this local commit on `feature/server-sync`. No deployment or live provider test performed.

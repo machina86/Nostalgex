@@ -24,6 +24,7 @@ import "./nostalgex-daily-manifest.js";
 import "./nostalgex-music-brainz.js";
 import "./nostalgex-library-picker.js";
 import "./nostalgex-library-selection.js";
+import "./nostalgex-collections.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 // NX_TUNER_HTML=/path checks another copy of the page (origin/main's is the negative control: its checks must fail).
@@ -121,7 +122,7 @@ for (const c of golden.signInReset) {
 
 // ═══ 2. The page's own functions, against the same cases ═════════════════════
 const LL = { show() {}, hide() {}, refreshStepRail() {}, async pulsePhase() {}, setPhase() {}, isFirstLibraryLoad: () => false, state: {} };
-const PLEX_PART = [lift(html, "async function listLibrarySections(")];
+const PLEX_PART = [lift(html, "async function listLibrarySections("), lift(html, "async function readLibraryListings(")];
 const PLEX_FN = (name) => lift(html, name);
 
 /** listLibrarySections on Plex: the servers answer /library/sections; returns the listed rows as the page builds them. */
@@ -131,8 +132,11 @@ async function pageListPlex(servers) {
     mediaBackend: "plex", isMediaBrowserBackend: (b) => b === "jellyfin" || b === "emby",
     selectedServers: servers.map((sv) => ({ name: sv.name, machineIdentifier: sv.id, url: "http://x" })),
     plexServerUrl: "http://x", plexServerName: "x", plexToken: "t", plexConnections: [],
-    globalThis: { ...globalThis, NostalgexCollections: { fetchPlexPaged: async (get) => get("/library/sections"), plexWindowPath: (p) => p } },
-    plexLibraryFetchForServer: async (path, server) => { const sv = byMachine[server.machineIdentifier]; if (sv.sections === null) throw new Error("no answer"); return sv.sections; },
+    plexLibraryFetchForServer: async (_path, server) => {
+      const { sections } = byMachine[server.machineIdentifier];
+      if (sections === null) throw new Error("no answer");
+      return { MediaContainer: { Directory: sections } };
+    },
   };
   return runLifted(PLEX_PART, "return listLibrarySections();", known);
 }

@@ -4,6 +4,8 @@ const $ = (id) => document.getElementById(id);
 const state = { csrf: null, blocked: false, busy: true, epoch: 0, requestId: null, phase: 'idle', connections: [],
   connection: null, libraries: [], selected: new Set(), status: null, retryAt: 0, expiresAt: 0, canSetup: true };
 let pollTimer, statusTimer, retryTimer;
+const returnedFromPlex = location.hash === '#plex-return';
+if (returnedFromPlex) history.replaceState(null, '', location.pathname);
 const messages = {
   too_many_attempts: 'Too many requests. Wait a minute, then try again.', slow_down: 'Plex is not ready for another check yet.',
   signin_rate_limited: 'Too many sign-in attempts. Wait a minute before starting again.',
@@ -25,7 +27,7 @@ function resetSetup() {
   state.epoch++; stopTimers(); state.requestId = null; state.phase = 'idle'; state.connection = null;
   state.connections = []; state.libraries = []; state.selected.clear(); state.busy = false;
   $('connections').replaceChildren(); $('libraries').replaceChildren(); $('review-libraries').replaceChildren();
-  $('plex-link').removeAttribute('href'); $('confirm').checked = false; $('media-http-ack').checked = false;
+  $('confirm').checked = false; $('media-http-ack').checked = false;
 }
 function forgetSession() {
   resetSetup(); state.csrf = null; state.status = null; state.retryAt = 0;
@@ -34,7 +36,9 @@ function forgetSession() {
 async function api(path, { body, auth = true, method = 'POST', keepalive = false } = {}) {
   if (auth && !state.csrf) throw Object.assign(new Error(), { status: 401 });
   const response = await fetch('/api/v1/admin/' + path, { method, credentials: 'same-origin', mode: 'same-origin', cache: 'no-store',
-    redirect: 'error', keepalive, signal: keepalive ? undefined : AbortSignal.timeout(40000),
+    // Firefox suppresses Origin under the document's no-referrer policy.
+    // Override only API requests; same-origin mode still prevents other targets.
+    referrerPolicy: 'same-origin', redirect: 'error', keepalive, signal: keepalive ? undefined : AbortSignal.timeout(40000),
     headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(auth ? { 'X-Nostalgex-CSRF': state.csrf } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body) });
   let data; try { data = await response.json(); } catch { /* Proxy errors may not be JSON. */ }
@@ -151,8 +155,8 @@ async function poll(epoch) {
     if (result.state === 'proof_ready') {
       const result = await api('provider/setup/resources', { body: { requestId: state.requestId } });
       if (epoch !== state.epoch) return;
-      state.phase = 'choices'; $('plex-link').removeAttribute('href'); choices(result.connections);
-      say(result.connections.length ? 'Choose a registered connection, then load its libraries.' : 'No compatible Plex connections were found. Cancel setup and check your Plex server.');
+      state.phase = 'choices'; choices(result.connections);
+      say(result.connections.length ? 'Plex sign-in succeeded. Choose a registered connection, then load its libraries.' : 'No compatible Plex connections were found. Cancel setup and check your Plex server.');
     } else pollTimer = setTimeout(() => { void poll(epoch); }, Math.max(5, Math.min(30, result.interval || 5)) * 1000);
   });
 }
@@ -166,15 +170,21 @@ $('http-ack').addEventListener('change', render); $('media-http-ack').addEventLi
 $('status-refresh').addEventListener('click', () => { void run(loadStatus); });
 $('revalidate').addEventListener('click', () => { void run(async (epoch) => { await api('provider/revalidate'); await loadStatus(epoch); }); });
 $('begin').addEventListener('click', () => {
+  if ($('begin').disabled) return;
   resetSetup(); state.phase = 'signin';
+  say('Preparing Plex sign-in…');
   void run(async (epoch) => {
     const result = await api('provider/setup/start'); if (epoch !== state.epoch) return;
     state.requestId = result.requestId;
-    state.expiresAt = performance.now() + Math.max(1, Math.min(300, result.expiresIn || 300)) * 1000;
     const url = new URL(result.authorizationUrl);
-    if (url.origin !== 'https://app.plex.tv' || url.pathname !== '/auth' || url.username || url.password || url.search) throw new Error('Invalid authorization URL');
-    $('plex-link').href = url.href; say('Open Plex sign-in to authorize independent access for this server.');
-    pollTimer = setTimeout(() => { void poll(epoch); }, Math.max(5, Math.min(30, result.interval || 5)) * 1000);
+    if (url.origin !== 'https://app.plex.tv' || url.pathname !== '/auth' || url.username || url.password || url.search || !url.hash.startsWith('#?')) throw new Error('Invalid authorization URL');
+    // The callback is a fixed page on the already-validated current origin.
+    // No caller redirect target, credentials or request ID in the callback URL.
+    const callback = new URL('/admin/', location.origin); callback.hash = 'plex-return';
+    const parameters = new URLSearchParams(url.hash.slice(2)); parameters.set('forwardUrl', callback.href);
+    url.hash = '?' + parameters.toString();
+    state.phase = 'redirecting';
+    location.assign(url.href);
   });
 });
 $('libraries-load').addEventListener('click', () => { void run(async (epoch) => {
@@ -205,14 +215,33 @@ $('logout').addEventListener('click', () => {
   const signingOut = api('session', { method: 'DELETE' }); forgetSession(); state.busy = true; render();
   void signingOut.then(() => say('Signed out.'), () => say('Could not confirm sign-out. Reload to check the session.', true)).finally(() => { state.busy = false; render(); });
 });
+async function resumeSetup(epoch) {
+  if (!state.canSetup) return;
+  const pending = await api('provider/setup/resume');
+  if (epoch !== state.epoch) return;
+  if (pending.state !== 'pending') {
+    if (returnedFromPlex) say('This Plex setup expired, was cancelled or the server restarted. Start a new sign-in.', true);
+    return;
+  }
+  state.requestId = pending.requestId; state.phase = 'signin';
+  state.expiresAt = performance.now() + Math.max(1, Math.min(300, pending.expiresIn || 1)) * 1000;
+  say('Checking Plex sign-in. If you cancelled at Plex, cancel this setup and try again.');
+  pollTimer = setTimeout(() => { void poll(epoch); }, Math.max(5, Math.min(30, pending.interval || 5)) * 1000);
+}
 async function restore() {
   await run(async (epoch) => {
-    try { const view = await api('session/restore', { auth: false }); if (epoch === state.epoch) { activate(view); await loadStatus(epoch); } }
-    catch (error) { if (error.status === 401) say('Sign in to manage this server.'); else { state.blocked = true; throw error; } }
+    try {
+      const view = await api('session/restore', { auth: false });
+      if (epoch === state.epoch) { activate(view); await loadStatus(epoch); await resumeSetup(epoch); }
+    } catch (error) {
+      if (error.status === 401) say(returnedFromPlex ? 'Your administrator session ended. Sign in again and restart Plex setup.' : 'Sign in to manage this server.');
+      else if (!state.csrf) { state.blocked = true; throw error; }
+      else throw error;
+    }
   });
 }
 window.addEventListener('pagehide', () => {
-  if (state.requestId && state.csrf && state.phase !== 'saving') void api('provider/setup/cancel', { body: { requestId: state.requestId }, keepalive: true }).catch(() => {});
+  if (state.requestId && state.csrf && state.phase !== 'saving' && state.phase !== 'redirecting') void api('provider/setup/cancel', { body: { requestId: state.requestId }, keepalive: true }).catch(() => {});
   forgetSession();
 });
 window.addEventListener('pageshow', (event) => { if (event.persisted) void restore(); });

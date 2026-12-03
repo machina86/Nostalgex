@@ -72,7 +72,8 @@ case "${NOSTALGEX_SERVER_MODE:-off}" in
     proxy_connect_timeout 2s;
     proxy_send_timeout 5s;
     client_max_body_size 16k;
-    proxy_intercept_errors on;
+    # Preserve typed upstream errors; local connection/timeouts still use error_page.
+    proxy_intercept_errors off;
     error_page 502 504 =503 @nostalgex_api_unavailable;
 PROXY
     cat > /tmp/nostalgex/server.conf <<'CONF'

@@ -82,6 +82,10 @@ try {
     createServer((req, res) => {
       try {
         const context = policy.authorize(req, { browser: true });
+        if (req.url === '/api/v1/admin/provider/error-fixture') {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'provider_unavailable' } })); return;
+        }
         res.end(JSON.stringify({ encrypted: context.encrypted }));
       } catch (error) {
         res.writeHead(error.status || 500); res.end(JSON.stringify({ error: { code: error.code || 'internal_error' } }));
@@ -108,6 +112,8 @@ try {
     if (i === 39) throw new Error('Ingress fixture did not become available');
     await delay(500);
   }
+  const providerError = await probe(fixtureHeaders, '/api/v1/admin/provider/error-fixture');
+  equal(providerError.status, 502); equal(providerError.body.error.code, 'provider_unavailable');
   const spoofed = await probe({
     ...fixtureHeaders, 'X-Forwarded-For': '192.0.2.1', 'X-Forwarded-Proto': 'https',
     Forwarded: 'for=192.0.2.1;proto=https', 'X-Forwarded-Host': 'evil.example.test',

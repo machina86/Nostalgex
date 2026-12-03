@@ -33,6 +33,12 @@ try {
   equal((await ask('/admin/', {}, 'HEAD')).text, '');
   const redirect = await ask('/admin'); equal(redirect.status, 308); equal(redirect.headers.location, '/admin/');
   for (const path of ['/admin/../credentials.json', '/admin/%2e%2e/credentials.json', '/admin/index.html', '/admin/?secret=fixture', '/admin/unknown']) equal((await ask(path)).status, 404);
+  equal((await ask('/admin/', { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' })).status, 200);
+  equal((await ask('/admin/', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  equal((await ask('/admin/', { Host: 'evil.example.test', 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' })).status, 403);
+  equal((await ask('/admin/', { Origin: 'http://evil.example.test', 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' })).status, 403);
+  equal((await ask('/admin/', { 'Sec-Fetch-Site': ['cross-site', 'cross-site'], 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' })).status, 400);
+  equal((await ask('/admin/app.mjs', { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' })).status, 403);
   equal((await ask('/admin/', { Host: 'evil.example.test' })).status, 403);
   equal((await ask('/admin/', { 'X-Forwarded-Proto': 'https' })).status, 400);
   equal((await ask('/admin/', { Origin: 'http://evil.example.test' })).status, 403);

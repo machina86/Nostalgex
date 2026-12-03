@@ -48,6 +48,12 @@ const media = http.createServer((req, res) => {
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   const url = req.url;
   const json = (body, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(typeof body === "string" ? body : JSON.stringify(body)); };
+  if (url.startsWith("/plex-fixture/identity")) return json({ MediaContainer: { machineIdentifier: "plex-machine" } });
+  if (url.startsWith("/plex-fixture/library/sections?")) {
+    return json({ MediaContainer: { Directory: [{ key: "1", type: "movie", title: "Movies" }, { key: "2", type: "movie", title: "Classics" }] } });
+  }
+  if (url.startsWith("/plex-empty/library/sections?")) return json({ MediaContainer: { size: 0 } });
+  if (url.startsWith("/plex-failed/library/sections?")) return json({}, 503);
   if (url.startsWith("/System/Info/Public")) {
     return json(emby ? { ServerName: "lab", Version: "4.10.1.0", Id: "lab", LocalAddresses: [] }
       : { ServerName: "lab", Version: "10.10.7", ProductName: "Jellyfin Server", Id: "lab" });
@@ -246,6 +252,78 @@ for (const backend of ["jellyfin", "emby"]) {
   await refusedRun("phone 390x844", { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true }, backend);
 }
 await refusedRun("control", { viewport: { width: 960, height: 540 }, deviceScaleFactor: 2 }, "jellyfin", { old: true });
+
+// The browser should keep the resource ID through both saved-login paths.
+{
+  const plexUrl = api + "/plex-fixture";
+  const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" };
+  const context = async (storageState) => {
+    const ctx = await browser.newContext({ storageState });
+    await localOnly(ctx);
+    await ctx.route("https://plex.tv/api/v2/**", (route) => route.fulfill({
+      json: route.request().url().includes("/resources?") ? [{
+        name: "Plex Lab", clientIdentifier: "plex-machine", provides: "server", accessToken: "fixture-resource",
+        connections: [{ uri: plexUrl }],
+      }] : {},
+      headers: cors,
+    }));
+    return ctx;
+  };
+  const ctx = await context();
+  const page = await ctx.newPage();
+  await page.goto(`${base}/web-tuner.html`);
+  await page.evaluate(() => {
+    sessionStorage.setItem("plex90_backend", "jellyfin");
+    sessionStorage.setItem("plex90_selected_servers", JSON.stringify([{ machineIdentifier: "stale-server" }]));
+    void completeAuth("fixture-account", plexRun);
+  });
+  await page.waitForURL("**/plex-tuner.html");
+  await page.waitForFunction(() => selectedServers[0]?.machineIdentifier === "plex-machine");
+  check("Plex single-server sign-in stores the provider ID and replaces stale selection",
+    await page.evaluate(() => JSON.parse(localStorage.getItem("plex90_saved_auth")).serverMachineIdentifier === "plex-machine" &&
+      mediaBackend === "plex" && !sessionStorage.getItem("plex90_selected_servers")));
+
+  const result = await page.evaluate(async (api) => {
+    selectedServers = [selectedServers[0], ...["empty", "failed"].map(name => ({
+      name, machineIdentifier: name, token: "fixture-resource", url: api + "/plex-" + name,
+    }))];
+    return readLibraryListings();
+  }, api);
+  check("Plex listing keeps successful, empty and failed sources distinct",
+    JSON.stringify(result.map(({ providerServerId, rows }) => [providerServerId, rows?.map(row => row.key) ?? null])) ===
+      '[["plex-machine",["1","2"]],["empty",[]],["failed",null]]');
+  check("Plex listing results omit connection URLs and playback credentials",
+    !JSON.stringify(result).includes(api) && !JSON.stringify(result).includes("fixture-resource"));
+
+  await page.evaluate(() => NostalgexLibrarySelection.setOff("plex-machine", "2", true));
+  const storage = await ctx.storageState();
+  await ctx.close();
+  for (const entry of ["web-tuner.html", "plex-tuner.html"]) {
+    const restored = await context(storage);
+    const tab = await restored.newPage();
+    await tab.goto(`${base}/${entry}`);
+    await tab.waitForURL("**/plex-tuner.html");
+    await tab.waitForFunction(() => selectedServers[0]?.machineIdentifier === "plex-machine");
+    check(`Plex restore via ${entry} retains the machine ID`, await tab.evaluate(() =>
+      NostalgexLibrarySelection.plexServerId(selectedServers[0]) === "plex-machine"));
+    check(`Plex restore via ${entry} keeps the library choice`, await tab.evaluate(() =>
+      NostalgexLibrarySelection.isOff("plex-machine", "2")));
+    await restored.close();
+  }
+  const legacy = await context();
+  await seed(legacy, { backend: "plex", token: "fixture-resource", userToken: "fixture-account", serverUrl: plexUrl, serverName: "Old alias" });
+  const tab = await legacy.newPage();
+  await tab.goto(`${base}/plex-tuner.html`);
+  await tab.waitForFunction(() => selectedServers[0]?.name === "Old alias");
+  check("Plex legacy restore still uses its standalone library alias", await tab.evaluate(() =>
+    NostalgexLibrarySelection.plexServerId(selectedServers[0]) === "Old alias" && !selectedServers[0].machineIdentifier));
+  check("Plex legacy listing resolves a provider ID without renaming the local choice key", await tab.evaluate(async () => {
+    const [listing] = await readLibraryListings();
+    return listing.providerServerId === "plex-machine" && listing.selectionId === "Old alias" &&
+      listing.rows.every(row => row.serverId === "Old alias");
+  }));
+  await legacy.close();
+}
 
 // Plex: plex.tv refusing the saved token forgets it too (the same helper).
 {

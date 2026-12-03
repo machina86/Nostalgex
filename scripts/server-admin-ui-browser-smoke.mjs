@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Actual Chromium UI + actual runtime/vault, with fixture-only provider requests.
+// Actual browser UI + actual runtime/vault, with fixture-only provider requests.
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +10,9 @@ import { bootstrapAdministrator } from '../server/credentials.mjs';
 import { initializeProviderVault, openProviderVault } from '../server/provider-vault.mjs';
 import { createServerRuntime } from '../server/runtime.mjs';
 
-const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
+const engines = await import(process.env.PLAYWRIGHT || 'playwright');
+const engineName = process.env.ADMIN_UI_BROWSER || 'chromium';
+if (!['chromium', 'firefox'].includes(engineName)) throw new Error('Unsupported browser test engine');
 const temporary = await mkdtemp(join(tmpdir(), 'nx-admin-ui-browser-'));
 let browser, runtime, checks = 0, releaseStart = () => {};
 const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
@@ -36,14 +38,23 @@ try {
       if (path === '/api/v2/pins/7') return response({ id: 7, code: 'FixtureStrongCode', authToken: 'fixture-account-token' });
       if (path === '/api/v2/user') return response({ uuid: 'principal-fixture' });
       if (path === '/api/v2/resources') return response([{ clientIdentifier: 'server-fixture', name: fixtureName, provides: 'server',
-        accessToken: 'fixture-resource-token', connections: [{ uri: media }, { uri: 'http://10.20.30.40:32400' }] }]);
+        accessToken: 'fixture-resource-token', connections: [{ uri: media }, { uri: 'http://10.20.30.40:32400' },
+          ...Array.from({ length: 10 }, (_, i) => ({ uri: `https://interface-${i}.example.test:32400` }))] }]);
       if (path === '/identity') return response({ MediaContainer: { machineIdentifier: 'server-fixture' } });
       if (path === '/library/sections') return response({ MediaContainer: { Directory: [{ key: '1', title: 'Films', type: 'movie' }, { key: '2', title: fixtureName, type: 'show' }] } });
       throw new Error('Unexpected fixture provider request');
     } });
   runtime.server.listen(port, '127.0.0.1'); await once(runtime.server, 'listening');
-  browser = await chromium.launch({ headless: true });
+  browser = await engines[engineName].launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+  // Simulate Plex in the same page; no test contacts the real service.
+  const plexRequests = [];
+  await context.route('https://app.plex.tv/**', async (route) => {
+    plexRequests.push(await route.request().allHeaders());
+    // Network request URLs omit fragments; capture forwardUrl from the page
+    // after navigation instead, and return a fixed simulated consent page.
+    await route.fulfill({ contentType: 'text/html', body: '<title>Fixture Plex sign-in</title><button id="finish">Authorize fixture Plex</button>' });
+  });
   const page = await context.newPage(), failures = [], requests = [];
   page.on('pageerror', (error) => failures.push(error.message));
   page.on('request', (req) => requests.push({ url: req.url(), method: req.method(), request: req }));
@@ -59,9 +70,16 @@ try {
   const cookies = await context.cookies(); equal(cookies.some((c) => c.name === 'nostalgex_admin' && c.httpOnly && c.sameSite === 'Strict'), true);
   equal(requests.find((r) => r.url.endsWith('/session/restore')).method, 'POST');
   equal(await requests.find((r) => r.url.endsWith('/session/restore')).request.allHeaders().then((h) => h.origin), base);
-  await page.locator('#begin').click(); await page.locator('#plex-link[href]').waitFor();
-  equal(new URL(await page.locator('#plex-link').getAttribute('href')).origin, 'https://app.plex.tv');
-  equal(await page.locator('#plex-link').getAttribute('rel'), 'noopener noreferrer');
+  equal(await requests.find((r) => r.url.endsWith('/session/restore')).request.allHeaders().then((h) => h.referer), base + '/admin/');
+  await page.locator('#begin').click(); await page.waitForURL('https://app.plex.tv/auth**');
+  equal(context.pages().length, 1); equal(plexRequests.length, 1); equal(plexRequests[0].referer, undefined);
+  const callback = new URLSearchParams(new URL(page.url()).hash.slice(2)).get('forwardUrl');
+  equal(callback, base + '/admin/#plex-return');
+  equal(callback.includes('requestId'), false);
+  // A normal cross-site top-level return exercises SameSite=Strict cookie
+  // recovery on the subsequent same-origin authenticated API fetches.
+  await page.locator('#finish').evaluate((button, target) => { button.onclick = () => { location.href = target; }; }, callback);
+  await page.locator('#finish').click();
   await page.locator('#connections input').first().waitFor({ timeout: 15000 });
   equal(await page.locator('#connections').textContent().then((text) => text.includes(fixtureName)), true);
   equal(await page.locator('#connections img').count(), 0);
@@ -78,7 +96,9 @@ try {
   await page.waitForFunction(() => document.getElementById('message').textContent.includes('access is saved')); checks++;
   equal(await page.locator('body').textContent().then((text) => text.includes('fixture-account-token') || text.includes('fixture-resource-token') || text.includes(secret)), false);
   equal(await page.evaluate(() => Boolean(window.injected)), false);
-  equal(requests.some((r) => !r.url.startsWith(base)), false);
+  equal(requests.some((r) => !r.url.startsWith(base) && !r.url.startsWith('https://app.plex.tv/auth')), false);
+  equal(page.url(), base + '/admin/');
+  equal(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
   await page.screenshot({ path: '/tmp/nostalgex-admin-ui-desktop.png', fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -95,5 +115,5 @@ try {
   equal(failures, []);
   await browser.close(); browser = undefined; await runtime.close(); runtime = undefined;
   const vault = await openProviderVault({ dataDirectory, keyFile }); equal(vault.getVerifiedProfile(), null); equal(vault.readForRevalidation().grant.libraryIds, ['1']); await vault.close();
-  console.log(`server-admin-ui browser smoke: ${checks} checks passed (actual browser/runtime, consent, CSP, XSS, no storage, mobile, reload/logout; fixture Plex)`);
+  console.log(`server-admin-ui ${engineName} browser smoke: ${checks} checks passed (actual browser/runtime, consent, CSP, XSS, no storage, mobile, reload/logout; fixture Plex)`);
 } finally { releaseStart(); await browser?.close(); await runtime?.close(); await rm(temporary, { recursive: true, force: true }); }

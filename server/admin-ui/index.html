@@ -28,7 +28,7 @@
       <section class="panel" aria-labelledby="setup-title"><div class="panel-title"><span class="tag">PLEX</span><h2 id="setup-title">Choose what this server can access</h2></div>
         <p>Existing saved access stays in place until you confirm a replacement. This does not change your TV’s media sign-in.</p>
         <div class="actions"><button id="begin" class="primary" type="button">Sign in to Plex</button><button id="cancel" type="button" hidden>Cancel setup</button></div>
-        <div id="signin-panel" class="step" hidden><h3>Authorize independent server access</h3><p>Finish signing in on Plex. This page will check for your approval.</p><a id="plex-link" class="button" target="_blank" rel="noopener noreferrer">Open Plex sign-in</a><p id="poll-state" class="muted">Waiting for Plex approval…</p></div>
+        <div id="signin-panel" class="step" hidden><h3>Checking Plex sign-in</h3><p>Plex returns you here after sign-in. If you cancelled there, cancel this setup and start again.</p><p id="poll-state" class="muted">Waiting for Plex approval…</p></div>
         <div id="connections-panel" class="step" hidden><fieldset><legend>Choose a registered server connection</legend><div id="connections"></div></fieldset>
           <label id="media-http" class="check" hidden><input id="media-http-ack" type="checkbox"><span>I allow unencrypted HTTP access to this media server over my private network.</span></label><button id="libraries-load" type="button">Load libraries</button>
         </div>

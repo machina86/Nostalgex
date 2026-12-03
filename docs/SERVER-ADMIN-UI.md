@@ -14,9 +14,21 @@ memory and uses the HttpOnly, SameSite=Strict session cookie. It writes no secre
 to localStorage or sessionStorage. Browser password-manager behavior is outside
 the application's control; the input requests autocomplete off.
 
-Choose **Sign in to Plex**, open the official Plex consent link, then return to
-choose a registered connection and load its video libraries. Private HTTP media
-connections require a separate acknowledgement. Select libraries, review the
+Choose **Sign in to Plex** to visit the official Plex consent page in the same
+window. [Plex's forwarding flow](https://developer.plex.tv/pms/#section/Authentication) returns to the fixed `/admin/#plex-return` page
+on the current server origin. The page removes that marker, restores the HttpOnly
+session and asks the backend to resume only the request owned by that session.
+It checks the PIN with Plex before reporting sign-in success and listing server
+connections. The redirect itself is not evidence of authorization.
+
+No popup, callback credentials or persistent JavaScript storage is used. The PIN,
+provider tokens, original request/deadlines and session binding stay on the
+backend. Returning after expiry, logout or restart asks for a new sign-in. If you
+cancel at Plex or use Back, cancel pending setup on the administrator page before
+trying again. After successful sign-in, choose a registered connection and load
+its video libraries. A server may advertise Docker, VPN and IPv6 interfaces;
+the picker filters/deduplicates them and lists up to eight registered connections.
+Private HTTP media connections require a separate acknowledgement. Select libraries, review the
 connection and library names, and explicitly confirm before saving. Provider
 names are rendered as text, never HTML. Provider tokens remain on the backend.
 The controller stays provider-independent; this first interface uses the Plex
@@ -25,8 +37,9 @@ adapter. Jellyfin and Emby Server Mode adapters remain pending.
 Saved access remains in place until replacement is committed. Cancel abandons
 pending setup. Signing out clears local metadata and invalidates the session;
 late setup responses cannot reopen the signed-out page. Leaving the page makes a
-best-effort cancellation of known pending setup. Browser reload restores an
-existing session without asking for the administrator secret again, until its
+best-effort cancellation of known pending setup, except for the deliberate Plex
+redirect or an in-flight save. Redirected setup keeps its original expiry.
+Browser reload restores an existing session without asking for the administrator secret again, until its
 idle or absolute deadline. Sessions do not survive backend restart.
 
 The page shows provider status and bounded manual verification cooldowns. Saving
@@ -107,7 +120,11 @@ created an output file. See the runtime documents for recovery details.
 Only three fixed assets are served, with Host/transport/forwarding validation,
 no-store responses, no referrer, nosniff and a restrictive CSP without inline
 scripts, remote assets, framing or fallback form submission. API calls use the
-same origin. There are no analytics or third-party assets.
+same origin. API fetches explicitly use a same-origin referrer policy so Firefox
+retains the required Origin header despite the document no-referrer policy.
+Cross-origin API requests remain blocked by fetch mode/CSP; document navigation
+retains the no-referrer policy. The fixed public administrator document accepts
+cross-site top-level returns; asset and API Fetch Metadata checks remain strict. There are no analytics or third-party assets.
 
 Browsers generally omit Origin on same-origin GET requests. The page therefore
 uses input-free POST `/api/v1/admin/session/restore` and POST
@@ -118,19 +135,25 @@ bodies, queries and other methods.
 
 Bundled nginx proxies `/admin/` to the optional backend. Provider setup requests
 have a 35-second read timeout for sequential bounded native-provider calls; other
-API requests retain five seconds. Proxy logs are disabled for administrator/API
+API requests retain five seconds. Typed backend errors are preserved; nginx
+connection/timeouts still return generic server-unavailable responses. Proxy logs are disabled for administrator/API
 locations, and the existing 16 KiB API body ceiling remains.
 
 ## Verification
 
 - `npm run test:server-admin-ui`: fixed assets, security headers, traversal, Host,
   Origin, forwarding, method and body rejection using a disposable listener.
-- `npm run test:server-admin-ui:browser`: actual Chromium and actual temporary
+- `npm run test:server-admin-ui:browser`: actual Chromium or Firefox and actual temporary
   runtime/vault with fixture Plex responses. Covers native Origin, HttpOnly
   cookies, memory-only secrets, consent, HTTP acknowledgement, confirmation,
   malicious provider labels, mobile width, reload and logout during pending work.
+  Also checks same-window consent and cross-site return, no referrer, Strict-cookie
+  session recovery, no persistent state and logout during delayed start.
 - `node scripts/server-mode-docker-smoke.mjs`: packaged assets and protected API reads through
   disposable nginx/backend containers, alongside existing lifecycle regressions.
+
+Run the browser suite with `ADMIN_UI_BROWSER=firefox` for Firefox; the default
+is Chromium. CI runs both.
 
 These tests do not establish live Plex/Home/restricted-profile behavior, physical
 Roku operation, real TLS or routed network reachability. Device approval and stable

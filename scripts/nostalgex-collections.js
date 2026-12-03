@@ -705,10 +705,11 @@
    * `totalSize`, or at the first short page when the server sends no total. A failed page
    * throws, so a caller never holds half a list.
    */
-  async function fetchPlexPaged(getJSON, path, listKey, pageSize = PLEX_PAGE_SIZE) {
+  async function fetchPlexPaged(getJSON, path, listKey, pageSize = PLEX_PAGE_SIZE, { requireComplete = false } = {}) {
     const all = [];
     const earlier = new Set();
     let start = 0;
+    let expectedTotal;
     for (let n = 0; n < PLEX_MAX_PAGES; n++) {
       const data = await getJSON(path, { start, size: pageSize });
       const container = (data && data.MediaContainer) || {};
@@ -725,19 +726,32 @@
       });
       for (const entry of page) {
         const id = idOf(entry);
-        if (id != null) earlier.add(id);
+        if (id != null) {
+          if (requireComplete && earlier.has(id)) throw new Error('Repeated entry in Plex listing');
+          earlier.add(id);
+        }
+      }
+      const total = container.totalSize;
+      if (requireComplete) {
+        if (total !== undefined) {
+          if (!Number.isSafeInteger(total) || total < start + page.length ||
+              (expectedTotal !== undefined && total !== expectedTotal)) throw new Error('Invalid Plex listing total');
+          expectedTotal = total;
+        }
+        if (page.length === 0 && expectedTotal > start) throw new Error('Incomplete Plex listing');
       }
       all.push(...fresh);
-      if (page.length === 0 || fresh.length === 0) break;
-      const total = container.totalSize;
-      if (typeof total === 'number') {
-        if (start + page.length >= total) break;
+      if (page.length === 0 || fresh.length === 0) return all;
+      const target = requireComplete ? expectedTotal : total;
+      if (typeof target === 'number') {
+        if (start + page.length >= target) return all;
       } else if (page.length < pageSize) {
-        break;
+        return all;
       }
       // By what came back, not by what was asked: a server may cap the window below the size.
       start += page.length;
     }
+    if (requireComplete) throw new Error('Plex listing exceeded its page limit');
     return all;
   }
 

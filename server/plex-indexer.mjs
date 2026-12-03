@@ -71,6 +71,12 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
         finally { record.busy = false; }
       })());
     },
+    resume(secret) {
+      const actor = admin(secret);
+      if (!live(row) || row.administratorId !== actor.id || row.authorization.binding !== actor.binding) return { state: 'idle' };
+      if (row.busy) fail('indexer_setup_in_progress');
+      return { state: 'pending', requestId: row.requestId, expiresIn: Math.max(0, Math.floor(Math.min(row.expiresAt - now(), row.expiresMono - monotonicNow()))), interval: 5 };
+    },
     poll(id, secret) { request(id, secret); return signIn.poll(id, secret); },
     resources(id, secret) {
       return inspect(id, secret, async (record, proof, reader) => {

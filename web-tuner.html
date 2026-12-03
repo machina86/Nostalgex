@@ -139,6 +139,11 @@
         sessionStorage.setItem('plex90_token', saved.token);
         sessionStorage.setItem('plex90_server_url', saved.serverUrl);
         sessionStorage.setItem('plex90_server_name', saved.serverName || '');
+        if (saved.backend === 'plex' && typeof saved.serverMachineIdentifier === 'string') {
+          sessionStorage.setItem('plex90_server_machine_id', saved.serverMachineIdentifier);
+        } else {
+          sessionStorage.removeItem('plex90_server_machine_id');
+        }
         if (saved.userToken) sessionStorage.setItem('plex90_user_token', saved.userToken);
         if (saved.backend) sessionStorage.setItem('plex90_backend', saved.backend);
         if (saved.jellyfinUserId) sessionStorage.setItem('plex90_jellyfin_user_id', saved.jellyfinUserId);
@@ -566,6 +571,8 @@
 
     // Several servers: the tuner page's own picker asks which libraries to use.
     if (servers.length > 1) {
+      resetServerSelection();
+      sessionStorage.setItem('plex90_backend', 'plex');
       sessionStorage.setItem('plex90_token', authToken);
       sessionStorage.setItem('plex90_user_token', authToken);
       sessionStorage.setItem('plex90_pick_server', '1');
@@ -591,19 +598,29 @@
     const working = results.find(r => r.ok);
     if (!working) return showPicker(server.owned === false ? C.plexSharedUnreachable(servers.length) : C.plexOwnUnreachable(servers.length));
 
+    resetServerSelection();
+    const serverMachineIdentifier = typeof server.clientIdentifier === 'string' ? server.clientIdentifier : '';
+    sessionStorage.setItem('plex90_backend', 'plex');
     sessionStorage.setItem('plex90_token', token);
     sessionStorage.setItem('plex90_user_token', authToken);
     sessionStorage.setItem('plex90_server_url', working.conn.uri);
     sessionStorage.setItem('plex90_server_name', server.name);
+    if (serverMachineIdentifier) sessionStorage.setItem('plex90_server_machine_id', serverMachineIdentifier);
     try {
       localStorage.setItem('plex90_saved_auth', JSON.stringify({
         backend: 'plex', token, userToken: authToken,
-        serverUrl: working.conn.uri, serverName: server.name,
+        serverUrl: working.conn.uri, serverName: server.name, serverMachineIdentifier,
       }));
     } catch (e) {}
     try { sessionStorage.setItem('plex90_fresh_signin', '1'); } catch (e) {}   // the tuner page starts every sign-in with every library on
     showScreen('done');
     window.location.href = 'plex-tuner.html' + window.location.search;
+  }
+
+  function resetServerSelection() {
+    // A new sign-in must start from the selected provider, even in a reused tab.
+    for (const key of ['plex90_server_machine_id', 'plex90_selected_servers', 'plex90_discovered_servers',
+      'plex90_pick_server', 'plex90_user_token', 'plex90_jellyfin_user_id']) sessionStorage.removeItem(key);
   }
 
   $('connect-btn').addEventListener('click', startPlexAuth);
@@ -885,6 +902,7 @@
     const srv = flow.server;
     const serverName = (result.User && result.User.ServerName) || srv.name;
     const jellyfinUserId = (result.User && result.User.Id) || '';
+    resetServerSelection();
     sessionStorage.setItem('plex90_backend', srv.kind);
     sessionStorage.setItem('plex90_token', result.AccessToken);
     sessionStorage.setItem('plex90_server_url', srv.url);

@@ -20,7 +20,16 @@ export async function createAdminUiHandler({ ingress }) {
       // Only fixed assets below can be served. Map their context check to a
       // fixed API target; no caller path is used to resolve files or bypass TLS,
       // effective-peer, Host, Origin, duplicate-header or attempt checks.
-      ingress.authorize({ socket: request.socket, rawHeaders: request.rawHeaders, method: request.method, url: '/api/v1/admin/page' });
+      // The fixed public document must accept top-level returns from Plex.
+      // API calls and asset fetches still require the original Fetch Metadata.
+      let rawHeaders = request.rawHeaders;
+      const sites = rawHeaders.filter((_, i) => i % 2 === 0 && rawHeaders[i].toLowerCase() === 'sec-fetch-site');
+      if (request.url === '/admin/' && request.method === 'GET' && sites.length === 1
+          && request.headers['sec-fetch-mode'] === 'navigate' && request.headers['sec-fetch-dest'] === 'document'
+          && ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'])) {
+        rawHeaders = rawHeaders.map((value, i) => i % 2 === 1 && rawHeaders[i - 1].toLowerCase() === 'sec-fetch-site' ? 'none' : value);
+      }
+      ingress.authorize({ socket: request.socket, rawHeaders, method: request.method, url: '/api/v1/admin/page' });
       if (request.url.length > 1024) return reject(414, 'uri_too_long');
       if (!['GET', 'HEAD'].includes(request.method)) return reject(405, 'method_not_allowed');
       if (request.headers['transfer-encoding'] !== undefined || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) return reject(413, 'body_not_allowed');

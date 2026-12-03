@@ -343,8 +343,9 @@ jobs:
 
       - name: Administrator browser setup (fixture provider)
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox
           npm run test:server-admin-ui:browser
+          ADMIN_UI_BROWSER=firefox npm run test:server-admin-ui:browser
 
   docker-smoke:
     name: Docker image (build and run, no push)

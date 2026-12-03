@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Fixture fetch only: never contact Plex or load actual credentials.
 import assert from 'node:assert/strict';
+import { createPlexJsonClient } from '../server/plex-client.mjs';
+import { createPlexSelectionReader } from '../server/plex-selection.mjs';
 import { createPlexAccessVerifier } from '../server/plex-access.mjs';
 
 let checks = 0, time = 1800000000;
@@ -93,4 +95,40 @@ for (const config of [{ serverUrl: 'http://192.0.2.7:32400' }, { serverUrl: 'htt
 const local = 'http://192.168.1.10:32400';
 const localTest = fixture({ '/api/v2/resources': [{ ...resources()[0], connections: [{ uri: local }] }] }, { serverUrl: local, allowLanHttp: true });
 equal((await localTest.verify({ requestId: 'request-fixture' })).grant.providerServerId, 'provider-fixture');
+// More than eight advertised interfaces must not reject an entire server.
+// Retained choices and inspected candidate entries remain separately bounded.
+const connectionRows = [
+  { uri: 'not-an-origin' }, { uri: 'http://192.0.2.1:32400' },
+  ...Array.from({ length: 12 }, (_, i) => ({ uri: `https://media-${i}.example.test:32400` })),
+];
+const manyReader = createPlexSelectionReader({ json: async (url) => new URL(url).pathname === '/api/v2/user' ? { uuid: 'principal-fixture' }
+  : [{ provides: 'server', clientIdentifier: 'provider-fixture', accessToken: 'fixture-private-token', connections: connectionRows }] });
+const manyChoices = await manyReader.choices('fixture-private-token');
+equal(manyChoices.choices.size, 8);
+equal([...manyChoices.choices.values()].map((c) => c.serverUrl), Array.from({ length: 8 }, (_, i) => `https://media-${i}.example.test:32400`));
+equal(JSON.stringify([...manyChoices.choices.values()]).includes('fixture-private-token'), false);
+connectionRows.splice(0, connectionRows.length, ...Array.from({ length: 63 }, () => ({ uri: 'invalid' })),
+  { uri: 'https://last-inspected.example.test' }, { uri: 'https://outside-budget.example.test' });
+equal([...((await manyReader.choices('fixture-private-token')).choices.values())].map((c) => c.serverUrl), ['https://last-inspected.example.test']);
+connectionRows.splice(0, connectionRows.length, ...Array.from({ length: 10 }, () => ({ uri: 'https://duplicate.example.test' })), { uri: 'https://second.example.test' });
+equal((await manyReader.choices('fixture-private-token')).choices.size, 2);
+
+// Diagnostics must expose only fixed stages/reasons/status, never input data.
+const diagnostics = [], originalWarn = console.warn;
+try {
+  console.warn = (...parts) => diagnostics.push(parts.join(' '));
+  const requestFailure = (fetch) => createPlexJsonClient({ clientId: 'client-fixture', fetch })('https://clients.plex.tv/api/v2/resources', 'fixture-private-token');
+  await rejects(() => requestFailure(async () => { throw new Error('fixture-private-token https://private.example.test'); }), 'provider_unavailable');
+  await rejects(() => requestFailure(async () => new Response('fixture-private-token', { status: 503 })), 'provider_unavailable');
+  await rejects(() => requestFailure(async () => new Response('fixture-private-token', { headers: { 'Content-Type': 'application/json' } })), 'provider_unavailable');
+  const reader = createPlexSelectionReader({ json: async (url) => new URL(url).pathname === '/api/v2/user' ? { uuid: 'private-principal' }
+    : [{ provides: 'server', clientIdentifier: 'private-server', name: 'Private media name', accessToken: 'fixture-private-token', connections: null }] });
+  await rejects(() => reader.choices('fixture-private-token'), 'provider_unavailable');
+  equal(diagnostics, [
+    'Plex request failed: stage=resources reason=network status=0',
+    'Plex request failed: stage=resources reason=http_status status=503',
+    'Plex request failed: stage=resources reason=json status=200',
+    'Plex selection failed: reason=connections_shape',
+  ]);
+} finally { console.warn = originalWarn; }
 console.log(`server Plex access smoke: ${checks} checks passed (request-bound proof, indexer identity, resource/origin binding, sections, redaction and request bounds)`);

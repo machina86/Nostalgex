@@ -67,10 +67,34 @@ async function select(f, login, id, libraryIds = ['2']) {
   return f.setup.complete(id, login.capability, libraryIds);
 }
 try {
+  const expired = await fixture(), expiryOwner = expired.login();
+  await expired.setup.start(expiryOwner.capability);
+  expired.advance(299); expired.sessions.authorize(expiryOwner.input); expired.advance(2);
+  equal(expired.setup.resume(expiryOwner.capability), { state: 'idle' });
+  expiryOwner.logout(); await rejects(() => expired.setup.resume(expiryOwner.capability), ['admin_required']);
+  const interfaces = await fixture(), interfaceOwner = interfaces.login();
+  const ordinaryFetch = interfaces.fetch;
+  const manySetup = createPlexIndexerSetup({ credentials: interfaces.credentials, vault: interfaces.vault, clientId: 'many-interfaces',
+    administratorAuthorization: createAdministratorAuthorizer({ credentials: interfaces.credentials, sessions: interfaces.sessions }),
+    now: interfaces.now, monotonicNow: interfaces.monotonicNow,
+    fetch: async (url, options) => new URL(url).pathname === '/api/v2/resources' ? response([{ provides: 'server', clientIdentifier: 'server-fixture',
+      accessToken: 'fixture-resource-token', connections: Array.from({ length: 12 }, (_, i) => ({ uri: `https://interface-${i}.example.test` })) }]) : ordinaryFetch(url, options) });
+  interfaces.workers.push(manySetup);
+  const manyStart = await manySetup.start(interfaceOwner.capability); interfaces.advance(5);
+  await manySetup.poll(manyStart.requestId, interfaceOwner.capability);
+  const manyServers = await manySetup.resources(manyStart.requestId, interfaceOwner.capability);
+  equal(manyServers.connections.length, 8);
+  equal(JSON.stringify(manyServers).includes('fixture-resource-token'), false);
   const f = await fixture(), owner = f.login(), other = f.login();
+  equal(f.setup.resume(owner.capability), { state: 'idle' });
   const start = await f.setup.start(owner.capability), id = start.requestId;
+  const resumeCalls = f.calls.length;
+  equal(f.setup.resume(owner.capability), { state: 'pending', requestId: id, expiresIn: 300, interval: 5 });
+  equal(f.setup.resume(other.capability), { state: 'idle' });
+  equal(f.calls.length, resumeCalls);
   await rejects(() => f.setup.resources(id, owner.capability), ['provider_proof_required']);
-  f.advance(5); equal((await f.setup.poll(id, owner.capability)).state, 'proof_ready');
+  f.advance(5); equal(f.setup.resume(owner.capability).expiresIn, 295);
+  equal((await f.setup.poll(id, owner.capability)).state, 'proof_ready');
   await rejects(() => f.setup.complete(id, owner.capability, ['1']), ['provider_selection_required']);
   const before = f.calls.length;
   await rejects(() => f.setup.resources(id, other.capability), ['indexer_setup_invalidated']); equal(f.calls.length, before);
@@ -148,11 +172,19 @@ try {
   const session = await ask('/api/v1/admin/session', {}, { administratorSecret: web.secret }); equal(session.status, 201);
   const headers = { Cookie: session.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': session.body.csrfToken };
   const base = '/api/v1/admin/provider/setup/';
+  equal((await ask(base + 'resume')).status, 401);
+  equal((await ask(base + 'resume', { Cookie: headers.Cookie })).status, 403);
+  equal((await ask(base + 'resume', headers, {})).status, 413);
+  equal((await ask(base + 'resume?fixture=query', headers)).status, 400);
+  equal((await ask(base + 'resume', headers, undefined, 'GET')).status, 405);
+  equal((await ask(base + 'resume', headers)).body, { state: 'idle' });
   equal((await ask(base + 'start')).status, 401);
   equal((await ask(base + 'start', { Cookie: headers.Cookie })).status, 403);
   equal((await ask(base + 'start?token=fixture', headers)).status, 400);
   const started = await ask(base + 'start', headers); equal(started.status, 201);
   const requestId = started.body.requestId;
+  const resumed = await ask(base + 'resume', headers);
+  equal(resumed.body.state, 'pending'); equal(resumed.body.requestId, requestId);
   equal((await ask(base + 'poll', headers, { requestId })).status, 429);
   await delay(5100);
   equal((await ask(base + 'poll', headers, { requestId })).body.state, 'proof_ready');
@@ -165,6 +197,7 @@ try {
   for (const value of [web.secret, 'fixture-account-token', 'fixture-resource-token']) equal(committed.text.includes(value), false);
   equal((await ask('/api/v1/admin/provider/status', headers, undefined, 'GET')).body.state, 'verified');
   equal((await ask('/api/v1/status', {}, undefined, 'GET')).body.pairing.available, false);
+  equal((await ask(base + 'resume', headers)).body, { state: 'idle' });
   const abandoned = await ask(base + 'start', headers);
   equal((await ask(base + 'cancel', headers, { requestId: abandoned.body.requestId })).body.state, 'cancelled');
   equal((await ask('/api/v1/admin/provider/status', headers, undefined, 'GET')).body.state, 'verified');

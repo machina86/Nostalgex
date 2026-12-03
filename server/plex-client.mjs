@@ -13,26 +13,45 @@ export function plexPrincipalId(account) {
 // Internal HTTP primitive. Callers own the fixed/verified URL boundary.
 export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fetch }) {
   return async function json(url, token, { method = 'GET' } = {}) {
-    let reader, response;
+    let reader, response, failure = 'network';
+    let stage = 'media';
     try {
+      const target = new URL(url);
+      stage = ['plex.tv', 'clients.plex.tv'].includes(target.hostname)
+        ? target.pathname === '/api/v2/user' ? 'account' : target.pathname === '/api/v2/resources' ? 'resources' : 'sign_in'
+        : 'media';
       const headers = { Accept: 'application/json', 'X-Plex-Client-Identifier': clientId, 'X-Plex-Product': 'Nostalgex Server' };
       if (token) headers['X-Plex-Token'] = token;
       response = await fetcher(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
+      failure = 'authentication';
       if ([401, 403, 498].includes(response.status)) fail('provider_auth_failed');
-      if (!response.ok || response.redirected || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) fail('provider_unavailable');
+      failure = 'http_status';
+      if (!response.ok) fail('provider_unavailable');
+      failure = 'redirect';
+      if (response.redirected) fail('provider_unavailable');
+      failure = 'content_type';
+      if (!/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) fail('provider_unavailable');
+      failure = 'response_size';
       if (Number(response.headers.get('content-length')) > 512 * 1024) fail('provider_unavailable');
       reader = response.body?.getReader();
-      if (!reader) fail('provider_unavailable');
+      if (!reader) { failure = 'empty_body'; fail('provider_unavailable'); }
       const parts = []; let bytes = 0;
       while (true) {
+        failure = 'body_read';
         const chunk = await reader.read();
         if (chunk.done) break;
         bytes += chunk.value.byteLength;
+        failure = 'response_size';
         if (bytes > 512 * 1024) fail('provider_unavailable');
         parts.push(Buffer.from(chunk.value));
       }
+      failure = 'json';
       return JSON.parse(Buffer.concat(parts).toString('utf8'));
     } catch (error) {
+      // Fixed stages/reasons and numeric status only. Never log URL, headers,
+      // body, IDs, token, exception message or media-server address.
+      const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : failure;
+      console.warn(`Plex request failed: stage=${stage} reason=${reason} status=${response?.status ?? 0}`);
       if (error instanceof PlexAccessError) throw error;
       fail('provider_unavailable');
     } finally {

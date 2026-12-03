@@ -13,15 +13,22 @@ Every setup request requires validated browser ingress, the current session
 cookie and `X-Nostalgex-CSRF`. New provider credentials come only from the
 server-owned Plex PIN flow, never a TV token or caller-supplied account/grant.
 
+The [browser page](SERVER-ADMIN-UI.md) uses Plex's documented forwarding flow:
+it adds a fixed same-origin `/admin/#plex-return` callback to the official auth
+URL, leaves in the same window and resumes through session/CSRF-protected POST.
+Return markers are not authorization; the backend still polls the original PIN.
+Original expiry, session ownership and explicit library confirmation remain.
+
 ## API sequence
 
 All operations are POST under `/api/v1/admin/provider/setup/` and return uncached
-JSON. Requests use exact paths with no query strings. Except start, the body must
+JSON. Requests use exact paths with no query strings. Except start/resume, the body must
 be a JSON object with exactly the listed fields.
 
 | Operation | Body | Result |
 |---|---|---|
 | `start` | No body | 201 with opaque request ID, official Plex authorization URL, expiry and poll interval. Starts independent server consent. |
+| `resume` | No body | 200 idle or pending request ID/original remaining lifetime for this exact session only. No PIN, token, selected metadata or URL. Read-only; never extends setup deadlines. |
 | `poll` | `requestId` | Pending/proof-ready state. Respect the native five-second poll interval; an early poll returns 429. No provider token is returned. |
 | `resources` | `requestId` | Authenticated connection choices: opaque `id`, server `name`, `origin` and `requiresLanHttp`. Makes no requests to those candidate media servers. |
 | `libraries` | `requestId`, `connectionId`, boolean `allowLanHttp` | Video library choices with native `id`, display `name` and movie/show `type`. Rechecks the chosen connection before sending a resource token. |
@@ -67,7 +74,10 @@ the future UI must use text nodes rather than interpret them as HTML.
 
 One setup request and one metadata/setup operation are active at a time. Existing
 PIN capacity/rate limits apply. Resource enumeration is capped at 128 total
-resources, 32 server resources and eight connections per server; video libraries
+resources and 32 server resources. Up to 64 connection entries per server are
+inspected; at most eight valid unique registered origins are advertised per
+server. Extra interfaces, invalid addresses and duplicates do not reject the
+entire server. Selection order follows the provider within these bounds. Video libraries
 are capped at 128. Duplicate server/library identities are rejected, connection
 origins deduplicated and malformed data denied. Provider responses retain the
 five-second/512-KiB fetch limits. These are bounded initial contracts, not measured
@@ -105,3 +115,13 @@ verified provider scope. Refresh generations must be distinguished from changes
 to account/library scope. Real Plex/Home/restricted-profile behavior, physical Roku,
 TLS/routed networks and the complete browser-to-device approval checkpoint remain
 unverified. Jellyfin/Emby Server Mode adapters are still future work.
+
+
+## Operational failure diagnostics
+
+Backend warnings contain fixed failure stages/reasons and numeric upstream status
+only. They distinguish transport/format failures from resource, interface and
+library validation limits. They do not include request URLs, headers, tokens,
+response bodies, provider identities, names or media addresses. Public error codes
+remain unchanged. A failed native request does not permit stale scope or bypass
+identity/library verification.

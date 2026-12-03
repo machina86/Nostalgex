@@ -230,6 +230,21 @@ const childrenRequests = (log, id) => log.filter((l) => l.path === `/library/col
   check("tuner: the section pages still send their own size", /\/library\/sections\/\$\{section\.key\}\/all\?includeGuids=1[\s\S]{0,80}X-Plex-Container-Size/.test(tuner));
 }
 
+// Settings needs a complete listing before it can represent a source.
+{
+  const page = (Directory, totalSize) => ({ MediaContainer: { Directory, totalSize } });
+  const read = (...pages) => C.fetchPlexPaged(async (_path, { start }) => pages[start], '/library/sections', 'Directory', 1, { requireComplete: true });
+  const a = { key: 'one' }, b = { key: 'two' };
+  const whole = await read(page([a], 2), page([b], 2));
+  check('strict listing: a complete capped list keeps both sections', whole[0] === a && whole[1] === b);
+  const rejected = async (...pages) => {
+    try { await read(...pages); return false; } catch { return true; }
+  };
+  check('strict listing: an empty page before the promised total fails', await rejected(page([a], 2), page([])));
+  check('strict listing: a repeated page fails', await rejected(page([a], 2), page([a], 2)));
+  check('strict listing: a changing total fails', await rejected(page([a], 2), page([b], 3)));
+}
+
 if (failures.length) {
   console.error(`plex-paging smoke: ${failures.length} failed, ${passed} passed`);
   for (const f of failures) console.error(`  FAIL ${f}`);

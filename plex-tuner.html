@@ -10542,9 +10542,12 @@
   // (Emby has no such parameter) or it fails: the plain list then stands and nothing is marked hidden (rule 5 there).
 
   async function listLibrarySections() {
+    return (await readLibraryListings({ resolveMissingPlexIds: false })).flatMap(listing => listing.rows || []);
+  }
+
+  async function readLibraryListings({ resolveMissingPlexIds = true } = {}) {
     const LSEL = globalThis.NostalgexLibrarySelection;
     const LP = globalThis.NostalgexLibraryPicker;
-    const out = [];
     if (isMediaBrowserBackend(mediaBackend)) {
       // The same two asks the scan makes: the plain list, then the list with the libraries the user hides.
       const headers = { 'Accept': 'application/json', 'Authorization': jellyfinAuthHeader() };
@@ -10552,23 +10555,48 @@
       if (!res.ok) throw new Error(`HTTP ${res.status} from the library list`);
       const data = await res.json();
       const all = mediaBackend === 'jellyfin' ? await NostalgexLibraryPicker.fetchHiddenViews(fetch, plexServerUrl + NostalgexJellyfinUrls.userViewsPath('jellyfin', jellyfinUserId, true), { headers }) : null;
-      out.push(...LSEL.mediaBrowserViews(mediaBackend, plexServerUrl, plexServerName || backendDisplayName(), data.Items || [], all).rows);
-    } else {
-      const servers = selectedServers.length > 0
-        ? selectedServers
-        : [{ name: plexServerName || 'Plex', url: plexServerUrl, token: plexToken, connections: plexConnections }];
-      const NC = globalThis.NostalgexCollections;
-      for (const server of servers) {
-        try {
-          const sections = await NC.fetchPlexPaged(
-            (path, win) => plexLibraryFetchForServer(NC.plexWindowPath(path, win), server), '/library/sections', 'Directory');
-          out.push(...LP.plexListed(LSEL.plexServerId(server), server.name, sections));
-        } catch (err) {
-          console.warn(`[Nostalgex] Could not list the libraries of ${server.name}:`, err);
-        }
-      }
+      const url = plexServerUrl;
+      const rows = LSEL.mediaBrowserViews(mediaBackend, url, plexServerName || backendDisplayName(), data.Items || [], all).rows;
+      return [{ selectionId: LSEL.mediaBrowserServerId(url), providerServerId: null, rows }];
     }
-    return out;
+    const servers = selectedServers.length > 0
+      ? selectedServers
+      : [{ name: plexServerName || 'Plex', url: plexServerUrl, token: plexToken, connections: plexConnections }];
+    const NC = globalThis.NostalgexCollections;
+    const listings = [];
+    for (const server of servers) {
+      const selectionId = LSEL.plexServerId(server);
+      let providerServerId = server.machineIdentifier || null;
+      let rows = null;
+      try {
+        const sections = await NC.fetchPlexPaged(async (path, win) => {
+          const data = await plexLibraryFetchForServer(NC.plexWindowPath(path, win), server);
+          const container = data.MediaContainer;
+          if (!Array.isArray(container.Directory) &&
+              !(container.Directory === undefined && container.size === 0 && !(container.totalSize > 0))) {
+            throw new Error('Invalid Plex library listing');
+          }
+          return data;
+        }, '/library/sections', 'Directory', NC.PLEX_PAGE_SIZE, { requireComplete: true });
+        rows = LP.plexListed(selectionId, server.name, sections);
+      } catch (err) {
+        console.warn(`[Nostalgex] Could not list the libraries of ${server.name}:`, err);
+      }
+      if (resolveMissingPlexIds && rows !== null && !providerServerId) {
+        try {
+          // A saved login may only have the old name-based preference key.
+          // Read a provider ID for this listing without changing those preferences.
+          const identity = await plexLibraryFetchForServer('/identity', server, { timeoutMs: 3000 });
+          const id = identity.MediaContainer.machineIdentifier;
+          if (typeof id === 'string' && id.length > 0 && id.length <= 128 && id.trim() === id && !/[\x00-\x1f\x7f]/.test(id)) {
+            providerServerId = id;
+          }
+        } catch { /* Keep the library listing usable locally. */ }
+      }
+      // Keep each outcome, including a successful empty listing and a failed read.
+      listings.push({ selectionId, providerServerId, rows });
+    }
+    return listings;
   }
   function librarySectionOn(sec) { return globalThis.NostalgexLibrarySelection.sectionOn(sec); }
   function librarySectionsMultiServer(list) { return new Set(list.map(x => x.serverId)).size > 1; }
@@ -10699,6 +10727,10 @@
   }
   async function refreshLibraryRows() {
     const LSEL = globalThis.NostalgexLibrarySelection;
+    const servers = selectedServers;
+    const token = plexToken;
+    const backend = mediaBackend;
+    const url = plexServerUrl;
     // Only the servers this visit is connected to (a saved list can be from another account's server).
     const mine = new Set(isMediaBrowserBackend(mediaBackend)
       ? [LSEL.mediaBrowserServerId(plexServerUrl)]
@@ -10706,13 +10738,15 @@
     const seen = LSEL.listed().filter(x => mine.has(x.serverId));
     if (seen.length) { knownLibrarySections = seen; renderLibraryRows(); return; }
     // A visit that opened from the saved library has not scanned yet: ask once, on opening Settings.
+    knownLibrarySections = knownLibrarySections.filter(row => mine.has(row.serverId));
     renderLibraryRows();
     try {
-      const fresh = await listLibrarySections();
-      if (fresh.length) {
-        knownLibrarySections = fresh; renderLibraryRows();
-        for (const id of new Set(fresh.map(x => x.serverId))) LSEL.noteListing(id, fresh.filter(x => x.serverId === id));
-      }
+      const listings = await readLibraryListings();
+      if (selectedServers !== servers || plexToken !== token || mediaBackend !== backend || plexServerUrl !== url) return;
+      const loaded = listings.filter(listing => listing.rows !== null);
+      for (const { selectionId, rows } of loaded) LSEL.noteListing(selectionId, rows);
+      knownLibrarySections = loaded.flatMap(listing => listing.rows);
+      renderLibraryRows();
     } catch (err) { console.warn('[Nostalgex] Could not list the libraries:', err); }
   }
   // Turning one off or on rebuilds the lineup like RESCAN LIBRARY: in the background, the guide stays up.
@@ -11420,6 +11454,8 @@
     ssSet('plex90_token', plexToken);
     ssSet('plex90_server_url', plexServerUrl);
     ssSet('plex90_server_name', plexServerName);
+    if (resolved[0].machineIdentifier) ssSet('plex90_server_machine_id', resolved[0].machineIdentifier);
+    else sessionStorage.removeItem('plex90_server_machine_id');
     ssSet('plex90_selected_servers', JSON.stringify(selectedServers));
     ssSet('plex90_discovered_servers', JSON.stringify(discoveredServers));
 
@@ -11453,7 +11489,8 @@
   // into the same refusal. Everything signOut() removes that is tied to the login goes.
   function forgetRejectedLogin() {
     for (const k of ['plex90_token', 'plex90_server_url', 'plex90_server_name', 'plex90_user_token',
-      'plex90_selected_servers', 'plex90_backend', 'plex90_jellyfin_user_id']) sessionStorage.removeItem(k);
+      'plex90_server_machine_id', 'plex90_selected_servers', 'plex90_discovered_servers',
+      'plex90_backend', 'plex90_jellyfin_user_id']) sessionStorage.removeItem(k);
     try { localStorage.removeItem('plex90_saved_auth'); } catch (e) {}
     setLibraryPickOwed(false);
     // The cached library belongs to credentials that no longer work, and the
@@ -11471,6 +11508,11 @@
           ssSet('plex90_token', saved.token);
           ssSet('plex90_server_url', saved.serverUrl);
           ssSet('plex90_server_name', saved.serverName || '');
+          if (saved.backend === 'plex' && typeof saved.serverMachineIdentifier === 'string') {
+            ssSet('plex90_server_machine_id', saved.serverMachineIdentifier);
+          } else {
+            sessionStorage.removeItem('plex90_server_machine_id');
+          }
           if (saved.userToken) ssSet('plex90_user_token', saved.userToken);
           if (saved.backend) ssSet('plex90_backend', saved.backend);
           if (saved.jellyfinUserId) ssSet('plex90_jellyfin_user_id', saved.jellyfinUserId);
@@ -11597,7 +11639,8 @@
           try { selectedServers = JSON.parse(storedSelectedServers); } catch {}
         }
         if (!selectedServers || selectedServers.length === 0) {
-          selectedServers = [{ name: storedName || 'Plex', url: storedUrl, token: storedToken, connections: [{ uri: storedUrl }], machineIdentifier: '' }];
+          const machineIdentifier = mediaBackend === 'plex' ? sessionStorage.getItem('plex90_server_machine_id') || '' : '';
+          selectedServers = [{ name: storedName || 'Plex', url: storedUrl, token: storedToken, connections: [{ uri: storedUrl }], machineIdentifier }];
         }
 
         const storedDiscoveredServers = sessionStorage.getItem('plex90_discovered_servers');
@@ -11710,6 +11753,7 @@
     sessionStorage.removeItem('plex90_discovered_servers');
     sessionStorage.removeItem('plex90_server_url');
     sessionStorage.removeItem('plex90_server_name');
+    sessionStorage.removeItem('plex90_server_machine_id');
     sessionStorage.removeItem('plex90_user_token');
     sessionStorage.removeItem('plex90_selected_servers');
     sessionStorage.removeItem('plex90_backend');
@@ -11848,18 +11892,21 @@
       );
     } else {
       const token = server.accessToken || plexToken;
+      const currentToken = plexToken;
       const conn = await findWorkingConnection(server, token);
+      if (!plexConnected || plexToken !== currentToken || !discoveredServers.includes(server)) return;
       if (!conn) {
         console.warn(`[Nostalgex] Cannot reach ${server.name}`);
         return;
       }
-      selectedServers.push({
+      if (selectedServers.some(s => machineIdentifier ? s.machineIdentifier === machineIdentifier : s.name === serverName)) return;
+      selectedServers = [...selectedServers, {
         name: server.name,
         url: conn.uri,
         token,
         connections: server.connections || [],
         machineIdentifier: server.machineIdentifier || '',
-      });
+      }];
     }
 
     ssSet('plex90_selected_servers', JSON.stringify(selectedServers));
