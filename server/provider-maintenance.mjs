@@ -6,7 +6,7 @@ export class ProviderMaintenanceError extends Error {
 export function createProviderMaintenance({ vault, revalidator, now = () => Math.floor(Date.now() / 1000),
   monotonicNow = () => performance.now() / 1000, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let phase = 'verification_required', timer, operation, started = false, stopped = false, closePromise;
-  let nextAttempt = null, failures = 0, verifiedGeneration, lastMono = -1, lastUtc = -1;
+  let nextAttempt = null, failures = 0, verifiedGeneration, lastMono = -1, lastUtc = -1, revision = 0;
   function tick() {
     const value = monotonicNow(), utc = now();
     if (!Number.isFinite(value) || value < lastMono || value < 0 || !Number.isSafeInteger(utc) || utc < 0 || utc < lastUtc) {
@@ -46,15 +46,16 @@ export function createProviderMaintenance({ vault, revalidator, now = () => Math
     // Withhold stale verification before yielding, even with an injected adapter.
     vault.invalidateVerification(vault.readForRevalidation()?.generation);
     phase = 'verifying'; verifiedGeneration = undefined;
+    const attemptRevision = revision;
     operation = Promise.resolve().then(async () => {
       try {
         const result = await revalidator.revalidate();
-        if (stopped) return;
+        if (stopped || attemptRevision !== revision) return;
         if (!vault.isGeneration(result.generation) || vault.status().verificationRequired) throw new Error('Verification changed');
         phase = 'verified'; verifiedGeneration = result.generation; failures = 0;
         schedule(Math.max(15, Math.min(120, result.verifiedUntil - now() - 30)), true);
       } catch (error) {
-        if (stopped) return;
+        if (stopped || attemptRevision !== revision) return;
         if (!vault.isAvailable()) { phase = 'storage_unavailable'; nextAttempt = null; }
         else if (['provider_auth_failed', 'provider_access_denied'].includes(error.code)) {
           phase = 'authorization_required'; schedule(60, false);
@@ -72,6 +73,15 @@ export function createProviderMaintenance({ vault, revalidator, now = () => Math
       started = true; return attempt();
     },
     status,
+    // Trusted setup completion only. A saved, independently verified profile
+    // supersedes an older refresh; its late result must not overwrite status.
+    configurationChanged({ generation, verifiedUntil }) {
+      if (stopped || !vault.isGeneration(generation) || vault.status().verificationRequired
+          || !Number.isSafeInteger(verifiedUntil) || verifiedUntil <= now()) throw new ProviderMaintenanceError(503, 'provider_unavailable');
+      revision++; clearTimer(timer); timer = undefined; failures = 0;
+      verifiedGeneration = generation; phase = 'verified'; started = true;
+      schedule(Math.max(15, Math.min(120, verifiedUntil - now() - 30)), true);
+    },
     refresh() {
       if (stopped || !Number.isFinite(tick()) || !vault.isAvailable()) throw new ProviderMaintenanceError(503, 'provider_unavailable');
       if (operation) throw new ProviderMaintenanceError(409, 'provider_verifying');

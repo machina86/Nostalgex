@@ -11,9 +11,13 @@ import { openProviderVault } from './provider-vault.mjs';
 import { createPlexProfileRevalidator } from './plex-profile.mjs';
 import { createProviderMaintenance } from './provider-maintenance.mjs';
 import { createProviderMaintenanceHandler } from './provider-http.mjs';
+import { createPlexIndexerSetup } from './plex-indexer.mjs';
+import { createAdministratorAuthorizer } from './admin-authorization.mjs';
+import { createProviderSetupHandler } from './provider-setup-http.mjs';
+import { loadIdentity } from './identity.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
-const providerFactories = Object.freeze({ plex: createPlexProfileRevalidator });
+const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup } });
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -54,11 +58,11 @@ export function readRuntimeConfiguration(env = process.env) {
 
 export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, vault, maintenance, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, setup, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
-    for (const close of [() => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
+    for (const close of [() => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
       try { await close(); } catch (error) { results.push(error); }
     }
     if (results.length) throw new Error('Provider storage cleanup required');
@@ -74,15 +78,19 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
       credentials = await openCredentialStore({ dataDirectory: config.dataDirectory });
       sessions = createAdminSessions({ credentials });
       const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
-      let providerHandler;
+      let providerHandler, setupHandler;
       if (config.provider) {
         const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
         if (!info.isFile()) throw new Error('Local provider vault provisioning required');
         vault = await openProviderVault({ dataDirectory: config.dataDirectory, keyFile: config.provider.keyFile });
-        const revalidator = providerFactories[config.provider.kind]({ credentials, vault, fetch });
+        const revalidator = providerFactories[config.provider.kind].revalidator({ credentials, vault, fetch });
         maintenance = createProviderMaintenance({ vault, revalidator });
         await maintenance.start(); // Failure withholds verification but leaves admin recovery available.
         providerHandler = createProviderMaintenanceHandler({ ingress: config.ingress, sessions, maintenance });
+        setup = providerFactories[config.provider.kind].setup({ credentials, vault, fetch,
+          clientId: 'nostalgex-server-' + await loadIdentity(config.dataDirectory),
+          administratorAuthorization: createAdministratorAuthorizer({ credentials, sessions }) });
+        setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance });
       }
       handler = (request, response) => {
         if (closing) {
@@ -90,7 +98,11 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
           response.end('{"error":{"code":"server_unavailable"}}\n');
           return true;
         }
-        const operation = Promise.resolve(providerHandler?.(request, response) || sessionHandler(request, response));
+        const operation = (async () => {
+          if (setupHandler && await setupHandler(request, response)) return true;
+          if (providerHandler?.(request, response)) return true;
+          return sessionHandler(request, response);
+        })();
         pending.add(operation);
         operation.then(() => pending.delete(operation), () => pending.delete(operation));
         return operation;
@@ -106,6 +118,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
           // Stop timers/provider decisions before waiting for HTTP bodies.
           const providerStop = maintenance?.close();
           providerStop?.catch(() => {}); // Report below after all resources drain.
+          setup?.close().catch(() => {});
           closePromise = (async () => {
             const timer = setTimeout(() => server.closeAllConnections(), 5000);
             timer.unref();

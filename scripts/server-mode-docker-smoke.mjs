@@ -189,6 +189,15 @@ try {
   equal(providerStatus.status, 200); equal(providerStatus.body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal((await probe({ ...fixtureHeaders, Cookie: providerHeaders.Cookie }, '/api/v1/admin/provider/status')).status, 403);
   equal((await probe(providerHeaders, '/api/v1/admin/provider/revalidate', 'POST')).status, 409);
+  // Reject unauthenticated or malformed setup before any native Plex call.
+  const setupPath = '/api/v1/admin/provider/setup/start';
+  equal((await probe(fixtureHeaders, setupPath, 'POST')).status, 401);
+  equal((await probe({ ...fixtureHeaders, Cookie: providerHeaders.Cookie }, setupPath, 'POST')).status, 403);
+  equal((await probe(providerHeaders, setupPath, 'GET')).status, 405);
+  equal((await probe({ ...providerHeaders, 'Content-Type': 'application/json' }, setupPath, 'POST', '{}')).status, 413);
+  equal((await probe({ ...providerHeaders, 'Content-Type': 'application/json' }, '/api/v1/admin/provider/setup/poll', 'POST',
+    JSON.stringify({ requestId: '00000000-0000-4000-8000-000000000000', padding: 'x'.repeat(2048) }))).status, 400); // Above old 1KiB cap reaches typed parser.
+  equal((await fetch(base + setupPath, { method: 'POST', body: 'x'.repeat(16385) })).status, 413);
   equal(docker('exec', service, 'stat', '-c', '%u:%a', '/run/nostalgex-provider/provider.key'), '1000:600');
   equal(docker('exec', service, 'node', '-e', `try { require('fs').writeFileSync('/run/nostalgex-provider/provider.key', 'must-not-write'); process.exit(1); } catch (error) { if(error.code !== 'EROFS') process.exit(1); process.stdout.write('readonly'); }`), 'readonly');
   equal(docker('exec', nginx, 'sh', '-c', 'test ! -e /run/nostalgex-provider/provider.key && echo private'), 'private');

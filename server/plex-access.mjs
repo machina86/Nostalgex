@@ -8,11 +8,12 @@ export { PlexAccessError } from './plex-client.mjs';
 const fail = (code) => { throw new PlexAccessError(code); };
 const id = (value) => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
 const secret = (value) => typeof value === 'string' && value.length > 0 && value.length <= 8192 && !/[\x00-\x20\x7f]/.test(value);
-function origin(value) {
+export function plexServerOrigin(value) {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('Invalid origin');
   return url;
 }
+const origin = plexServerOrigin;
 
 export function createPlexAccessVerifier({
   serverUrl, providerServerId, indexerPrincipalId, libraryIds, clientId,

@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (authenticated provider selection and consent)
+
+**Shipped.** Nothing released or pushed. Provider vault runtime committed locally as `7492e036`; setup changes remain uncommitted on `feature/server-sync`.
+
+**Changed.** Extended independent Plex setup to sign in before selecting a media server and video libraries. Protected routes accept only server-issued connection choices and listed library IDs, then require explicit confirmation and fresh scope verification before encrypted persistence. Account/resource tokens never reach the browser. Session/CSRF and original proof deadlines apply throughout, including after request uploads. Resource and library lookups recheck principal, registered origin and PMS identity before sending a resource token. A newer committed setup supersedes an older background refresh without a late status downgrade. The provider controller stays independent of Plex and existing trusted preselected callers retain their behavior. nginx's bounded API body cap is now 16 KiB for selection lists; legacy settings are unchanged.
+
+**Validation.** Full `npm test` passes on Node22.23.5, including 73 new fixture-provider checks and a complete actual local HTTP consent flow into a real temporary encrypted vault. Coverage includes stale/foreign choices, private routed HTTP opt-in, malformed metadata, account/origin/identity changes, logout during lookup/upload, subset enforcement, cancellation and refresh/setup races. Both Docker images build and 71 disposable Docker checks pass, including setup rejection and requests above/below the upload ceiling without contacting Plex. Leak/diff checks pass, including all four new untracked files. No live account, physical Roku or network deployment tests.
+
+**Half-done.** The backend setup API works with fixtures, but no browser setup page is built. Current verified scope still needs to gate future pairing/metadata; canonical configuration, headless indexing and guide APIs remain absent. Public status stays setup-required and pairing unavailable.
+
+**Next.** Build the administrator setup page over these routes and establish scope binding before device approval and media APIs. Validate real Plex/profile behavior only at the connected testing checkpoint, preserving provider-independent contracts.
+
 ## 2026-12-02 (provider vault runtime and maintenance)
 
 **Shipped.** Nothing released or pushed. Session-aware provider authorization committed locally as `54b864f1`; provider runtime changes remain uncommitted on `feature/server-sync`.

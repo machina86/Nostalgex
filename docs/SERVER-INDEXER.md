@@ -4,16 +4,19 @@ This is an internal, fixture-tested setup and persistence layer. The running
 server exposes status by default, with pairing unavailable and setup required.
 Optional [administration](SERVER-RUNTIME-ADMIN.md) mounts session operations only;
 it does not connect provider provisioning or grant indexing access.
-No provider picker, new-consent HTTP routes, scans or device onboarding are enabled
-by these modules. Separate [provider maintenance runtime](SERVER-PROVIDER-RUNTIME.md)
+The [protected selection/consent API](SERVER-PROVIDER-SETUP.md) now connects
+independent sign-in, registered server choices and video-library selection to
+encrypted persistence. Browser UI, scans and device onboarding are still pending.
+Separate [provider maintenance runtime](SERVER-PROVIDER-RUNTIME.md)
 opens the vault and revalidates saved consent with protected status/retry operations.
 
 ## Separate indexer consent
 
 `server/plex-indexer.mjs` supplies `createPlexIndexerSetup`. It takes an existing
 administrator credential store, provider vault, stable Plex client identifier,
-selected server origin/machine identifier/library IDs and clocks. Selection is
-trusted administrator configuration; the selection alone proves no access.
+clocks and optional trusted server/library selection. Interactive callers omit
+selection, then list resources/libraries through the verified PIN proof. The
+selection alone proves no access; completion revalidates account and scope.
 
 `start(adminSecret)` creates an independent five-minute setup request and reuses
 `server/plex-signin.mjs` to obtain a strong PIN and official Plex authorization
@@ -131,7 +134,7 @@ registration and token refresh are not implemented. Protocol reference:
 - Mount the tested [ingress](SERVER-INGRESS.md) and
   [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
   trust configuration, the tested [session authorization hooks](SERVER-ADMIN-AUTHORIZATION.md), a
-  provider/server/library picker and explicit consent.
+  browser picker and explicit confirmation. The protected API now exists.
 - The separate provider runtime now mounts the key and owns vault revalidation
   and ordered close. Future setup/pairing adapters must drain before stores too.
 - Bind pairing, index generations and all future metadata reads to the current

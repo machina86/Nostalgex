@@ -6,14 +6,16 @@ import { createPlexAccessVerifier, PlexAccessError } from './plex-access.mjs';
 import { createPlexJsonClient, plexPrincipalId } from './plex-client.mjs';
 import { createAdministratorAuthorizer } from './admin-authorization.mjs';
 import { createPlexProfileRevalidator } from './plex-profile.mjs';
+import { createPlexSelectionReader } from './plex-selection.mjs';
 
 const fail = (code) => { throw new PlexAccessError(code); };
 export function createPlexIndexerSetup({ credentials, vault, clientId, selection, administratorAuthorization = createAdministratorAuthorizer({ credentials }),
   fetch = globalThis.fetch, now = () => Math.floor(Date.now() / 1000), monotonicNow = () => performance.now() / 1000 }) {
-  // Validate and snapshot the selected server/libraries before any sign-in call.
-  const selected = Object.freeze({ serverUrl: selection.serverUrl, providerServerId: selection.providerServerId,
+  // Existing trusted callers may preselect; interactive setup selects only from
+  // authenticated choices after independent PIN consent, never caller URLs.
+  const selected = selection && Object.freeze({ serverUrl: selection.serverUrl, providerServerId: selection.providerServerId,
     libraryIds: Object.freeze([...selection.libraryIds]), allowLanHttp: selection.allowLanHttp === true });
-  createPlexAccessVerifier({ ...selected, indexerPrincipalId: 'configuration-check', clientId, fetch, now });
+  if (selected) createPlexAccessVerifier({ ...selected, indexerPrincipalId: 'configuration-check', clientId, fetch, now });
   const json = createPlexJsonClient({ clientId, fetch }), operations = new Set();
   const revalidator = createPlexProfileRevalidator({ credentials, vault, fetch, now, monotonicNow });
   let row, closed = false;
@@ -38,6 +40,24 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
   function track(operation) {
     operations.add(operation); operation.then(() => operations.delete(operation), () => operations.delete(operation)); return operation;
   }
+  async function inspect(id, secret, inspectProof) {
+    const record = request(id, secret);
+    if (operations.size || record.busy) fail('indexer_setup_in_progress');
+    record.busy = true; record.state = 'approving';
+    return track((async () => {
+      try {
+        const proof = signIn.getProof(id);
+        if (!proof) fail('provider_proof_required');
+        const jsonForRequest = (...args) => {
+          if (!live(record) || !signIn.getProof(id)) fail('indexer_setup_invalidated');
+          return json(...args);
+        };
+        const result = await inspectProof(record, proof, createPlexSelectionReader({ json: jsonForRequest }));
+        if (!live(record) || !signIn.getProof(id)) fail('indexer_setup_invalidated');
+        return result;
+      } finally { record.busy = false; if (!record.cancelled) record.state = 'pending'; signIn.getProof(id); }
+    })());
+  }
   return {
     async start(secret) {
       const actor = admin(secret);
@@ -52,9 +72,36 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
       })());
     },
     poll(id, secret) { request(id, secret); return signIn.poll(id, secret); },
-    async complete(id, secret) {
+    resources(id, secret) {
+      return inspect(id, secret, async (record, proof, reader) => {
+        record.choices = undefined; record.selection = undefined; record.principalId = undefined;
+        const result = await reader.choices(proof.accountToken);
+        record.choices = result.choices; record.principalId = result.principalId; record.selection = undefined;
+        return { connections: [...record.choices].map(([id, choice]) => ({ id, name: choice.name, origin: choice.serverUrl, requiresLanHttp: choice.requiresLanHttp })) };
+      });
+    },
+    libraries(id, connectionId, allowLanHttp, secret) {
+      return inspect(id, secret, async (record, proof, reader) => {
+        const choice = record.choices?.get(connectionId);
+        // Replacing a selection must not leave an earlier choice usable on error.
+        record.selection = undefined;
+        if (!choice || typeof allowLanHttp !== 'boolean') fail('invalid_provider_selection');
+        const libraries = await reader.libraries(proof.accountToken, choice, record.principalId, allowLanHttp);
+        record.selection = Object.freeze({ serverUrl: choice.serverUrl, providerServerId: choice.providerServerId,
+          libraryIds: Object.freeze([...libraries.keys()]), allowLanHttp: choice.requiresLanHttp && allowLanHttp });
+        return { libraries: [...libraries.values()] };
+      });
+    },
+    async complete(id, secret, libraryIds) {
       const record = request(id, secret);
       if (operations.size || record.busy) fail('indexer_setup_in_progress');
+      let chosen = selected || record.selection;
+      if (!chosen) fail('provider_selection_required');
+      if (!selected || libraryIds !== undefined) {
+        if (!Array.isArray(libraryIds) || !libraryIds.length || libraryIds.length > 128
+            || libraryIds.some((key) => !chosen.libraryIds.includes(key)) || new Set(libraryIds).size !== libraryIds.length) fail('invalid_provider_selection');
+        chosen = Object.freeze({ ...chosen, libraryIds: Object.freeze([...libraryIds]) });
+      }
       record.busy = true; record.state = 'approving';
       return track((async () => {
         try {
@@ -62,9 +109,12 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
           if (!proof) fail('provider_proof_required');
           // Establish the indexer identity from Plex, never a copied ID claim.
           const principalId = plexPrincipalId(await json('https://plex.tv/api/v2/user', proof.accountToken));
-          if (!principalId) fail('provider_access_denied');
+          if (!principalId || (record.principalId && principalId !== record.principalId)) fail('provider_access_denied');
           if (!live(record) || !signIn.getProof(id)) fail('indexer_setup_invalidated');
-          const verify = createPlexAccessVerifier({ ...selected, indexerPrincipalId: principalId, clientId, fetch, now,
+          const verify = createPlexAccessVerifier({ ...chosen, indexerPrincipalId: principalId, clientId, fetch: (...args) => {
+            if (!live(record) || !signIn.getProof(id)) fail('indexer_setup_invalidated');
+            return fetch(...args);
+          }, now,
             getProof: (requestId) => signIn.getProof(requestId) });
           const result = await verify({ requestId: id });
           const authorize = (phase) => {
@@ -76,7 +126,7 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
           };
           if (!authorize()) fail('indexer_setup_invalidated');
           const saved = await vault.saveVerifiedProfile({ grant: result.grant, accountToken: proof.accountToken, clientId,
-            serverUrl: selected.serverUrl, allowLanHttp: selected.allowLanHttp, verifiedAt: now(), verifiedUntil: result.verifiedUntil }, { authorize });
+            serverUrl: chosen.serverUrl, allowLanHttp: chosen.allowLanHttp, verifiedAt: now(), verifiedUntil: result.verifiedUntil }, { authorize });
           // Persistence rechecks authorize after the write; no further await here.
           record.cancelled = true; record.state = 'complete';
           return { state: 'configured', generation: saved.generation, verifiedUntil: result.verifiedUntil };

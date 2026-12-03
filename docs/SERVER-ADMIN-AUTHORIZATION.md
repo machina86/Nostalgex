@@ -8,8 +8,9 @@ interfaces. Plex PIN/indexer and pairing adapters accept it through the trusted
 
 These hooks are not new HTTP endpoints. The optional runtime still mounts only
 login/session/logout by default. Separate [provider runtime opt-in](SERVER-PROVIDER-RUNTIME.md)
-adds key mounts, revalidation and protected maintenance status/retry. Provider
-setup/pairing routes and UI remain pending. Public status stays setup-required with pairing
+adds key mounts, revalidation, maintenance and the
+[protected provider setup API](SERVER-PROVIDER-SETUP.md). Browser UI and pairing
+routes remain pending. Public status stays setup-required with pairing
 unavailable and no media capabilities.
 
 ## From a request to an internal handle

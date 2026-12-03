@@ -3,8 +3,9 @@
 The backend can now own the encrypted provider vault and revalidate its saved
 consent without an open browser. This is another explicit opt-in after
 [administrator runtime setup](SERVER-RUNTIME-ADMIN.md). It does not enroll a new
-provider, index media, pair devices or publish a guide. Empty initialized vaults
-remain `not_configured` until the future protected consent flow saves a profile.
+provider automatically, index media, pair devices or publish a guide. The
+[protected selection/consent API](SERVER-PROVIDER-SETUP.md) now enrolls a profile
+after independent sign-in and explicit confirmation; no browser setup page exists yet.
 
 ## Configuration and key provisioning
 
@@ -128,6 +129,6 @@ disposable resources; test images/cache remain locally.
 
 No real provider account, provider selection/consent UI, physical Roku, actual
 TLS certificate, routed VLAN or production restore was tested. Next build the
-protected resource/library picker and independent consent flow, with verified
-scope binding before pairing/metadata APIs. This remains short of the complete
+browser resource/library picker over the tested consent API, with verified scope
+binding before pairing/metadata APIs. This remains short of the complete
 interactive Plex/Roku testing checkpoint.

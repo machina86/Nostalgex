@@ -85,6 +85,7 @@ jobs:
               - 'scripts/server-admin-authorization-smoke.mjs'
               - 'scripts/server-runtime-smoke.mjs'
               - 'scripts/server-provider-runtime-smoke.mjs'
+              - 'scripts/server-provider-setup-smoke.mjs'
               - 'scripts/server-pairing-smoke.mjs'
               - 'scripts/server-credentials-smoke.mjs'
               - 'scripts/server-plex-access-smoke.mjs'

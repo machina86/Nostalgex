@@ -20,7 +20,8 @@ Server Mode startup keep the existing behavior; no provider setup or pairing UI
 is enabled. nginx overwrites API forwarding metadata and disables API request logs.
 The separately opted-in [provider runtime](SERVER-PROVIDER-RUNTIME.md) owns the
 encrypted vault/key lifecycle, revalidation and protected maintenance status/retry.
-It still enables no provider enrollment, indexing or pairing.
+The [protected setup API](SERVER-PROVIDER-SETUP.md) now supports independent
+consent and registered server/library selection. Browser UI, indexing and pairing remain pending.
 
 ## Local development
 
@@ -106,7 +107,7 @@ versions return 404 `not_found`, query strings on status return 400
 `Allow: GET, HEAD`, request bodies return 413 `body_not_allowed`, and URLs over
 1,024 characters return 414 `uri_too_long`. Node limits headers to 8 KiB (431
 on overflow), simultaneous connections to 64, requests per socket to 100 and
-header/request/keepalive timeouts. nginx adds a 1 KiB request-body ceiling and
+header/request/keepalive timeouts. nginx adds a 16 KiB request-body ceiling and
 short upstream timeouts. Transport/parser/proxy size errors can use their native
 HTTP error format; clients must check status before parsing JSON. No CORS access
 is granted. Optional administration adds only the separately documented session

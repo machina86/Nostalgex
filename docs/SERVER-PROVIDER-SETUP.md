@@ -1,0 +1,107 @@
+# Authenticated provider selection and consent
+
+Provider-mode runtime now exposes an independent consent and selection API.
+The configured adapter is Plex first; the HTTP controller is provider-independent.
+There is no browser setup page yet. Tests use fixture Plex replies, including one
+complete flow through the actual local runtime and encrypted vault. No live Plex
+account, Roku or synchronized guide has been tested or enabled.
+
+Enable and locally provision [administration](SERVER-RUNTIME-ADMIN.md) and the
+[provider vault runtime](SERVER-PROVIDER-RUNTIME.md) first. No first remote caller
+bootstrap, default secret or automatic key/state initialization is introduced.
+Every setup request requires validated browser ingress, the current session
+cookie and `X-Nostalgex-CSRF`. New provider credentials come only from the
+server-owned Plex PIN flow, never a TV token or caller-supplied account/grant.
+
+## API sequence
+
+All operations are POST under `/api/v1/admin/provider/setup/` and return uncached
+JSON. Requests use exact paths with no query strings. Except start, the body must
+be a JSON object with exactly the listed fields.
+
+| Operation | Body | Result |
+|---|---|---|
+| `start` | No body | 201 with opaque request ID, official Plex authorization URL, expiry and poll interval. Starts independent server consent. |
+| `poll` | `requestId` | Pending/proof-ready state. Respect the native five-second poll interval; an early poll returns 429. No provider token is returned. |
+| `resources` | `requestId` | Authenticated connection choices: opaque `id`, server `name`, `origin` and `requiresLanHttp`. Makes no requests to those candidate media servers. |
+| `libraries` | `requestId`, `connectionId`, boolean `allowLanHttp` | Video library choices with native `id`, display `name` and movie/show `type`. Rechecks the chosen connection before sending a resource token. |
+| `complete` | `requestId`, array `libraryIds`, `confirm: true` | 200 `configured` and verification deadline after fresh identity/scope checks and synced encrypted persistence. No internal generation or provider secret is returned. |
+| `cancel` | `requestId` | Cancels pending setup locally. Previously saved configuration is preserved. |
+
+Poll/selection do not extend the original five-minute request/PIN proof deadline.
+Logout, expiry, administrator rotation and shutdown invalidate pending authority.
+Another browser session cannot adopt a request even if it belongs to the same
+administrator. The session handle is rechecked after an awaited JSON upload, so
+logout during upload cannot authorize a later mutation.
+
+The official authorization URL contains an ephemeral PIN and is administrator-only.
+Do not log it or put it in shared status/discovery. Selection metadata is also
+administrator-only: it intentionally includes names and addresses needed for an
+informed choice, while anonymous maintenance/status still exposes none of those.
+
+## Choice and persistence boundaries
+
+`createPlexIndexerSetup` now permits interactive selection after PIN consent;
+existing trusted callers may still provide a fixed constructor selection. The new
+`server/plex-selection.mjs` reuses the bounded JSON client and shared origin parser.
+
+Resource lookup derives the current principal from Plex and snapshots only bounded
+server/connection choices, not resource tokens. Each connection gets a fresh opaque
+UUID. A new resource listing invalidates old choices and any previous selection.
+The browser cannot supply a provider URL, machine identity, token or principal.
+
+Before loading libraries, lookup repeats account/resource verification, requires
+the same principal and registered connection, then checks unauthenticated PMS
+identity at the selected origin. Only after identity matches is the resource
+token sent for library enumeration. The account token stays at fixed Plex origins.
+Private HTTP choices need explicit `allowLanHttp: true`; public HTTP choices,
+credential-bearing URLs and non-origin URLs are excluded. No same-subnet rule,
+certificate bypass or automatic fallback from HTTPS is added.
+
+Only movie/show libraries are offered. Completion requires a nonempty, unique
+subset of the listed IDs and explicit confirmation. It derives principal again
+and reuses full current account/resource/identity/library verification before
+saving. Invalid or changed selections are rejected rather than silently expanded.
+No media items are scanned. Provider-controlled labels are untrusted display text;
+the future UI must use text nodes rather than interpret them as HTML.
+
+One setup request and one metadata/setup operation are active at a time. Existing
+PIN capacity/rate limits apply. Resource enumeration is capped at 128 total
+resources, 32 server resources and eight connections per server; video libraries
+are capped at 128. Duplicate server/library identities are rejected, connection
+origins deduplicated and malformed data denied. Provider responses retain the
+five-second/512-KiB fetch limits. These are bounded initial contracts, not measured
+library-performance claims.
+
+nginx's API body ceiling is now 16 KiB, matching the bounded JSON reader so a list
+of selected library IDs can fit. Existing header/connection/deadline limits remain;
+status/maintenance/start/cancel schemas still constrain their own input. Native
+proxy/parser rejection can be non-JSON; clients must check status before parsing.
+Legacy shared-settings DAV behavior is unchanged.
+
+Before/after vault checks retain current session/proof authority. An uncertain
+write still disables the handle and may have changed disk; cancellation or a lost
+reply must not claim rollback. Already committed consent survives logout and
+cancel of a newer request. Successful setup notifies maintenance with the saved
+generation/deadline. An older in-flight refresh cannot overwrite the new profile
+or downgrade its status; subsequent refreshes use the newly saved scope.
+
+## Status and remaining integration
+
+Protected maintenance can now report verified after explicit setup, but public
+status remains setup-required, ready false, pairing unavailable and no media
+capabilities. A saved profile alone is not a canonical lineup, index or guide.
+No write-back to Roku, local scan fallback or standalone setting migration occurs.
+
+`npm run test:server-provider-setup` covers opaque choices, private HTTP opt-in,
+token redaction/header separation, principal/origin/identity changes, malformed
+metadata, ownership/logout races, explicit selection, encryption and the actual
+runtime API. Existing setup/authorization/maintenance suites remain regressions.
+Docker tests exercise invalid/unauthorized setup and the body ceiling without
+contacting Plex. Both Docker images build.
+
+Next build the browser setup page and bind future pairing/metadata to the current
+verified provider scope. Refresh generations must be distinguished from changes
+to account/library scope. Real Plex/Home/restricted-profile behavior, physical Roku,
+TLS/routed networks and the complete browser-to-device approval checkpoint remain
+unverified. Jellyfin/Emby Server Mode adapters are still future work.

@@ -76,7 +76,7 @@ location ^~ /api/ {
     proxy_connect_timeout 2s;
     proxy_read_timeout 5s;
     proxy_send_timeout 5s;
-    client_max_body_size 1k;
+    client_max_body_size 16k;
     proxy_intercept_errors on;
     error_page 502 504 =503 @nostalgex_api_unavailable;
 }

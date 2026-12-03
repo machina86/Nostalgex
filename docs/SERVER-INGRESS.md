@@ -72,8 +72,8 @@ five-second absolute read deadline. It checks declared and actual byte length,
 chunked uploads, UTF-8 validity, aborts and trailers. It rejects arrays/scalars,
 malformed JSON and alternate content types. Route-specific schemas and smaller
 limits still apply. Never spread the parsed body into trusted domain options.
-The existing nginx API ceiling remains 1 KiB; larger future routes need an
-explicitly reviewed nginx limit as well as the adapter's cap.
+The nginx API ceiling is now 16 KiB to support explicit provider library selection,
+matching this parser cap. Route schemas still reject unsupported bodies/fields.
 
 `IngressError` carries only a fixed `status` and `code`. Send a credential-free
 JSON error with `Cache-Control: no-store` and `Connection: close`; close rejected

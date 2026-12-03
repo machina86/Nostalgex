@@ -4,7 +4,8 @@ Phase 1B domain foundation, not a live pairing API. `server/pairing.mjs` and
 `server/access-policy.mjs` are tested independently. The running service still
 exposes only status by default and reports pairing unavailable. Explicit
 [administration opt-in](SERVER-RUNTIME-ADMIN.md) adds browser session operations
-after local bootstrap; it does not expose pairing or media-provider setup.
+after local bootstrap. Separate provider opt-in now adds
+[independent provider setup](SERVER-PROVIDER-SETUP.md); device pairing stays disabled.
 The HTTP routes below are proposed integration points, not implemented endpoints.
 
 ## Transport decision
