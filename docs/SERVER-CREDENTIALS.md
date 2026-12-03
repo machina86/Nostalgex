@@ -1,12 +1,13 @@
 # Local administrator and device credential storage
 
 This is a local bootstrap tool and internal persistence API for the next pairing
-integration. The running HTTP service still accepts no credentials and exposes
-only status. Pairing remains unavailable. No media-provider login or access proof
+integration. Default startup accepts no credentials and exposes only status;
+[optional administration](SERVER-RUNTIME-ADMIN.md) mounts browser sessions after
+explicit ingress configuration and prior bootstrap. Pairing remains unavailable. No media-provider login or access proof
 is implemented by this store.
 The provider-independent [administrator session adapter](SERVER-ADMIN-SESSIONS.md)
-now exchanges bootstrap proof for short-lived browser sessions in isolated tests;
-production mounting and protected setup/pairing integration remain pending.
+exchanges bootstrap proof for short-lived browser sessions. Protected provider
+setup/pairing integration remains pending.
 
 ## Administrator bootstrap
 
@@ -34,8 +35,8 @@ If bootstrap fails after creating the secret file, keep that file private and
 inspect the state before retrying; a synced output file or newly created state
 may already exist. Do not delete saved credentials as a generic retry step.
 
-This command does not configure the current Compose deployment or start a login
-service. For Docker integration, provision the matching backend data volume as
+This command does not itself configure Compose or start a login service. The
+optional administration runtime must be enabled separately. Provision its backend data volume as
 UID 1000 and use a separate private secret-output mount. Do not publish the data
 or secret directory through nginx, and do not share it with the nginx DAV volume.
 

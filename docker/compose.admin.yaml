@@ -1,0 +1,21 @@
+# Optional session endpoints only, no provider setup or device pairing yet.
+# Add AFTER compose.yaml and compose.server.yaml. Choose an unused Docker subnet
+# and one exact nginx IPv4 address inside it; never trust the whole subnet.
+services:
+  nostalgex:
+    networks:
+      default:
+        ipv4_address: "${NOSTALGEX_WEB_PROXY_IP:?Choose an unused nginx address in the Docker subnet}"
+
+  nostalgex-server:
+    environment:
+      NOSTALGEX_ADMIN_MODE: "on"
+      NOSTALGEX_SERVER_ORIGINS: "${NOSTALGEX_SERVER_ORIGINS:?Set a JSON array of exact browser origins}"
+      NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["${NOSTALGEX_WEB_PROXY_IP:?Set the exact nginx IPv4 address}"]'
+      NOSTALGEX_ALLOW_LAN_HTTP: "${NOSTALGEX_ALLOW_LAN_HTTP:-off}"
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${NOSTALGEX_SERVER_SUBNET:?Choose an unused private Docker subnet}"

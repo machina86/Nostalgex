@@ -1,8 +1,9 @@
 # Plex verification and credential issuance adapters
 
 These are internal adapters with fixture validation. They do not enable pairing
-routes, collect real sign-ins, change Roku onboarding or modify the status-only
-service. The previously implemented policy and credential modules are now
+routes, collect real sign-ins or change Roku onboarding. The separately opted-in
+[administration runtime](SERVER-RUNTIME-ADMIN.md) provides browser sessions only.
+The previously implemented policy and credential modules are now
 connected by `server/pairing-service.mjs`; `server/plex-access.mjs` supplies the
 Plex verification client. `server/plex-signin.mjs` now acquires request-bound
 proofs, and `server/plex-pairing.mjs` connects these internal adapters.

@@ -55,6 +55,9 @@ case "${NOSTALGEX_SERVER_MODE:-off}" in
   on)
     cat > /tmp/nostalgex/server.conf <<'CONF'
 location ^~ /api/ {
+    # Credential routes reject query auth; do not log supplied URLs or cookies.
+    access_log off;
+    error_log /dev/null;
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $nostalgex_api http://nostalgex-server:8090;
     proxy_pass $nostalgex_api;

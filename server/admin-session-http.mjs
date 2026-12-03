@@ -1,5 +1,5 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
-// Internal mountable adapter. Production runtime does not mount these routes yet.
+// Mounted only by the explicitly enabled administrator runtime.
 import { AdminSessionError } from './admin-sessions.mjs';
 import { IngressError, readJsonBody } from './ingress.mjs';
 

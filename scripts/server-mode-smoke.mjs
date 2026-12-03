@@ -125,6 +125,8 @@ try {
   equal(proxy.includes('http://nostalgex-server:8090'), true);
   equal(proxy.includes('server_unavailable'), true);
   for (const directive of [
+    'access_log off;',
+    'error_log /dev/null;',
     'proxy_set_header Host $http_host;',
     'proxy_set_header X-Forwarded-For $remote_addr;',
     'proxy_set_header X-Forwarded-Proto $scheme;',

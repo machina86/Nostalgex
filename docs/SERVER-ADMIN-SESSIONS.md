@@ -1,10 +1,10 @@
 # Administrator browser sessions
 
 `server/admin-sessions.mjs` and `server/admin-session-http.mjs` provide an internal
-session manager and mountable HTTP adapter. The production entrypoint does not
-mount these routes yet: it still serves public status only, accepts no credentials
-and reports pairing unavailable. Test fixtures mount the adapter on a disposable
-HTTP server with a real temporary credential store.
+session manager and mountable HTTP adapter. The production entrypoint mounts them
+only through [explicit administration configuration](SERVER-RUNTIME-ADMIN.md) and
+prior local bootstrap. Default startup still serves status only, and pairing is
+unavailable in either mode. Tests use disposable real credential storage and HTTP.
 
 These components have no media-provider dependency. Plex, Jellyfin and Emby
 selection belongs in provider adapters; administrator authentication, ingress and
@@ -88,8 +88,8 @@ failures expire the expected cookie. Internal errors map to a generic 503.
 
 ## Integration still required
 
-Mount the adapter only after explicit ingress configuration and local credential
-provisioning. Provider-vault key mounts, refresh/revalidation lifecycle, protected
+The optional runtime mounts the adapter after explicit ingress configuration and
+local credential provisioning. Provider-vault key mounts, refresh/revalidation lifecycle, protected
 setup/pairing routes and browser UI remain separate pending work. A public status
 response must not become a session or pairing capability claim.
 

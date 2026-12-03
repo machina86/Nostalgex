@@ -1,7 +1,9 @@
 # Internal Plex indexer provisioning
 
 This is an internal, fixture-tested setup and persistence layer. The running
-server still exposes only status, with pairing unavailable and setup required.
+server exposes status by default, with pairing unavailable and setup required.
+Optional [administration](SERVER-RUNTIME-ADMIN.md) mounts session operations only;
+it does not connect provider provisioning or grant indexing access.
 No HTTP routes, provider picker, administrator browser sessions, scans or device
 onboarding are enabled by these modules.
 

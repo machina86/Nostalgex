@@ -1,6 +1,6 @@
 # Server Mode foundation
 
-Experimental: this slice exposes server identity and status only. It does not
+Experimental: default startup exposes server identity and status only. It does not
 index media, pair devices, share a guide or change Roku onboarding. A running
 status service always reports `setup_required`, `ready: false` and no capabilities.
 The existing browser tuner and shared lineup continue to work independently.
@@ -12,11 +12,12 @@ The [Plex verification and issuance adapters](SERVER-PAIRING-ADAPTERS.md) connec
 those internal modules; network pairing remains disabled.
 See [the pairing contract](SERVER-PAIRING.md) for the chosen LAN HTTP
 and trusted HTTPS policy, implementation boundaries and remaining adapters.
-The internal [protected ingress adapter](SERVER-INGRESS.md) now tests explicit
-single-hop proxy trust, Host/Origin checks and bounded requests. It is not yet
-wired into the status-only runtime; nginx overwrites API forwarding metadata.
-The [administrator session adapter](SERVER-ADMIN-SESSIONS.md) adds tested
-login/session/logout operations with CSRF protection, also awaiting runtime mounting.
+The [protected ingress](SERVER-INGRESS.md) and
+[administrator session](SERVER-ADMIN-SESSIONS.md) adapters now support an
+[explicit optional administration runtime](SERVER-RUNTIME-ADMIN.md), requiring
+local bootstrap, configured origins and exact proxy trust. Ordinary Compose and
+Server Mode startup keep the existing behavior; no provider setup or pairing UI
+is enabled. nginx overwrites API forwarding metadata and disables API request logs.
 
 ## Local development
 
@@ -66,8 +67,8 @@ the Docker network so nginx can reach a recreated sidecar. If it is unavailable,
 nginx returns HTTP 503 with `server_unavailable` for API requests; static pages
 and `/healthz` still work. `/healthz` is web liveness, not synchronization
 readiness. This deployment currently serves plain HTTP as the existing tuner
-does. No bearer credentials or media data are introduced by this slice. Pairing
-transport and authorization must be implemented before exposing those resources.
+does. The separate administration overlay introduces browser credentials only
+after explicit opt-in and local bootstrap. Media data and pairing remain unavailable.
 
 ## Status contract (API v1)
 
@@ -105,7 +106,8 @@ on overflow), simultaneous connections to 64, requests per socket to 100 and
 header/request/keepalive timeouts. nginx adds a 1 KiB request-body ceiling and
 short upstream timeouts. Transport/parser/proxy size errors can use their native
 HTTP error format; clients must check status before parsing JSON. No CORS access
-is granted. There are no mutation endpoints in this slice.
+is granted. Optional administration adds only the separately documented session
+operations; status and unknown routes still accept no request bodies.
 
 ## Persistent identity
 

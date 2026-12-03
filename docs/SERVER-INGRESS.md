@@ -1,10 +1,10 @@
 # Protected HTTP ingress
 
-`server/ingress.mjs` is an internal adapter for future protected routes. The
-running service still exposes only public status and does not import this
-adapter, accept credentials or enable pairing. nginx now overwrites forwarding
-metadata in its optional API location. No new environment settings or protected
-deployment flow are enabled by this slice.
+`server/ingress.mjs` guards the [optional administrator runtime](SERVER-RUNTIME-ADMIN.md)
+and future protected routes. Default startup still exposes only public status.
+Administration requires explicit opt-in, configured origins/proxies and local
+bootstrap; it does not enable pairing. nginx overwrites forwarding metadata in
+its optional API location and disables API request logging.
 
 ## Trust boundary
 
@@ -80,10 +80,10 @@ JSON error with `Cache-Control: no-store` and `Connection: close`; close rejecte
 uploads without draining/buffering them or leaving paused sockets alive. Do not
 log raw request headers, targets or JSON. Node/nginx may reject malformed HTTP
 earlier in their own error format. Browser/session integration, startup proxy
-configuration and deployment validation remain pending.
+configuration are provided by the optional administration runtime.
 The [administrator session adapter](SERVER-ADMIN-SESSIONS.md) now exercises these
-checks for login/session/logout in isolated HTTP tests; production mounting and
-the rest of the protected setup flow remain pending.
+checks for login/session/logout in isolated HTTP tests and in the explicitly
+enabled runtime. The rest of the protected provider setup flow remains pending.
 
 ## Validation
 

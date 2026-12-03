@@ -2,14 +2,17 @@
 
 Phase 1B domain foundation, not a live pairing API. `server/pairing.mjs` and
 `server/access-policy.mjs` are tested independently. The running service still
-exposes only status, reports pairing unavailable and accepts no credentials.
+exposes only status by default and reports pairing unavailable. Explicit
+[administration opt-in](SERVER-RUNTIME-ADMIN.md) adds browser session operations
+after local bootstrap; it does not expose pairing or media-provider setup.
 The HTTP routes below are proposed integration points, not implemented endpoints.
 
 ## Transport decision
 
 Support explicitly enabled LAN HTTP alongside optional trusted HTTPS. Require
 an explicit server opt-in and client acknowledgement before sending credentials
-over HTTP. The future setting is not wired into the current status-only service.
+over HTTP. Server opt-in is wired for optional administration; device pairing
+and its client acknowledgement flow are still pending.
 
 - Trusted HTTPS: validate hostname, expiry and certificate chain. A trusted
   certificate should not cause certificate warnings. Do not automatically accept
@@ -36,10 +39,10 @@ Certificate validation belongs on the client/ingress, not in this address helper
 
 The internal [ingress adapter](SERVER-INGRESS.md) implements a tested single-hop
 boundary with explicit proxy IPs/origins, request limits and browser-origin
-checks. nginx overwrites API forwarding headers. Protected runtime routes and
-runtime session mounting remain pending; these checks do not enable pairing.
-The separate [administrator session adapter](SERVER-ADMIN-SESSIONS.md) now tests
-login/session/logout internally without exposing production routes.
+checks. nginx overwrites API forwarding headers. The separate
+[administrator session adapter](SERVER-ADMIN-SESSIONS.md) is mounted only through
+explicit runtime configuration. Protected provider/pairing routes remain pending;
+these checks do not enable pairing.
 
 Configured origins, Host validation, CSRF protection for browser administration,
 and DNS-rebinding defenses remain HTTP-adapter requirements. A private source
@@ -70,7 +73,7 @@ human codes, keeps only their SHA-256 digests internally, expires requests after
 five monotonic minutes, bounds pending requests and starts to 32 per minute, and
 applies polling backoff. Limits are initial domain bounds, not device performance
 measurements. HTTP ingress needs its own per-peer/body/connection limits, plus
-short-code attempt limits after admin authentication. Current status-only body
+short-code attempt limits after admin authentication. Default status-only body
 rejection is not a JSON pairing parser.
 
 `authorizeAdmin` defaults to deny and `resolveGrant` defaults to no verified

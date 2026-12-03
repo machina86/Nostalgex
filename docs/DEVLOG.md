@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (optional administrator runtime)
+
+**Shipped.** Nothing released or pushed. Administrator sessions committed locally as `35c1ff70`; runtime integration remains uncommitted on `feature/server-sync`.
+
+**Changed.** Connected the provider-independent session adapter to the actual backend behind a separate administration opt-in. Startup requires an existing local bootstrap, exact browser origins and explicit proxy trust; invalid settings fail before state is opened. The ordinary status-only deployment is unchanged. Shutdown invalidates sessions before draining accepted handlers and releasing the credential store. An optional Compose overlay pins nginx to an operator-selected address so the backend trusts that one hop rather than a whole private subnet. API request logging is disabled before accepting credentials. No provider keys, accounts, metadata or pairing were enabled.
+
+**Validation.** Full `npm test` passes on Node 22.23.5, including 67 new real-runtime checks, 193 session checks and 75 status/entrypoint checks. Both Docker images build. The disposable Docker suite passes 48 checks covering actual runtime login/CSRF/logout through nginx, unchanged identity, restart, graceful exit, hash-only persisted credentials, API log redaction and Compose trust configuration. Leak and diff checks pass. No live provider, physical Roku, real TLS certificate, network migration or routed-VLAN tests.
+
+**Half-done.** The optional session endpoint works, but there is no browser login/setup UI. Provider adapters still need trusted session-aware authorization hooks, separate vault-key deployment, startup revalidation/refresh and current-scope binding. Pairing remains unavailable and readiness stays setup-required.
+
+**Next.** Connect provider authorization to current sessions without retaining root secrets, then wire vault lifecycle and the protected provider setup path. Complete Plex first while keeping core administration/provider contracts independent.
+
 ## 2026-12-02 (administrator sessions)
 
 **Shipped.** Nothing released or pushed. The ingress slice is committed locally as `9a3c3a42`; administrator sessions remain uncommitted on `feature/server-sync`.

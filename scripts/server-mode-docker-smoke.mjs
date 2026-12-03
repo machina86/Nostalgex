@@ -89,13 +89,13 @@ try {
   run(service, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL', 'nostalgex-server:ci', 'node', '--input-type=module', '-e', fixtureScript]);
   const fixtureHeaders = { Host: 'nostalgex.example.test:8080', Origin: 'http://nostalgex.example.test:8080' };
   // node:http preserves an explicit Host. fetch may replace this forbidden field.
-  function probe(headers) {
+  function probe(headers, path = '/api/v1/admin/test', method = 'GET', body) {
     return new Promise((resolve, reject) => {
-      const req = request(base + '/api/v1/admin/test', { headers, agent: false }, (res) => {
+      const req = request(base + path, { headers, method, agent: false }, (res) => {
         let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
-        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(text) }));
       });
-      req.on('error', reject); req.setTimeout(8000, () => req.destroy(new Error('Fixture request timed out'))); req.end();
+      req.on('error', reject); req.setTimeout(8000, () => req.destroy(new Error('Fixture request timed out'))); req.end(body);
     });
   }
   // nginx can cache the removed container's address for up to ten seconds.
@@ -118,6 +118,67 @@ try {
   equal(hostileHost.status, 403); equal(hostileHost.body, { error: { code: 'host_denied' } });
   const unsupported = await probe({ ...fixtureHeaders, 'X-Forwarded-Unknown': 'untrusted' });
   equal(unsupported.status, 400); equal(unsupported.body, { error: { code: 'invalid_forwarding' } });
+
+  // Provision only this disposable data volume, outside a running store. The
+  // generated fixture secret travels over a private child-process pipe, never
+  // arguments, environment, handoffs or test logs. Production CLI never prints it.
+  docker('rm', '-f', service);
+  const adminSecret = docker('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+    '--tmpfs', '/bootstrap:uid=1000,gid=1000,mode=0700', '-v', volume + ':/data', 'nostalgex-server:ci',
+    'node', '--input-type=module', '-e', `
+      import { bootstrapAdministrator } from './server/credentials.mjs';
+      import { readFile } from 'node:fs/promises';
+      await bootstrapAdministrator({ dataDirectory: '/data', tokenFile: '/bootstrap/administrator.key' });
+      process.stdout.write(await readFile('/bootstrap/administrator.key', 'utf8'));
+    `);
+  function adminBackend() {
+    run(service, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL',
+      '-e', 'NOSTALGEX_SERVER_MODE=on', '-e', 'NOSTALGEX_ADMIN_MODE=on', '-e', 'NOSTALGEX_ALLOW_LAN_HTTP=on',
+      '-e', 'NOSTALGEX_SERVER_ORIGINS=["http://nostalgex.example.test:8080"]',
+      '-e', 'NOSTALGEX_TRUSTED_PROXY_ADDRESSES=' + JSON.stringify([proxyAddress]),
+      '-v', volume + ':/data', 'nostalgex-server:ci']);
+  }
+  async function waitForAdmin() {
+    for (let i = 0; i < 40; i++) {
+      const result = await probe(fixtureHeaders, '/api/v1/admin/session');
+      if (result.status === 401) return;
+      if (result.status !== 503) throw new Error('Unexpected admin readiness status ' + result.status);
+      await delay(500);
+    }
+    throw new Error('Administrator runtime did not become available');
+  }
+  adminBackend(); await waitForAdmin();
+  const loginHeaders = { ...fixtureHeaders, 'Content-Type': 'application/json' };
+  const login = await probe(loginHeaders, '/api/v1/admin/session', 'POST', JSON.stringify({ administratorSecret: adminSecret }));
+  equal(login.status, 201); equal(login.body.role, 'admin'); equal(JSON.stringify(login.body).includes(adminSecret), false);
+  const sessionReply = { cookie: login.headers['set-cookie'][0].split(';')[0], body: login.body };
+  const browser = { ...fixtureHeaders, Cookie: sessionReply.cookie };
+  equal((await probe(browser, '/api/v1/admin/session')).status, 200);
+  equal((await probe(browser, '/api/v1/admin/session', 'DELETE')).status, 403);
+  equal((await probe({ ...browser, 'X-Nostalgex-CSRF': sessionReply.body.csrfToken }, '/api/v1/admin/session', 'DELETE')).status, 200);
+  equal((await probe(browser, '/api/v1/admin/session')).status, 401);
+  equal((await probe(fixtureHeaders, '/api/v1/admin/session?fixture=must-not-log')).status, 400);
+  const currentStatus = await probe({}, '/api/v1/status');
+  equal(currentStatus.body.server.id, first.server.id); equal(currentStatus.body.pairing.available, false);
+  equal(docker('exec', service, 'cat', '/data/credentials.json').includes(adminSecret), false);
+  equal(docker('logs', nginx).includes('must-not-log'), false);
+  equal(docker('logs', service).includes(adminSecret), false);
+  docker('stop', '-t', '8', service);
+  equal(docker('inspect', '--format', '{{.State.ExitCode}}', service), '0');
+  docker('rm', service); adminBackend(); await waitForAdmin();
+  equal((await probe(browser, '/api/v1/admin/session')).status, 401);
+  equal((await probe(loginHeaders, '/api/v1/admin/session', 'POST', JSON.stringify({ administratorSecret: adminSecret }))).status, 201);
+
+  // Compose is parsed only, never deployed. Fixture addresses are not local
+  // network facts; production operators must choose their own unused subnet/IP.
+  const compose = JSON.parse(execFileSync('docker', ['compose', '-f', 'docker/compose.yaml', '-f', 'docker/compose.server.yaml', '-f', 'docker/compose.admin.yaml', 'config', '--format', 'json'], {
+    encoding: 'utf8', env: { ...process.env, NOSTALGEX_SERVER_SUBNET: '192.168.1.0/24', NOSTALGEX_WEB_PROXY_IP: '192.168.1.2',
+      NOSTALGEX_SERVER_ORIGINS: '["http://nostalgex.example.test:8080"]', NOSTALGEX_ALLOW_LAN_HTTP: 'on' },
+  }));
+  equal(compose.services.nostalgex.networks.default.ipv4_address, '192.168.1.2');
+  equal(compose.services['nostalgex-server'].environment.NOSTALGEX_TRUSTED_PROXY_ADDRESSES, '["192.168.1.2"]');
+  equal(compose.services['nostalgex-server'].ports, undefined);
+  equal(compose.services['nostalgex-server'].environment.NOSTALGEX_ADMIN_MODE, 'on');
   console.log(`server-mode Docker smoke: ${checks} checks passed`);
 } finally {
   for (const name of new Set(containers)) { try { docker('rm', '-f', name); } catch { /* already gone */ } }
