@@ -4,6 +4,9 @@ This is a local bootstrap tool and internal persistence API for the next pairing
 integration. The running HTTP service still accepts no credentials and exposes
 only status. Pairing remains unavailable. No media-provider login or access proof
 is implemented by this store.
+The provider-independent [administrator session adapter](SERVER-ADMIN-SESSIONS.md)
+now exchanges bootstrap proof for short-lived browser sessions in isolated tests;
+production mounting and protected setup/pairing integration remain pending.
 
 ## Administrator bootstrap
 
@@ -65,8 +68,8 @@ Initial bounds: 64 unexpired devices, 160 live pairing receipts, 8 KiB per grant
 and 1 MiB per credential file. Device secrets contain 256 random bits, are stored
 as SHA-256 hashes and expire after at most 30 days (shorter issuance is supported).
 Administrator secrets are high-entropy bootstrap credentials with explicit
-rotation rather than automatic expiry. A future browser session is a separate
-design; do not use an indefinitely lived admin bearer as an implicit session.
+rotation rather than automatic expiry. Browser sessions use the separate bounded
+session adapter; do not use an indefinitely lived admin bearer as an implicit session.
 
 Provider proof must expire no later than the device credential, and no more than
 one hour after the current verification. That is an initial upper bound, not a

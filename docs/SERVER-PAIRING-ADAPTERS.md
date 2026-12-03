@@ -170,9 +170,10 @@ surface cleanup failures for operational recovery, not suppress them as success.
 - Connect the independent indexer setup/vault and internal revalidation worker to
   protected routes and explicit browser confirmation. Deploy its separate key and
   bind pairing/index access to the current verified profile generation.
-- Trusted TLS/effective-peer and proxy/origin enforcement, explicit private LAN
-  HTTP opt-ins, bounded JSON parsing and per-peer/attempt limits. The address
-  helper alone is not ingress enforcement.
+- Mount the tested [ingress](SERVER-INGRESS.md) and
+  [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
+  proxy/origin configuration and private LAN HTTP opt-in. Connect trusted
+  session authorization hooks without retaining the root administrator secret.
 - Versioned authenticated routes, administrator UI/session handling and visible
   recovery for lost replies or uncertain persistence/cleanup failures.
 - Live Plex account/server tests, including managed/restricted profile behavior,

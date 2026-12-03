@@ -125,8 +125,10 @@ registration and token refresh are not implemented. Protocol reference:
 
 ## Remaining integration
 
-- Protected HTTP ingress, effective-peer/proxy/origin/CSRF enforcement, browser
-  administrator sessions, a provider/server/library picker and explicit consent.
+- Mount the tested [ingress](SERVER-INGRESS.md) and
+  [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
+  trust configuration, session-aware provider authorization hooks, a
+  provider/server/library picker and explicit consent.
 - Mount the separate key and open/close the vault with the backend. Close setup
   and pairing adapters before stores; drain and report persistence errors.
 - Bind pairing, index generations and all future metadata reads to the current

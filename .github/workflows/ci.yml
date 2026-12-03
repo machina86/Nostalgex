@@ -81,6 +81,7 @@ jobs:
               - 'server/**'
               - 'scripts/server-mode-smoke.mjs'
               - 'scripts/server-ingress-smoke.mjs'
+              - 'scripts/server-admin-sessions-smoke.mjs'
               - 'scripts/server-pairing-smoke.mjs'
               - 'scripts/server-credentials-smoke.mjs'
               - 'scripts/server-plex-access-smoke.mjs'

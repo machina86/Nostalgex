@@ -15,6 +15,8 @@ and trusted HTTPS policy, implementation boundaries and remaining adapters.
 The internal [protected ingress adapter](SERVER-INGRESS.md) now tests explicit
 single-hop proxy trust, Host/Origin checks and bounded requests. It is not yet
 wired into the status-only runtime; nginx overwrites API forwarding metadata.
+The [administrator session adapter](SERVER-ADMIN-SESSIONS.md) adds tested
+login/session/logout operations with CSRF protection, also awaiting runtime mounting.
 
 ## Local development
 

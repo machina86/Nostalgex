@@ -81,6 +81,9 @@ uploads without draining/buffering them or leaving paused sockets alive. Do not
 log raw request headers, targets or JSON. Node/nginx may reject malformed HTTP
 earlier in their own error format. Browser/session integration, startup proxy
 configuration and deployment validation remain pending.
+The [administrator session adapter](SERVER-ADMIN-SESSIONS.md) now exercises these
+checks for login/session/logout in isolated HTTP tests; production mounting and
+the rest of the protected setup flow remain pending.
 
 ## Validation
 

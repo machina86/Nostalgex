@@ -37,7 +37,9 @@ Certificate validation belongs on the client/ingress, not in this address helper
 The internal [ingress adapter](SERVER-INGRESS.md) implements a tested single-hop
 boundary with explicit proxy IPs/origins, request limits and browser-origin
 checks. nginx overwrites API forwarding headers. Protected runtime routes and
-administrator sessions remain pending; these checks do not enable pairing.
+runtime session mounting remain pending; these checks do not enable pairing.
+The separate [administrator session adapter](SERVER-ADMIN-SESSIONS.md) now tests
+login/session/logout internally without exposing production routes.
 
 Configured origins, Host validation, CSRF protection for browser administration,
 and DNS-rebinding defenses remain HTTP-adapter requirements. A private source

@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (administrator sessions)
+
+**Shipped.** Nothing released or pushed. The ingress slice is committed locally as `9a3c3a42`; administrator sessions remain uncommitted on `feature/server-sync`.
+
+**Changed.** Added provider-independent administrator sessions and a mountable login/session/logout adapter. Login checks the existing local bootstrap proof and issues a fresh HttpOnly cookie without retaining the root secret. Sessions expire after fifteen minutes or five idle minutes, require the original origin/transport and stop authorizing after administrator rotation, logout or process restart. Separate per-session CSRF proof protects mutations. HTTPS uses a Secure host-prefixed cookie; an earlier HTTP cookie cannot authenticate an HTTPS session. No provider-specific logic or dependencies added.
+
+**Validation.** Full `npm test` passes on Node 22.23.5, including 193 session checks using a real disposable credential store and local HTTP requests. Coverage includes rotation while a login body is still arriving, CSRF isolation, cookie handling, expiry, capacity, invalid clocks and restart/store failures. Public-data and diff checks pass. HTTPS checks use a trusted-hop fixture, not real certificates. No live provider, physical Roku or cross-VLAN tests.
+
+**Half-done.** The session HTTP adapter is not mounted by the production entrypoint. Runtime remains status-only with pairing unavailable. Existing provider/pairing adapters still require root credentials and need explicit trusted session-authorization hooks before integration; root secrets must not be kept in browser sessions. Deployment trust configuration, store/key lifecycle, provider refresh and browser setup UI remain pending.
+
+**Next.** Integrate runtime ingress and credential/session lifecycle, then provider provisioning and protected routes using current session and provider-scope checks. Preserve the provider-independent core while completing Plex first.
+
 ## 2026-12-02 (protected ingress boundary)
 
 **Shipped.** Nothing released or published. This slice remains uncommitted on `feature/server-sync`, after indexer provisioning commit `73d8d937`.
