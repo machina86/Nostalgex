@@ -51,6 +51,7 @@ try {
   equal(first.pairing, { required: true, available: false });
   equal(first.capabilities, []);
   equal((await fetch(standalone + '/api/v1/status')).status, 404);
+  equal((await fetch(base + '/admin/')).status, 404);
   equal((await fetch(base + '/api/v1/config')).status, 404);
   equal((await fetch(base + '/api/v1/status', { method: 'POST' })).status, 405);
   const missing = await fetch(base + '/nostalgex-settings.json');
@@ -94,7 +95,7 @@ try {
     return new Promise((resolve, reject) => {
       const req = request(base + path, { headers, method, agent: false }, (res) => {
         let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
-        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(text) }));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: /^(text\/|application\/javascript)/.test(res.headers['content-type'] || '') ? text : JSON.parse(text) }));
       });
       req.on('error', reject); req.setTimeout(8000, () => req.destroy(new Error('Fixture request timed out'))); req.end(body);
     });
@@ -151,12 +152,20 @@ try {
     throw new Error('Administrator runtime did not become available');
   }
   adminBackend(); await waitForAdmin();
+  const adminPage = await probe(fixtureHeaders, '/admin/');
+  equal(adminPage.status, 200); equal(adminPage.headers['cache-control'], 'no-store');
+  equal(adminPage.headers['content-security-policy'].includes("form-action 'none'"), true);
+  equal(adminPage.body.includes('type="password"'), true);
+  equal((await probe(fixtureHeaders, '/admin/app.mjs')).status, 200);
+  equal((await probe(fixtureHeaders, '/admin/style.css')).status, 200);
+  equal((await probe({ ...fixtureHeaders, Host: 'evil.example.test' }, '/admin/')).status, 403);
   const loginHeaders = { ...fixtureHeaders, 'Content-Type': 'application/json' };
   const login = await probe(loginHeaders, '/api/v1/admin/session', 'POST', JSON.stringify({ administratorSecret: adminSecret }));
   equal(login.status, 201); equal(login.body.role, 'admin'); equal(JSON.stringify(login.body).includes(adminSecret), false);
   const sessionReply = { cookie: login.headers['set-cookie'][0].split(';')[0], body: login.body };
   const browser = { ...fixtureHeaders, Cookie: sessionReply.cookie };
   equal((await probe(browser, '/api/v1/admin/session')).status, 200);
+  equal((await probe(browser, '/api/v1/admin/session/restore', 'POST')).status, 200);
   equal((await probe(browser, '/api/v1/admin/session', 'DELETE')).status, 403);
   equal((await probe({ ...browser, 'X-Nostalgex-CSRF': sessionReply.body.csrfToken }, '/api/v1/admin/session', 'DELETE')).status, 200);
   equal((await probe(browser, '/api/v1/admin/session')).status, 401);
@@ -185,6 +194,7 @@ try {
   const providerLogin = await probe(loginHeaders, '/api/v1/admin/session', 'POST', JSON.stringify({ administratorSecret: adminSecret }));
   equal(providerLogin.status, 201);
   const providerHeaders = { ...fixtureHeaders, Cookie: providerLogin.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': providerLogin.body.csrfToken };
+  equal((await probe(providerHeaders, '/api/v1/admin/provider/status', 'POST')).status, 200);
   const providerStatus = await probe(providerHeaders, '/api/v1/admin/provider/status');
   equal(providerStatus.status, 200); equal(providerStatus.body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal((await probe({ ...fixtureHeaders, Cookie: providerHeaders.Cookie }, '/api/v1/admin/provider/status')).status, 403);

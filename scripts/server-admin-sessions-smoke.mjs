@@ -126,9 +126,16 @@ try {
   equal(loggedIn.text.includes(rootSecret), false); equal(loggedIn.text.includes(cookie.split('=')[1]), false);
   const self = await ask({ headers: { Cookie: cookie } });
   equal(self.status, 200); equal(self.body.csrfToken, loggedIn.body.csrfToken);
+  const restored = await ask({ path: '/api/v1/admin/session/restore', method: 'POST', headers: { Cookie: cookie } });
+  equal(restored.status, 200); equal(restored.body.csrfToken, loggedIn.body.csrfToken);
   const headers = { Cookie: cookie, 'X-Nostalgex-CSRF': loggedIn.body.csrfToken };
   for (const [input, status, code] of [
     [{}, 401, 'admin_authentication_required'],
+    [{ path: '/api/v1/admin/session/restore', method: 'POST' }, 401, 'admin_authentication_required'],
+    [{ path: '/api/v1/admin/session/restore', method: 'POST', headers: { Cookie: cookie, Origin: '' } }, 403, 'origin_denied'],
+    [{ path: '/api/v1/admin/session/restore', method: 'GET', headers: { Cookie: cookie } }, 405, 'method_not_allowed'],
+    [{ path: '/api/v1/admin/session/restore?fixture=query', method: 'POST', headers: { Cookie: cookie } }, 400, 'invalid_target'],
+    [{ path: '/api/v1/admin/session/restore', method: 'POST', headers: { Cookie: cookie, 'Content-Length': '2' }, body: '{}' }, 413, 'body_not_allowed'],
     [{ headers: { Cookie: 'nostalgex_admin=' + rootSecret } }, 401, 'admin_authentication_required'],
     [{ headers: { Cookie: cookie, Origin: '' } }, 403, 'origin_denied'],
     [{ headers: { Cookie: cookie, Origin: 'http://evil.example.test' } }, 403, 'origin_denied'],

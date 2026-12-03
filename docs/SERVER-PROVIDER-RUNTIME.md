@@ -5,7 +5,8 @@ consent without an open browser. This is another explicit opt-in after
 [administrator runtime setup](SERVER-RUNTIME-ADMIN.md). It does not enroll a new
 provider automatically, index media, pair devices or publish a guide. The
 [protected selection/consent API](SERVER-PROVIDER-SETUP.md) now enrolls a profile
-after independent sign-in and explicit confirmation; no browser setup page exists yet.
+after independent sign-in and explicit confirmation through the
+[administrator page](SERVER-ADMIN-UI.md).
 
 ## Configuration and key provisioning
 
@@ -47,7 +48,7 @@ The CLI prints no keys/tokens and refuses existing destinations. An uncertain
 initialization may leave a key file; preserve and inspect it privately before
 retrying. No root or provider credentials belong in environment values, arguments,
 logs, handoffs or browser storage. Never hand-edit vault ciphertext or insert a
-provider token to bypass the forthcoming independent consent flow.
+provider token to bypass the independent consent flow.
 
 Back up the encrypted data and its key separately with restricted access. Both
 are required to restore; losing the key makes the ciphertext unusable. A replaced
@@ -96,7 +97,7 @@ Neither accepts a body, query credentials, a provider address or scope fields.
 
 | Route | Result |
 |---|---|
-| GET `/api/v1/admin/provider/status` | 200 with exactly `state`, `verificationRequired` and `retryIn` seconds or null. |
+| GET or input-free POST `/api/v1/admin/provider/status` | 200 with exactly `state`, `verificationRequired` and `retryIn` seconds or null. |
 | POST `/api/v1/admin/provider/revalidate` | 202 when a check starts; 409 if unconfigured/already verifying, 429 during cooldown, 503 if unavailable. |
 
 States are `not_configured`, `verification_required`, `verifying`, `verified`,
@@ -127,8 +128,8 @@ through nginx, checks file ownership/permissions and confirms nginx has no key
 mount. It parses the four-file Compose overlay including bind options. These are
 disposable resources; test images/cache remain locally.
 
-No real provider account, provider selection/consent UI, physical Roku, actual
-TLS certificate, routed VLAN or production restore was tested. Next build the
-browser resource/library picker over the tested consent API, with verified scope
-binding before pairing/metadata APIs. This remains short of the complete
+The browser selection/consent flow is tested with fixture Plex replies. No real
+provider account, physical Roku, actual TLS certificate, routed VLAN or production
+restore was tested. Next implement stable verified scope binding before
+pairing/metadata APIs. This remains short of the complete
 interactive Plex/Roku testing checkpoint.

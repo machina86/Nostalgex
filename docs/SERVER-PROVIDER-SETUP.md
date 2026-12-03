@@ -2,7 +2,7 @@
 
 Provider-mode runtime now exposes an independent consent and selection API.
 The configured adapter is Plex first; the HTTP controller is provider-independent.
-There is no browser setup page yet. Tests use fixture Plex replies, including one
+The [administrator page](SERVER-ADMIN-UI.md) now drives this API. Tests use fixture Plex replies, including one
 complete flow through the actual local runtime and encrypted vault. No live Plex
 account, Roku or synchronized guide has been tested or enabled.
 
@@ -100,7 +100,7 @@ runtime API. Existing setup/authorization/maintenance suites remain regressions.
 Docker tests exercise invalid/unauthorized setup and the body ceiling without
 contacting Plex. Both Docker images build.
 
-Next build the browser setup page and bind future pairing/metadata to the current
+Next bind future pairing/metadata to the current
 verified provider scope. Refresh generations must be distinguished from changes
 to account/library scope. Real Plex/Home/restricted-profile behavior, physical Roku,
 TLS/routed networks and the complete browser-to-device approval checkpoint remain

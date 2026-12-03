@@ -1,4 +1,5 @@
-# Optional session endpoints only, no provider setup or device pairing yet.
+# Optional administrator sessions and page; provider setup needs its overlay.
+# Device pairing remains unavailable.
 # Add AFTER compose.yaml and compose.server.yaml. Choose an unused Docker subnet
 # and one exact nginx IPv4 address inside it; never trust the whole subnet.
 services:

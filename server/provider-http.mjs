@@ -17,15 +17,16 @@ export function createProviderMaintenanceHandler({ ingress, sessions, maintenanc
     }
     try {
       authorize(request); // Mandatory browser context, current session and CSRF.
-      if (request.method !== paths.get(path)) throw new AdminSessionError(405, 'method_not_allowed');
+      const statusRead = path === '/api/v1/admin/provider/status';
+      if (statusRead ? !['GET', 'POST'].includes(request.method) : request.method !== 'POST') throw new AdminSessionError(405, 'method_not_allowed');
       if (request.headers['transfer-encoding'] !== undefined || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
         throw new AdminSessionError(413, 'body_not_allowed');
       }
-      send(request.method === 'POST' ? 202 : 200, request.method === 'POST' ? maintenance.refresh() : maintenance.status());
+      send(statusRead ? 200 : 202, statusRead ? maintenance.status() : maintenance.refresh());
     } catch (error) {
       const known = error instanceof AdminSessionError || error instanceof IngressError || error instanceof ProviderMaintenanceError;
       send(known ? error.status : 503, { error: { code: known ? error.code : 'provider_unavailable' } }, {
-        Connection: 'close', ...(error.status === 405 ? { Allow: paths.get(path) } : {}),
+        Connection: 'close', ...(error.status === 405 ? { Allow: path.endsWith('/status') ? 'GET, POST' : 'POST' } : {}),
       });
     }
     return true;

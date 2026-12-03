@@ -39,6 +39,8 @@ jobs:
         with:
           filters: |
             web:
+              - 'server/**'
+              - 'scripts/server-admin-ui-browser-smoke.mjs'
               - '.github/workflows/ci.yml'
               - 'package.json'
               - 'package-lock.json'
@@ -84,6 +86,7 @@ jobs:
               - 'scripts/server-admin-sessions-smoke.mjs'
               - 'scripts/server-admin-authorization-smoke.mjs'
               - 'scripts/server-runtime-smoke.mjs'
+              - 'scripts/server-admin-ui-smoke.mjs'
               - 'scripts/server-provider-runtime-smoke.mjs'
               - 'scripts/server-provider-setup-smoke.mjs'
               - 'scripts/server-pairing-smoke.mjs'
@@ -337,6 +340,11 @@ jobs:
       # change one byte the tuner ships, hosted or Docker.
       - name: Tuner untouched by site-only edits
         run: npm run test:tuner-isolation:builds
+
+      - name: Administrator browser setup (fixture provider)
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:server-admin-ui:browser
 
   docker-smoke:
     name: Docker image (build and run, no push)

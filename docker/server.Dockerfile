@@ -1,4 +1,4 @@
-# Optional status service. No npm install, provider credentials or web assets.
+# Optional backend and administrator assets. No npm install or embedded credentials.
 FROM node:22-alpine
 WORKDIR /app
 COPY server/ ./server/

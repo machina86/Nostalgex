@@ -45,7 +45,8 @@ export function createAdminSessionHandler({ ingress, sessions }) {
       || !['start', 'authorize', 'logout'].every((key) => typeof sessions[key] === 'function')) throw new Error('Invalid session HTTP adapter');
   return async function handle(request, response) {
     // Let the owning router handle all other endpoints. Never claim pairing.
-    if (request.url !== PATH && !request.url?.startsWith(PATH + '?')) return false;
+    const restore = request.url?.split('?')[0] === PATH + '/restore';
+    if (!restore && request.url !== PATH && !request.url?.startsWith(PATH + '?')) return false;
     let context;
     function send(status, body, extra = {}) {
       const text = JSON.stringify(body) + '\n';
@@ -55,13 +56,13 @@ export function createAdminSessionHandler({ ingress, sessions }) {
     }
     try {
       context = ingress.authorize(request, { browser: true });
-      if (!['GET', 'POST', 'DELETE'].includes(request.method)) {
+      if (restore ? request.method !== 'POST' : !['GET', 'POST', 'DELETE'].includes(request.method)) {
         throw new AdminSessionError(405, 'method_not_allowed');
       }
       // Root credentials are accepted only in the explicitly typed login body.
       if (request.headers.authorization !== undefined) throw new AdminSessionError(400, 'authorization_header_not_allowed');
       const sessionToken = sessionCookie(request, context.encrypted);
-      if (request.method === 'POST') {
+      if (request.method === 'POST' && !restore) {
         const body = await readJsonBody(request);
         if (Object.keys(body).join(',') !== 'administratorSecret' || typeof body.administratorSecret !== 'string'
             || !/^nx_admin_[A-Za-z0-9_-]{43}$/.test(body.administratorSecret)) throw new AdminSessionError(400, 'invalid_login');
@@ -75,7 +76,7 @@ export function createAdminSessionHandler({ ingress, sessions }) {
           throw new AdminSessionError(413, 'body_not_allowed');
         }
         const input = { sessionToken, origin: context.origin, encrypted: context.encrypted, csrfToken: request.headers['x-nostalgex-csrf'] };
-        if (request.method === 'GET') send(200, sessions.authorize(input));
+        if (request.method === 'GET' || restore) send(200, sessions.authorize(input));
         else {
           sessions.logout(input);
           send(200, { state: 'signed_out' }, { 'Set-Cookie': cookie('', context.encrypted, true) });
@@ -85,7 +86,7 @@ export function createAdminSessionHandler({ ingress, sessions }) {
       const known = error instanceof AdminSessionError || error instanceof IngressError;
       const status = known ? error.status : 503;
       send(status, { error: { code: known ? error.code : 'admin_sessions_unavailable' } }, {
-        Connection: 'close', ...(status === 405 ? { Allow: 'GET, POST, DELETE' } : {}),
+        Connection: 'close', ...(status === 405 ? { Allow: restore ? 'POST' : 'GET, POST, DELETE' } : {}),
         ...(status === 401 && context ? { 'Set-Cookie': cookie('', context.encrypted, true) } : {}),
       });
     }

@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (administrator browser setup)
+
+**Shipped.** Nothing released or pushed. Authenticated provider selection committed locally as `1383e2cf`. The administrator page is included in this local commit on `feature/server-sync`. No deployment or live provider test performed.
+
+**Changed.** Added `/admin/` under the existing administration opt-in, with sign-in, provider status, independent Plex consent, registered connection selection, library review and explicit save confirmation. Root input is cleared before sending, CSRF stays in memory and sessions use HttpOnly cookies. Provider names render as text under a restrictive CSP. Separate acknowledgements cover unencrypted administrator and media connections. Session restore and provider status now have input-free POST reads because browsers omit Origin on same-origin GET; mandatory Origin checks remain. nginx proxies the page and allows 35 seconds for sequential bounded provider setup calls while retaining five seconds for other API requests. No dependencies added. Shared HTTP/session/setup controllers remain provider-independent; the first UI uses Plex.
+
+**Validation.** Full `npm test` passes on Node22.23.5. Added 25 static-page checks and 33 actual Chromium/runtime checks with fixture Plex, including malicious labels, explicit library confirmation, HttpOnly cookies, empty browser storage, reload, pending-request logout and mobile width. Expanded session tests pass 225 checks; status/proxy tests pass 78. Both Docker images build and 81 disposable Docker checks pass, including packaged UI assets and POST reads through nginx. Desktop/mobile screenshots inspected. Leak checks pass on 2722 tracked files and all seven new public files. No live Plex, physical Roku, real TLS or routed VLAN tests.
+
+**Half-done.** Saving verified access does not enable indexing, pairing or shared guides. Public status still reports setup required and no synchronization capabilities. Jellyfin and Emby Server Mode adapters remain pending.
+
+**Next.** A consolidated fresh Docker deployment recipe is in `docs/SERVER-ADMIN-UI.md` for testing administrator login and Plex selection. Establish stable verified provider-scope binding before device approval and metadata access. Routine vault refresh generations must be distinct from account/library scope changes. The complete browser-to-device approval live test checkpoint is still pending.
+
 ## 2026-12-02 (authenticated provider selection and consent)
 
 **Shipped.** Nothing released or pushed. Provider vault runtime committed locally as `7492e036`; setup changes remain uncommitted on `feature/server-sync`.

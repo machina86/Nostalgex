@@ -49,15 +49,11 @@ printf '{"tunerVersion":"%s","musicLookups":false,"enrichment":%s}\n' "$version"
 
 # Optional backend routing. The ordinary image remains static unless explicitly on.
 # Fixed internal service name: no environment value is interpolated into nginx code.
-rm -f /tmp/nostalgex/server.conf
+rm -f /tmp/nostalgex/server.conf /tmp/nostalgex/server-proxy.inc
 case "${NOSTALGEX_SERVER_MODE:-off}" in
   off) ;;
   on)
-    cat > /tmp/nostalgex/server.conf <<'CONF'
-location ^~ /api/ {
-    # Credential routes reject query auth; do not log supplied URLs or cookies.
-    access_log off;
-    error_log /dev/null;
+    cat > /tmp/nostalgex/server-proxy.inc <<'PROXY'
     resolver 127.0.0.11 valid=10s ipv6=off;
     set $nostalgex_api http://nostalgex-server:8090;
     proxy_pass $nostalgex_api;
@@ -74,11 +70,30 @@ location ^~ /api/ {
     proxy_set_header X-Forwarded-Server "";
     proxy_set_header X-Real-IP "";
     proxy_connect_timeout 2s;
-    proxy_read_timeout 5s;
     proxy_send_timeout 5s;
     client_max_body_size 16k;
     proxy_intercept_errors on;
     error_page 502 504 =503 @nostalgex_api_unavailable;
+PROXY
+    cat > /tmp/nostalgex/server.conf <<'CONF'
+location ^~ /api/ {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 5s;
+}
+location ^~ /api/v1/admin/provider/setup/ {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 35s;
+}
+location = /admin { return 308 /admin/; }
+location ^~ /admin/ {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 5s;
 }
 location @nostalgex_api_unavailable {
     default_type application/json;

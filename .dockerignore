@@ -26,6 +26,11 @@ public/*
 !server/
 server/*
 !server/*.mjs
+!server/admin-ui/
+server/admin-ui/*
+!server/admin-ui/*.html
+!server/admin-ui/*.mjs
+!server/admin-ui/*.css
 !LICENSE
 scripts/devtools/
 scripts/.lineup-tmp.html

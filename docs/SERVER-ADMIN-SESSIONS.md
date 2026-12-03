@@ -55,8 +55,13 @@ authentication or administrator Authorization-header fallback.
 | Method | Request | Result |
 |---|---|---|
 | POST | Uncompressed JSON object with exactly `administratorSecret`, in the existing bootstrap-token format | 201, a newly minted HttpOnly session cookie and JSON role/administrator ID/absolute expiry/CSRF token. The root secret is checked after the awaited body read, so concurrent rotation invalidates it. |
-| GET | Valid session cookie; no request body | 200, role/administrator ID/absolute expiry/CSRF token. Allows a browser reload to recover CSRF state without retaining the root secret. |
+| GET | Valid session cookie; no request body | 200, role/administrator ID/absolute expiry/CSRF token. Requires explicit Origin, which browser GET requests generally omit. |
 | DELETE | Valid session cookie plus `X-Nostalgex-CSRF`; no request body | 200 `signed_out`, session invalidated and cookie expired. Replays fail authentication. |
+
+Input-free POST `/api/v1/admin/session/restore` returns the same current-session
+view as GET, requiring the same explicit matching Origin and cookie. It rejects
+queries, request bodies and other methods. The browser page uses it after reload
+because same-origin browser GET requests generally omit Origin.
 
 Login uses the bounded JSON reader and strict field allowlist. No other fields
 select roles, provider identity, deadlines or session secrets. Login requires
@@ -78,8 +83,8 @@ CSRF tokens are derived using HMAC-SHA-256 from the session digest and a separat
 random process-local key. Each session gets a distinct token, returned only by
 authenticated same-origin responses. Mutations check the header in constant time.
 Missing, malformed or another session's CSRF token is rejected before activity
-renews idle time. CSRF proof alone never authenticates a session. A future browser
-UI should keep this token in memory and reacquire it with GET after reload.
+renews idle time. CSRF proof alone never authenticates a session. The browser
+UI keeps this token in memory and reacquires it with POST restore after reload.
 
 All adapter responses are JSON with no-store and nosniff headers. Errors contain
 only fixed codes, never supplied credentials, cookies, headers or provider data.
@@ -91,7 +96,8 @@ failures expire the expected cookie. Internal errors map to a generic 503.
 The optional runtime mounts the adapter after explicit ingress configuration and
 local credential provisioning. Separate [provider runtime opt-in](SERVER-PROVIDER-RUNTIME.md)
 now supplies key mounts, refresh/revalidation and protected maintenance operations.
-New-consent setup/pairing routes and browser UI remain pending. A public status
+[New-consent setup](SERVER-PROVIDER-SETUP.md) and the [browser page](SERVER-ADMIN-UI.md)
+are mounted; device pairing remains pending. A public status
 response must not become a session or pairing capability claim.
 
 The manager exposes `authorize(input, { mutation: true })` for future protected
@@ -104,7 +110,7 @@ IDs are trusted internal results, never evidence accepted from client JSON.
 The [administrator authorization bridge](SERVER-ADMIN-AUTHORIZATION.md) now
 supplies opaque session handles and current checks to PIN/indexer/pairing adapters.
 It requires CSRF when minting an internal handle and rechecks without renewing
-browser idle time. Provider HTTP mounting is still pending. Do not pass raw
+browser idle time. Provider setup and maintenance now use this bridge. Do not pass raw
 session secrets as root credentials or retain the root secret in a session.
 Session authentication grants no metadata access without separately verified scope.
 

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Nostalgex Server setup</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/admin/style.css">
+  <script type="module" src="/admin/app.mjs"></script>
+</head>
+<body>
+  <header class="topbar"><a class="brand" href="/admin/">NOSTALGEX<span>SERVER SETUP</span></a><button id="logout" type="button" hidden>Sign out</button></header>
+  <main>
+    <div class="intro"><p class="eyebrow">YOUR LIBRARY, ONE PLACE TO CONNECT</p><h1>Set up your server.</h1><p>Connect Plex independently of your TV sign-ins, then choose the libraries this server may use.</p></div>
+    <p id="message" class="message" role="status" aria-live="polite">Checking this server…</p>
+    <section id="login-panel" class="panel" hidden aria-labelledby="login-title">
+      <div class="panel-title"><span class="tag">ADMINISTRATOR</span><h2 id="login-title">Sign in to manage this server</h2></div>
+      <p>Use the administrator secret created during local server setup. It is separate from your Plex password.</p>
+      <form id="login-form" method="post" action="/admin/" autocomplete="off">
+        <label for="admin-secret">Administrator secret</label><input id="admin-secret" type="password" autocomplete="off" spellcheck="false" required>
+        <label id="http-login" class="check" hidden><input id="http-ack" type="checkbox"><span>I understand this LAN HTTP connection is unencrypted and will carry my administrator secret over the network.</span></label>
+        <button id="login" class="primary" type="submit">Sign in</button>
+      </form>
+    </section>
+    <section id="workspace" hidden aria-label="Provider setup">
+      <section class="panel status-panel" aria-labelledby="status-title"><div><span class="tag">PROVIDER CONNECTION</span><h2 id="status-title">Not checked</h2><p id="status-detail">Check saved access before making changes.</p></div><div class="actions"><button id="status-refresh" type="button">Check status</button><button id="revalidate" type="button" hidden>Verify access again</button></div></section>
+      <section class="panel" aria-labelledby="setup-title"><div class="panel-title"><span class="tag">PLEX</span><h2 id="setup-title">Choose what this server can access</h2></div>
+        <p>Existing saved access stays in place until you confirm a replacement. This does not change your TV’s media sign-in.</p>
+        <div class="actions"><button id="begin" class="primary" type="button">Sign in to Plex</button><button id="cancel" type="button" hidden>Cancel setup</button></div>
+        <div id="signin-panel" class="step" hidden><h3>Authorize independent server access</h3><p>Finish signing in on Plex. This page will check for your approval.</p><a id="plex-link" class="button" target="_blank" rel="noopener noreferrer">Open Plex sign-in</a><p id="poll-state" class="muted">Waiting for Plex approval…</p></div>
+        <div id="connections-panel" class="step" hidden><fieldset><legend>Choose a registered server connection</legend><div id="connections"></div></fieldset>
+          <label id="media-http" class="check" hidden><input id="media-http-ack" type="checkbox"><span>I allow unencrypted HTTP access to this media server over my private network.</span></label><button id="libraries-load" type="button">Load libraries</button>
+        </div>
+        <div id="libraries-panel" class="step" hidden><fieldset><legend>Choose video libraries</legend><div id="libraries"></div></fieldset>
+          <div class="review"><h3>Review your selection</h3><p id="review-server"></p><ul id="review-libraries"></ul><p id="review-empty" class="muted">Select at least one library to continue.</p>
+            <label class="check"><input id="confirm" type="checkbox"><span>I authorize this server to retain Plex access for the selected libraries.</span></label><button id="save" class="primary" type="button">Confirm and save access</button>
+          </div>
+        </div>
+      </section>
+      <aside class="development"><strong>Server Mode is still in development.</strong><p>Saving access does not start indexing or enable device pairing and shared guides. Standalone playback stays available in your existing apps.</p></aside>
+    </section>
+    <footer><span id="transport"></span><span>Administrator access stays separate from media access.</span></footer>
+  </main>
+</body>
+</html>

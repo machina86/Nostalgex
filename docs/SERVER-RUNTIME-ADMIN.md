@@ -1,9 +1,10 @@
 # Optional administrator runtime
 
 The backend can now mount the tested administrator login/session/logout adapter.
-This is a separate explicit opt-in, not a media-server setup UI. The ordinary
-Server Mode command still exposes status only. No provider picker, Plex setup,
-device pairing, index, guide or synchronization capability is enabled here.
+This is a separate explicit opt-in. The ordinary Server Mode command still
+exposes status only. Administration adds the [browser page](SERVER-ADMIN-UI.md);
+the additional provider overlay enables Plex selection and consent. Device
+pairing, indexing, guides and synchronization remain unavailable.
 
 ## Configuration and local provisioning
 
@@ -90,7 +91,8 @@ does not open provider secrets.
 
 The JSON [session contract](SERVER-ADMIN-SESSIONS.md) is available at
 `/api/v1/admin/session`: POST login, GET current session and DELETE with CSRF proof
-to log out. There is no browser login page yet. Do not paste root secrets into
+to log out. The [administrator page](SERVER-ADMIN-UI.md) is available at `/admin/`;
+POST `/api/v1/admin/session/restore` supports browser reload. Do not paste root secrets into
 URLs, shell commands, logs or browser storage. This is not yet the complete
 interactive Plex/Roku testing checkpoint.
 
@@ -129,4 +131,5 @@ real network migration was tested. The tested
 [session-aware provider authorization hooks](SERVER-ADMIN-AUTHORIZATION.md) are
 now available internally. The separate [provider runtime](SERVER-PROVIDER-RUNTIME.md)
 now supplies key deployment, startup revalidation and bounded refresh/recovery.
-Protected provider setup/pairing UI and current scope binding remain pending.
+Protected provider setup and its browser UI are now available. Device pairing
+and current scope binding remain pending.

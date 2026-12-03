@@ -120,8 +120,11 @@ try {
   equal(configure('off').status, 0);
   await rejects(() => readFile(join(output, 'server.conf')));
   equal(configure('on').status, 0);
-  const proxy = await readFile(join(output, 'server.conf'), 'utf8');
+  const proxy = await readFile(join(output, 'server.conf'), 'utf8') + await readFile(join(output, 'server-proxy.inc'), 'utf8');
   equal(proxy.includes('location ^~ /api/'), true);
+  equal(proxy.includes('location ^~ /admin/'), true);
+  equal(proxy.includes('location ^~ /api/v1/admin/provider/setup/'), true);
+  equal(proxy.includes('proxy_read_timeout 35s'), true);
   equal(proxy.includes('http://nostalgex-server:8090'), true);
   equal(proxy.includes('server_unavailable'), true);
   for (const directive of [

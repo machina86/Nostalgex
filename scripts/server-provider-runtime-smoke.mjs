@@ -149,7 +149,7 @@ try {
   equal((await ask(path, { headers })).body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal((await ask('/api/v1/admin/provider/revalidate', { method: 'POST', headers })).status, 409);
   equal((await ask(path + '?credential=fixture', { headers })).status, 400);
-  equal((await ask(path, { method: 'POST', headers })).headers.allow, 'GET');
+  equal((await ask(path, { method: 'PUT', headers })).headers.allow, 'GET, POST');
   equal((await ask(path, { headers: { ...headers, 'Content-Length': '2' }, body: '{}' })).status, 413);
   equal(unconfigured.calls.length, 0);
   await runtime.close(); runtime = undefined;

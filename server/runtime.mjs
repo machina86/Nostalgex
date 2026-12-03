@@ -15,6 +15,7 @@ import { createPlexIndexerSetup } from './plex-indexer.mjs';
 import { createAdministratorAuthorizer } from './admin-authorization.mjs';
 import { createProviderSetupHandler } from './provider-setup-http.mjs';
 import { loadIdentity } from './identity.mjs';
+import { createAdminUiHandler } from './admin-ui.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup } });
@@ -78,6 +79,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
       credentials = await openCredentialStore({ dataDirectory: config.dataDirectory });
       sessions = createAdminSessions({ credentials });
       const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
+      const uiHandler = await createAdminUiHandler({ ingress: config.ingress });
       let providerHandler, setupHandler;
       if (config.provider) {
         const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
@@ -99,6 +101,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
           return true;
         }
         const operation = (async () => {
+          if (uiHandler(request, response)) return true;
           if (setupHandler && await setupHandler(request, response)) return true;
           if (providerHandler?.(request, response)) return true;
           return sessionHandler(request, response);
