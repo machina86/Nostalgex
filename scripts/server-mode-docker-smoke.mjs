@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const prefix = 'nx-status-test-' + randomUUID();
@@ -68,6 +69,55 @@ try {
   for (const name of [nginx, legacy]) {
     equal(docker('exec', name, 'sh', '-c', 'test ! -e /usr/share/nginx/html/__private && test ! -e /usr/share/nginx/html/AGENTS.md && test ! -e /usr/share/nginx/html/server && echo clean'), 'clean');
   }
+  // Replace only this disposable backend with an ingress fixture. Exercise the
+  // actual nginx header boundary without adding an endpoint to production.
+  docker('rm', '-f', service);
+  const proxyAddress = JSON.parse(docker('inspect', '--format', '{{json .NetworkSettings.Networks}}', nginx))[network].IPAddress;
+  const fixtureScript = `
+    import { createServer } from 'node:http';
+    import { createIngressPolicy } from './server/ingress.mjs';
+    const policy = createIngressPolicy({ origins: ['http://nostalgex.example.test:8080'], allowLanHttp: true, trustedProxyAddresses: [${JSON.stringify(proxyAddress)}] });
+    createServer((req, res) => {
+      try {
+        const context = policy.authorize(req, { browser: true });
+        res.end(JSON.stringify({ encrypted: context.encrypted }));
+      } catch (error) {
+        res.writeHead(error.status || 500); res.end(JSON.stringify({ error: { code: error.code || 'internal_error' } }));
+      }
+    }).listen(8090, '0.0.0.0');
+  `;
+  run(service, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL', 'nostalgex-server:ci', 'node', '--input-type=module', '-e', fixtureScript]);
+  const fixtureHeaders = { Host: 'nostalgex.example.test:8080', Origin: 'http://nostalgex.example.test:8080' };
+  // node:http preserves an explicit Host. fetch may replace this forbidden field.
+  function probe(headers) {
+    return new Promise((resolve, reject) => {
+      const req = request(base + '/api/v1/admin/test', { headers, agent: false }, (res) => {
+        let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+      });
+      req.on('error', reject); req.setTimeout(8000, () => req.destroy(new Error('Fixture request timed out'))); req.end();
+    });
+  }
+  // nginx can cache the removed container's address for up to ten seconds.
+  for (let i = 0; i < 40; i++) {
+    const response = await probe(fixtureHeaders);
+    if (response.status === 200) break;
+    if (response.status !== 503) throw new Error('Ingress fixture rejected request: ' + response.status + ' ' + response.body.error?.code);
+    if (i === 39) throw new Error('Ingress fixture did not become available');
+    await delay(500);
+  }
+  const spoofed = await probe({
+    ...fixtureHeaders, 'X-Forwarded-For': '192.0.2.1', 'X-Forwarded-Proto': 'https',
+    Forwarded: 'for=192.0.2.1;proto=https', 'X-Forwarded-Host': 'evil.example.test',
+    'X-Forwarded-Port': '443', 'X-Forwarded-Server': 'evil.example.test', 'X-Real-IP': '192.0.2.1',
+  });
+  equal(spoofed.status, 200); equal(spoofed.body, { encrypted: false });
+  const hostileOrigin = await probe({ ...fixtureHeaders, Origin: 'http://evil.example.test' });
+  equal(hostileOrigin.status, 403); equal(hostileOrigin.body, { error: { code: 'origin_denied' } });
+  const hostileHost = await probe({ ...fixtureHeaders, Host: 'evil.example.test' });
+  equal(hostileHost.status, 403); equal(hostileHost.body, { error: { code: 'host_denied' } });
+  const unsupported = await probe({ ...fixtureHeaders, 'X-Forwarded-Unknown': 'untrusted' });
+  equal(unsupported.status, 400); equal(unsupported.body, { error: { code: 'invalid_forwarding' } });
   console.log(`server-mode Docker smoke: ${checks} checks passed`);
 } finally {
   for (const name of new Set(containers)) { try { docker('rm', '-f', name); } catch { /* already gone */ } }

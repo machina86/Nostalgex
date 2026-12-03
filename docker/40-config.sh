@@ -60,6 +60,16 @@ location ^~ /api/ {
     proxy_pass $nostalgex_api;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
+    # One ingress hop. Never append a caller's purported peer or TLS state.
+    # Host stays client-supplied for the backend's explicit origin allowlist.
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Server "";
+    proxy_set_header X-Real-IP "";
     proxy_connect_timeout 2s;
     proxy_read_timeout 5s;
     proxy_send_timeout 5s;

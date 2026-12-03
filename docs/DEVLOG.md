@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (protected ingress boundary)
+
+**Shipped.** Nothing released or published. This slice remains uncommitted on `feature/server-sync`, after indexer provisioning commit `73d8d937`.
+
+**Changed.** Added an internal HTTP ingress adapter so future credential routes can distinguish the original client from nginx's private backend connection. It accepts socket state or one explicitly configured proxy IP, checks expected Host/Origin, rejects forged or ambiguous forwarding data and bounds attempts and JSON uploads. The optional nginx API location now overwrites peer/protocol headers and strips known alternatives. Existing public status and standalone tuner behavior continue unchanged. No dependencies added.
+
+**Validation.** Full `npm test` passes on Node 22.23.5, including 145 new ingress checks and 73 status/entrypoint checks. Both local Docker images build; 28 disposable Docker checks pass, including real nginx forwarding spoof, Host and Origin tests. Explicit Host probes use `node:http` because `fetch` replaced the fixture's override. Public-data and diff checks pass. No live Plex, physical Roku, real TLS certificates or routed VLANs tested.
+
+**Half-done.** The new adapter is not wired into protected runtime routes. Pairing remains unavailable. Administrator sessions/CSRF, explicit deployment proxy/origin configuration, separate key mounts, refresh lifecycle and profile binding are still needed. Proxy clients share a conservative socket-peer attempt budget; production polling limits remain unmeasured.
+
+**Next.** Add bounded administrator sessions tied to rotation/logout and browser mutation protection, then wire protected setup routes and runtime lifecycle with explicit single-hop ingress configuration.
+
 ## 2026-12-01 (independent Plex indexer profile)
 
 **Shipped.** Nothing released or published. Request-bound pairing proofs committed locally as `a5b2ec9a`; indexer provisioning remains on `feature/server-sync`.

@@ -124,6 +124,16 @@ try {
   equal(proxy.includes('location ^~ /api/'), true);
   equal(proxy.includes('http://nostalgex-server:8090'), true);
   equal(proxy.includes('server_unavailable'), true);
+  for (const directive of [
+    'proxy_set_header Host $http_host;',
+    'proxy_set_header X-Forwarded-For $remote_addr;',
+    'proxy_set_header X-Forwarded-Proto $scheme;',
+    'proxy_set_header Forwarded "";',
+    'proxy_set_header X-Forwarded-Host "";',
+    'proxy_set_header X-Forwarded-Port "";',
+    'proxy_set_header X-Forwarded-Server "";',
+    'proxy_set_header X-Real-IP "";',
+  ]) equal(proxy.includes(directive), true);
   equal((await readFile(join(output, 'settings.conf'), 'utf8')).includes('dav_methods PUT'), true);
   equal(configure('off').status, 0);
   await rejects(() => readFile(join(output, 'server.conf')));

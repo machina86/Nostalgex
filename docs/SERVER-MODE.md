@@ -12,6 +12,9 @@ The [Plex verification and issuance adapters](SERVER-PAIRING-ADAPTERS.md) connec
 those internal modules; network pairing remains disabled.
 See [the pairing contract](SERVER-PAIRING.md) for the chosen LAN HTTP
 and trusted HTTPS policy, implementation boundaries and remaining adapters.
+The internal [protected ingress adapter](SERVER-INGRESS.md) now tests explicit
+single-hop proxy trust, Host/Origin checks and bounded requests. It is not yet
+wired into the status-only runtime; nginx overwrites API forwarding metadata.
 
 ## Local development
 

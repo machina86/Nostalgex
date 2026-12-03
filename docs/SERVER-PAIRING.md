@@ -34,6 +34,11 @@ traffic forwarded by nginx. Trusting arbitrary `X-Forwarded-For` or
 ingress trust and strip forged forwarding headers before enabling pairing.
 Certificate validation belongs on the client/ingress, not in this address helper.
 
+The internal [ingress adapter](SERVER-INGRESS.md) implements a tested single-hop
+boundary with explicit proxy IPs/origins, request limits and browser-origin
+checks. nginx overwrites API forwarding headers. Protected runtime routes and
+administrator sessions remain pending; these checks do not enable pairing.
+
 Configured origins, Host validation, CSRF protection for browser administration,
 and DNS-rebinding defenses remain HTTP-adapter requirements. A private source
 address alone does not make a browser request trustworthy. Status/discovery may
