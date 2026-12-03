@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Server lineup draft validation)
+
+**Changed.** Added an administrator-authenticated draft validation endpoint in opt-in provider mode. It checks exact schema and catalog versions, ordered source and library selections, stock channel package membership, custom rules and schedule policy. The response contains counts and fixed errors. Validation uses the packaged channel catalog and leaves the provider vault and public readiness in their existing state.
+
+**Half-done.** The browser draft is committed locally as `3e09e834` on `feature/server-sync`. Server validation is the next local change.
+
+**Validation.** Full `npm test` passed. The provider runtime suite passed 158 checks, including administrator expiry during upload. The Chromium suite passed 62 checks, including validation of a draft produced by the real tuner. Both local images built, and the disposable Docker smoke suite passed 85 checks.
+
+**Next.** Bind the validated draft to a current administrator session and independently verified multi-source consent before publishing canonical configuration.
+
 ## 2026-12-03 (Plex lineup draft)
 
 **Changed.** The tuner can capture a Plex lineup draft from fresh library listings and current Settings. It keeps selected server order, includes explicit library IDs, resolves legacy collection keys where the source is known, and captures the current channel, bundle, franchise and schedule choices. A failed listing, missing provider ID or changed selection invalidates the draft. Account credentials, connection URLs and media caches are outside the draft.

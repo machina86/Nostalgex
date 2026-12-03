@@ -117,6 +117,23 @@ TLS/routed networks and the complete browser-to-device approval checkpoint remai
 unverified. Jellyfin/Emby Server Mode adapters are still future work.
 
 
+## Web lineup draft validation
+
+`POST /api/v1/admin/lineup/validate` accepts the web tuner's version-1 lineup draft
+when administrator and provider modes are enabled. It uses the same origin,
+administrator session and CSRF checks as provider setup. The request body is
+limited to 16 KiB and the session must still be current after the upload.
+
+The backend checks the provider kind, the exact channel catalog version, the
+ordered server and library IDs, channel overrides and custom rules, package
+membership, collection source references, and schedule policy. A valid response
+contains `state: "validated"`, `catalogVersion`, and counts in `sources`,
+`libraries`, and `channels`. Unknown fields or invalid selections return 400.
+A schema or catalog version mismatch returns 409 with a fixed error code.
+
+Validation only reads the draft and the packaged catalog. Provider consent,
+canonical persistence, and shared guide activation are pending.
+
 ## Operational failure diagnostics
 
 Backend warnings contain fixed failure stages/reasons and numeric upstream status

@@ -6,11 +6,14 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { PassThrough } from 'node:stream';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
 import { initializeProviderVault, openProviderVault } from '../server/provider-vault.mjs';
 import { createPlexProfileRevalidator } from '../server/plex-profile.mjs';
 import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
 import { createServerRuntime, readRuntimeConfiguration } from '../server/runtime.mjs';
+import { createLineupDraftValidator } from '../server/lineup-draft.mjs';
+import { createLineupDraftHandler } from '../server/lineup-draft-http.mjs';
 
 const temporary = await mkdtemp(join(tmpdir(), 'nx-provider-runtime-')), fixtures = [], gates = [];
 let checks = 0, serial = 0, runtime;
@@ -18,6 +21,23 @@ const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
 const rejects = async (fn, codes) => { await assert.rejects(async () => fn(), (e) => !codes || codes.includes(e.code)); checks++; };
 function gate() { let release; const wait = new Promise((done) => { release = done; }); const g = { wait, release }; gates.push(g); return g; }
 const origin = 'http://nostalgex.example.test:8080';
+const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+const bundle = catalog.bundles[0];
+const stockId = bundle.channelIDs[0];
+const draft = {
+  schemaVersion: 1, providerKind: 'plex',
+  sources: [{ providerServerId: 'fixture-b', libraryIds: ['2', '1'] }, { providerServerId: 'fixture-a', libraryIds: ['1'] }],
+  lineup: {
+    catalogVersion: catalog.version,
+    channels: [{ id: stockId, stock: true, enabled: false }, {
+      id: 100000, stock: false, enabled: true, number: 100000, name: 'Fixture Custom', colorHex: '#ABCDEF',
+      category: 'general', minItems: 5, rules: { genres: { include: ['Action'] }, yearRange: { min: 1990, max: 1999 } },
+    }],
+    enabledBundleIds: [bundle.id], enabledFranchiseIds: ['fixture-franchise'], disabledFranchiseIds: [],
+    collections: [{ providerServerId: 'fixture-a', collectionId: '1' }],
+    schedule: { timezone: 'UTC', episodeOrder: 'shuffle', watershed: true },
+  },
+};
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 async function fixture(seed = true) {
   let time = 1800000000, mono = 0;
@@ -81,6 +101,67 @@ async function login(f) {
   equal(result.status, 201); return { Cookie: result.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': result.body.csrfToken };
 }
 try {
+  const validate = createLineupDraftValidator({ catalog, providerKind: 'plex' });
+  const normalized = validate(draft);
+  equal(normalized, draft); // Server and library order survives, even when library IDs repeat across servers.
+  normalized.sources[0].libraryIds.pop();
+  normalized.lineup.channels[1].rules.genres.include.push('Drama');
+  equal(validate(draft).sources[0].libraryIds, ['2', '1']);
+  equal(validate(draft).lineup.channels[1].rules.genres.include, ['Action']);
+  for (const mutate of [
+    d => { d.accountToken = 'must-not-echo'; },
+    d => { d.providerKind = 'emby'; },
+    d => { d.sources = []; },
+    d => { d.sources[0].libraryIds = []; },
+    d => { d.sources[0].libraryIds.push('1'); },
+    d => { d.sources[0].libraryIds = Array.from({ length: 129 }, (_, i) => String(i)); },
+    d => { d.sources = Array.from({ length: 33 }, (_, i) => ({ providerServerId: String(i), libraryIds: ['1'] })); },
+    d => { d.sources[1].providerServerId = d.sources[0].providerServerId; },
+    d => { d.sources[0].connectionUrl = 'https://private.example.test'; },
+    d => { d.lineup.channels[0].rules = {}; },
+    d => { d.lineup.channels[0].id = 999999; },
+    d => { d.lineup.channels[1].id = stockId; },
+    d => { d.lineup.channels[1].number = catalog.channels.find(channel => channel.id === stockId).number ?? stockId; },
+    d => { d.lineup.channels[1].rules = { token: 'must-not-echo' }; },
+    d => { d.lineup.channels[1].rules.yearRange = { min: 2000, max: 1999 }; },
+    d => { d.lineup.channels[1].rules.watchedOnly = 'true'; },
+    d => { d.lineup.enabledBundleIds = ['missing']; },
+    d => { d.lineup.enabledBundleIds = []; },
+    d => { d.lineup.disabledFranchiseIds = [...d.lineup.enabledFranchiseIds]; },
+    d => { d.lineup.collections[0].providerServerId = 'missing'; },
+    d => { d.lineup.collections.push(d.lineup.collections[0]); },
+    d => { d.lineup.schedule.timezone = '+01:00'; },
+    d => { d.lineup.schedule.timezone = 'Etc/Does_Not_Exist'; },
+    d => { d.lineup.schedule.episodeOrder = 'invalid'; },
+  ]) {
+    const invalid = structuredClone(draft); mutate(invalid);
+    assert.throws(() => validate(invalid), { code: 'invalid_lineup_draft', status: 400 }); checks++;
+  }
+  assert.throws(() => validate({ ...draft, schemaVersion: 2 }), { code: 'lineup_schema_mismatch', status: 409 }); checks++;
+  assert.throws(() => validate({ ...draft, lineup: { ...draft.lineup, catalogVersion: catalog.version + 1 } }),
+    { code: 'lineup_catalog_mismatch', status: 409 }); checks++;
+
+  // Pause an upload after its initial authorization, then expire that authority.
+  const upload = new PassThrough();
+  Object.assign(upload, { url: '/api/v1/admin/lineup/validate', method: 'POST', headers: {},
+    rawHeaders: ['Content-Type', 'application/json'] });
+  let current = true, authorized = false, statusCode, reply;
+  const handler = createLineupDraftHandler({
+    ingress: { authorize: () => ({ origin, encrypted: false }) },
+    sessions: { createAuthorization() { authorized = true; return {}; }, resolveAuthorization: () => current ? {} : null },
+    validate() { assert.fail('Draft validation ran under an expired session'); },
+  });
+  const pendingUpload = handler(upload, {
+    writeHead(status) { statusCode = status; },
+    end(text) { reply = JSON.parse(text); },
+  });
+  equal(authorized, true);
+  current = false;
+  upload.end(Buffer.from(JSON.stringify(draft)));
+  equal(await pendingUpload, true);
+  equal(statusCode, 401);
+  equal(reply, { error: { code: 'admin_authentication_required' } });
+
   const empty = await fixture(false), emptyWorker = maintenance(empty);
   equal(await emptyWorker.start(), { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal(empty.calls.length, 0); equal(empty.timers.size, 0);
@@ -151,6 +232,20 @@ try {
   equal((await ask(path + '?credential=fixture', { headers })).status, 400);
   equal((await ask(path, { method: 'PUT', headers })).headers.allow, 'GET, POST');
   equal((await ask(path, { headers: { ...headers, 'Content-Length': '2' }, body: '{}' })).status, 413);
+  const draftPath = '/api/v1/admin/lineup/validate', json = { 'Content-Type': 'application/json' };
+  const options = { method: 'POST', headers: { ...headers, ...json }, body: JSON.stringify(draft) };
+  equal((await ask(draftPath, { ...options, headers: json })).status, 401);
+  equal((await ask(draftPath, { ...options, headers: { ...json, Cookie: headers.Cookie } })).status, 403);
+  equal((await ask(draftPath, { ...options, headers: { ...options.headers, Origin: 'http://foreign.example.test' } })).status, 403);
+  equal((await ask(draftPath, { headers })).headers.allow, 'POST');
+  equal((await ask(draftPath + '?no', options)).body, { error: { code: 'invalid_target' } });
+  const valid = await ask(draftPath, options);
+  equal(valid.status, 200); equal(valid.headers['cache-control'], 'no-store');
+  equal(valid.body, { state: 'validated', catalogVersion: catalog.version, sources: 2, libraries: 3, channels: 2 });
+  const invalid = await ask(draftPath, { ...options, body: JSON.stringify({ ...draft, accountToken: 'must-not-echo' }) });
+  equal(invalid.status, 400); equal(invalid.body, { error: { code: 'invalid_lineup_draft' } });
+  equal((await ask(draftPath, { ...options, body: JSON.stringify({ ...draft, padding: 'a'.repeat(16385) }) })).status, 413);
+  equal((await ask(path, { headers })).body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal(unconfigured.calls.length, 0);
   await runtime.close(); runtime = undefined;
 

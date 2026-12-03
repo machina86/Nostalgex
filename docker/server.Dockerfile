@@ -2,6 +2,7 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY server/ ./server/
+COPY channels.json ./channels.json
 COPY LICENSE ./LICENSE
 RUN mkdir -p /data && chown node:node /data
 USER node

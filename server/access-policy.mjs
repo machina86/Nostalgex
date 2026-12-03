@@ -17,7 +17,7 @@ export function transportAllowed({ encrypted = false, allowLanHttp = false, remo
   return allowLanHttp === true && family !== 0 && privatePeers.check(remoteAddress, family === 4 ? 'ipv4' : 'ipv6');
 }
 
-const validId = (value) => typeof value === 'string' && value.length > 0 && value.trim() === value && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
+export const isProviderId = (value) => typeof value === 'string' && value.length > 0 && value.trim() === value && value.length <= 128 && !/[\x00-\x1f\x7f]/.test(value);
 
 // Only a trusted provider-access verifier may construct this grant. A matching
 // discovered server ID, client-supplied account ID, or admin approval alone is
@@ -26,9 +26,9 @@ export function validateAccessGrant(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).sort().join(',') !== 'libraryIds,principalId,providerKind,providerServerId'
       || !['plex', 'jellyfin', 'emby'].includes(value.providerKind)
-      || !validId(value.principalId) || !validId(value.providerServerId)
+      || !isProviderId(value.principalId) || !isProviderId(value.providerServerId)
       || !Array.isArray(value.libraryIds) || value.libraryIds.length === 0 || value.libraryIds.length > 128
-      || ![...value.libraryIds].every(validId) || new Set(value.libraryIds).size !== value.libraryIds.length) {
+      || ![...value.libraryIds].every(isProviderId) || new Set(value.libraryIds).size !== value.libraryIds.length) {
     throw new Error('Invalid verified access grant');
   }
   return Object.freeze({
@@ -43,7 +43,7 @@ export function validateAccessGrant(value) {
 export function allowsLibraryRead(grant, resource) {
   try {
     const scope = validateAccessGrant(grant);
-    return !!resource && validId(resource.libraryId)
+    return !!resource && isProviderId(resource.libraryId)
       && resource.providerKind === scope.providerKind
       && resource.providerServerId === scope.providerServerId
       && resource.principalId === scope.principalId

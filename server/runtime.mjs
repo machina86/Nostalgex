@@ -1,6 +1,6 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 // Provider-independent runtime. Never bootstrap credentials from a network call.
-import { lstat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { createStatusServer } from './server.mjs';
 import { createIngressPolicy } from './ingress.mjs';
@@ -16,6 +16,8 @@ import { createAdministratorAuthorizer } from './admin-authorization.mjs';
 import { createProviderSetupHandler } from './provider-setup-http.mjs';
 import { loadIdentity } from './identity.mjs';
 import { createAdminUiHandler } from './admin-ui.mjs';
+import { createLineupDraftValidator } from './lineup-draft.mjs';
+import { createLineupDraftHandler } from './lineup-draft-http.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup } });
@@ -80,8 +82,11 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
       sessions = createAdminSessions({ credentials });
       const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
       const uiHandler = await createAdminUiHandler({ ingress: config.ingress });
-      let providerHandler, setupHandler;
+      let providerHandler, setupHandler, lineupHandler;
       if (config.provider) {
+        const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+        const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
+        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate });
         const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
         if (!info.isFile()) throw new Error('Local provider vault provisioning required');
         vault = await openProviderVault({ dataDirectory: config.dataDirectory, keyFile: config.provider.keyFile });
@@ -102,6 +107,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         }
         const operation = (async () => {
           if (uiHandler(request, response)) return true;
+          if (lineupHandler && await lineupHandler(request, response)) return true;
           if (setupHandler && await setupHandler(request, response)) return true;
           if (providerHandler?.(request, response)) return true;
           return sessionHandler(request, response);

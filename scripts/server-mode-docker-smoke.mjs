@@ -5,6 +5,7 @@
 // node scripts/server-mode-docker-smoke.mjs
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -205,6 +206,13 @@ try {
   equal(providerStatus.status, 200); equal(providerStatus.body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal((await probe({ ...fixtureHeaders, Cookie: providerHeaders.Cookie }, '/api/v1/admin/provider/status')).status, 403);
   equal((await probe(providerHeaders, '/api/v1/admin/provider/revalidate', 'POST')).status, 409);
+  const { version: catalogVersion } = JSON.parse(readFileSync(new URL('../channels.json', import.meta.url), 'utf8'));
+  const validation = await probe({ ...providerHeaders, 'Content-Type': 'application/json' }, '/api/v1/admin/lineup/validate', 'POST',
+    JSON.stringify({ schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture', libraryIds: ['1'] }],
+      lineup: { catalogVersion, channels: [], enabledBundleIds: [], enabledFranchiseIds: [], disabledFranchiseIds: [],
+        collections: [], schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false } } }));
+  equal(validation.status, 200);
+  equal(validation.body, { state: 'validated', catalogVersion, sources: 1, libraries: 1, channels: 0 });
   // Reject unauthenticated or malformed setup before any native Plex call.
   const setupPath = '/api/v1/admin/provider/setup/start';
   equal((await probe(fixtureHeaders, setupPath, 'POST')).status, 401);

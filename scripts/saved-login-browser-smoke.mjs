@@ -25,6 +25,7 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
+import { createLineupDraftValidator } from "../server/lineup-draft.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT || "playwright");
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -330,6 +331,16 @@ await refusedRun("control", { viewport: { width: 960, height: 540 }, deviceScale
     JSON.stringify(draft.lineup.collections) === '[{"providerServerId":"second","collectionId":"100"}]' &&
     !JSON.stringify(draft).includes("fixture-resource") && !JSON.stringify(draft).includes(api) &&
     !JSON.stringify(draft).includes("Second server movies"));
+  const catalog = JSON.parse(readFileSync(join(root, "channels.json"), "utf8"));
+  const validate = createLineupDraftValidator({ catalog, providerKind: "plex" });
+  try {
+    const validated = validate(draft);
+    check("the server validator accepts the actual browser lineup draft",
+      JSON.stringify(validated.sources) === JSON.stringify(draft.sources) &&
+      validated.lineup.channels.length === draft.lineup.channels.length);
+  } catch (error) {
+    check("the server validator accepts the actual browser lineup draft", false, error.code);
+  }
 
   await page.evaluate(() => localStorage.setItem("nostalgex_deselected_library_sections", "[false]"));
   check("Plex draft refuses unreadable preferences instead of including every library", await failure() === "Invalid library preferences");
