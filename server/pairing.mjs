@@ -15,6 +15,8 @@ export function createPairingManager({
   // Monotonic seconds, because pending requests are deliberately not persisted.
   now = () => performance.now() / 1000,
   authorizeAdmin = async () => false,
+  // Optional synchronous final guard for adapters with revocable sessions.
+  decisionAllowed = () => true,
   resolveGrant = async () => null,
 } = {}) {
   const requests = new Map();
@@ -50,6 +52,11 @@ export function createPairingManager({
     if (requests.get(entry.key) !== entry) fail('invalid_user_code');
     if (entry.state !== 'pending') fail('already_decided');
   }
+  function decision(credential) {
+    let allowed = false;
+    try { allowed = decisionAllowed(credential) === true; } catch { /* deny */ }
+    if (!allowed) fail('authorization_changed');
+  }
   return {
     begin({ label } = {}) {
       if (typeof label !== 'string' || !label.trim() || label.length > 64 || /[\x00-\x1f\x7f]/.test(label)) fail('invalid_label');
@@ -80,12 +87,13 @@ export function createPairingManager({
       // A slow provider request may finish after cancellation, expiry or another
       // admin decision. Never resurrect it or override the winning decision.
       current(entry);
+      decision(credential);
       entry.grant = grant; entry.state = 'approved';
       return { state: 'approved' };
     },
     async deny(userCode, credential) {
       const entry = await forAdmin(userCode, credential);
-      current(entry); entry.state = 'denied';
+      current(entry); decision(credential); entry.state = 'denied';
       return { state: 'denied' };
     },
     cancel(deviceCode) { remove(fromDevice(deviceCode)); },

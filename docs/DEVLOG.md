@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-02 (session-aware provider authorization)
+
+**Shipped.** Nothing released or pushed. Optional administrator runtime committed locally as `24390d66`; provider authorization changes remain uncommitted on `feature/server-sync`.
+
+**Changed.** Added a provider-independent bridge from authenticated browser requests to opaque session handles. PIN/indexer/pairing adapters can recheck the initiating session without retaining root or session secrets. Another session cannot adopt a pending PIN/setup proof just because it has the same administrator ID. Logout, expiry and rotation invalidate pending provider work. Pairing decisions recheck synchronously after awaited work, and queued issuance checks again immediately before persistence. A credential persisted just before revocation is withheld and durably discarded. Existing trusted root callers retain their tested behavior; session-configured adapters deny root fallback by default.
+
+**Validation.** The new suite passes 88 checks with real disposable credential/vault stores and fixture Plex replies, covering forged/copied handles, CSRF, session ownership, logout during provider work, before/after vault persistence, approval/denial microtask races, queued writes and post-write discard across reopen. Prior PIN/indexer/coordinator/credential suites pass 158/172/79/100 checks. Full `npm test` passes on Node22.23.5, and public-data/diff checks pass including all three new untracked files. No live provider, device or network deployment tests.
+
+**Half-done.** Provider setup/pairing routes, UI and vault-key runtime lifecycle remain pending. The running API still exposes optional session operations only; pairing remains unavailable. Successfully committed headless consent and delivered device credentials keep their separate lifecycle after browser logout. Current provider scope still needs to gate future metadata/guide access.
+
+**Next.** Wire separate vault-key deployment, startup provider revalidation and bounded refresh/recovery, then provider selection/consent routes using the session bridge. Preserve the provider-independent core and complete Plex first.
+
 ## 2026-12-02 (optional administrator runtime)
 
 **Shipped.** Nothing released or pushed. Administrator sessions committed locally as `35c1ff70`; runtime integration remains uncommitted on `feature/server-sync`.

@@ -129,7 +129,7 @@ registration and token refresh are not implemented. Protocol reference:
 
 - Mount the tested [ingress](SERVER-INGRESS.md) and
   [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
-  trust configuration, session-aware provider authorization hooks, a
+  trust configuration, the tested [session authorization hooks](SERVER-ADMIN-AUTHORIZATION.md), a
   provider/server/library picker and explicit consent.
 - Mount the separate key and open/close the vault with the backend. Close setup
   and pairing adapters before stores; drain and report persistence errors.

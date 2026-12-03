@@ -4,12 +4,13 @@
 import { createHash } from 'node:crypto';
 import { createPairingManager, PairingError } from './pairing.mjs';
 import { validateAccessGrant } from './access-policy.mjs';
+import { createAdministratorAuthorizer } from './admin-authorization.mjs';
 
 const fail = (code) => { throw new PairingError(code); };
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const humanKey = (code) => typeof code === 'string' && code.length <= 16 ? digest(code.replaceAll('-', '').toUpperCase()) : '';
 
-export function createPairingService({ credentials, resolveAccessProof = async () => null, now = () => Math.floor(Date.now() / 1000), monotonicNow = () => performance.now() / 1000 }) {
+export function createPairingService({ credentials, administratorAuthorization = createAdministratorAuthorizer({ credentials }), resolveAccessProof = async () => null, now = () => Math.floor(Date.now() / 1000), monotonicNow = () => performance.now() / 1000 }) {
   const records = new Map(), byHuman = new Map(), byId = new Map();
   let closed = false;
   const remove = (record) => { records.delete(record.key); byHuman.delete(record.human); byId.delete(record.requestId); };
@@ -19,7 +20,7 @@ export function createPairingService({ credentials, resolveAccessProof = async (
   function ready() { if (closed || !credentials.isAvailable()) fail('pairing_unavailable'); }
   function admin(credential) {
     ready();
-    const actor = credentials.authenticate(credential);
+    const actor = administratorAuthorization.authenticate(credential);
     if (actor?.role !== 'admin') fail('admin_required');
     return actor;
   }
@@ -32,17 +33,18 @@ export function createPairingService({ credentials, resolveAccessProof = async (
   }
   const manager = createPairingManager({
     now: monotonicNow,
-    authorizeAdmin: async (credential) => credentials.authenticate(credential)?.role === 'admin',
+    authorizeAdmin: async (credential) => administratorAuthorization.authenticate(credential)?.isCurrent() === true,
+    decisionAllowed: (credential) => !closed && administratorAuthorization.authenticate(credential)?.isCurrent() === true,
     resolveGrant: async ({ requestId, label }, credential) => {
       const actor = admin(credential), record = byId.get(requestId);
       if (!record) fail('invalid_user_code');
-      const result = await resolveAccessProof({ requestId, label });
+      const result = await resolveAccessProof({ requestId, label }, actor);
       if (closed || record.cancelled || byId.get(requestId) !== record || record.expiresMono <= monotonicNow()
-          || record.expiresAt <= now() || !credentials.isAdministratorId(actor.id)) fail('authorization_changed');
+          || record.expiresAt <= now() || !credentials.isAdministratorId(actor.id) || !actor.isCurrent()) fail('authorization_changed');
       if (!result || result.requestId !== requestId || !Number.isSafeInteger(result.verifiedUntil)
           || result.verifiedUntil <= now() || result.verifiedUntil > now() + 3600) fail('provider_access_unverified');
       const grant = validateAccessGrant(result.grant);
-      record.proof = { grant, validUntil: result.verifiedUntil, administratorId: actor.id };
+      record.proof = { grant, validUntil: result.verifiedUntil, administratorId: actor.id, authorization: actor };
       return grant;
     },
   });
@@ -112,14 +114,19 @@ export function createPairingService({ credentials, resolveAccessProof = async (
       record.issuing = true;
       record.inflight = (async () => {
         const proof = record.proof;
-        if (!proof || proof.validUntil <= now() || !credentials.isAdministratorId(proof.administratorId)) fail('authorization_changed');
-        const issued = await credentials.issueVerifiedDevice({
+        if (!proof || proof.validUntil <= now() || !credentials.isAdministratorId(proof.administratorId) || !proof.authorization.isCurrent()) fail('authorization_changed');
+        let issued;
+        try { issued = await credentials.issueVerifiedDevice({
           deviceCode: code, pairingExpiresAt: Math.min(record.expiresAt, now() + Math.floor(record.expiresMono - monotonicNow())),
           label: record.label, grant, grantValidUntil: proof.validUntil, administratorId: proof.administratorId,
-        });
+          authorize: () => !closed && !record.cancelled && proof.authorization.isCurrent(),
+        }); } catch (error) {
+          if (error.code === 'admin_authorization_changed' && (record.cancelled || closed)) fail('pairing_cancelled');
+          throw error;
+        }
         const invalid = record.cancelled || closed ? 'pairing_cancelled'
           : record.expiresAt <= now() || record.expiresMono <= monotonicNow() ? 'pairing_expired'
-          : proof.validUntil <= now() || !credentials.isAdministratorId(proof.administratorId) || !credentials.authenticate(issued.token) ? 'authorization_changed' : null;
+          : proof.validUntil <= now() || !credentials.isAdministratorId(proof.administratorId) || !proof.authorization.isCurrent() || !credentials.authenticate(issued.token) ? 'authorization_changed' : null;
         if (invalid) { await credentials.discardIssuedDevice(issued); fail(invalid); }
         remove(record); // Delivery linearizes here; later cancellation must not claim success.
         return issued;

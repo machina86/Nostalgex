@@ -50,7 +50,7 @@ acquires exclusive access. The returned internal interface provides:
 | `authenticate(secret)` | Identify a valid administrator or unexpired device. Returns role/ID and device expiry, never hashes or provider scope. |
 | `authorizeLibrary(secret, resource)` | Require a valid device credential, unexpired provider-access proof and the existing exact provider/server/principal/library policy. An admin token alone authorizes no provider data. |
 | `isAvailable()` / `isAdministratorId(id)` | Internal readiness and current-administrator generation checks for issuance coordination, not authentication endpoints. |
-| `issueVerifiedDevice(...)` | Privileged adapter operation after independent provider verification and approval. Persist a scoped credential and pairing replay receipt before returning its one-time secret. Not a public enrollment method. |
+| `issueVerifiedDevice(...)` | Privileged adapter operation after independent provider verification and approval. Persist a scoped credential and pairing replay receipt before returning its one-time secret. Optional trusted synchronous `authorize` rechecks queued authority before writing; coordinator handles post-write invalidation/discard. Not a public enrollment method. |
 | `discardIssuedDevice({ deviceId, token })` | Privileged issuance cleanup; remove only the just-issued credential matching both ID and secret, without requiring an administrator secret that may have rotated. |
 | `updateVerifiedGrant(...)` | Privileged provider-verifier refresh. Cannot change the provider, server or principal attached to an existing device. |
 | `listDevices(adminSecret)` | Administrator-only management metadata, without secrets/hashes/provider scope. |

@@ -23,7 +23,7 @@ export function createAdminSessions({ credentials, now = Date.now, monotonicNow 
   if (!credentials || !['authenticate', 'isAdministratorId', 'isAvailable'].every((key) => typeof credentials[key] === 'function')) {
     throw new Error('Invalid session credential adapter');
   }
-  const records = new Map(), csrfKey = randomBytes(32);
+  const records = new Map(), authorizations = new WeakMap(), csrfKey = randomBytes(32);
   let closed = false, failed = false, lastUtc = -1, lastMono = -1;
   function ready() {
     if (closed || failed || !credentials.isAvailable()) {
@@ -64,9 +64,11 @@ export function createAdminSessions({ credentials, now = Date.now, monotonicNow 
       if (records.size >= 32) fail(503, 'admin_session_capacity');
       const sessionToken = 'nx_session_' + randomBytes(32).toString('base64url'), key = digest(sessionToken);
       const record = { administratorId: actor.id, origin, encrypted,
+        authorization: Object.freeze({}),
         expiresUtc: time.utc + ABSOLUTE_MS, expiresMono: time.mono + ABSOLUTE_MS,
         idleUtc: time.utc + IDLE_MS, idleMono: time.mono + IDLE_MS };
       records.set(key, record);
+      authorizations.set(record.authorization, { key, record });
       return Object.freeze({ sessionToken, ...view(key, record) });
     },
     authorize(input = {}, { mutation = false } = {}) {
@@ -76,6 +78,24 @@ export function createAdminSessions({ credentials, now = Date.now, monotonicNow 
       record.idleUtc = Math.min(record.expiresUtc, time.utc + IDLE_MS);
       record.idleMono = Math.min(record.expiresMono, time.mono + IDLE_MS);
       return view(key, record);
+    },
+    // Internal route bridge only, after validated ingress. The empty handle is
+    // deliberately not a DTO; JSON copies and asserted administrator IDs fail.
+    createAuthorization(input = {}) {
+      const { time, key, record } = lookup(input);
+      verifyCsrf(key, input.csrfToken);
+      record.idleUtc = Math.min(record.expiresUtc, time.utc + IDLE_MS);
+      record.idleMono = Math.min(record.expiresMono, time.mono + IDLE_MS);
+      return record.authorization;
+    },
+    resolveAuthorization(capability) {
+      try {
+        ready();
+        const found = authorizations.get(capability);
+        if (!found || records.get(found.key) !== found.record) return null;
+        // Background provider checks cannot renew browser idle time.
+        return Object.freeze({ role: 'admin', id: found.record.administratorId });
+      } catch { return null; }
     },
     logout(input = {}) {
       const { key } = lookup(input);

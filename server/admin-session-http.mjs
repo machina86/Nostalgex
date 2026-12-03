@@ -28,6 +28,18 @@ function sessionCookie(request, encrypted) {
   return found[0];
 }
 
+// Shared bridge for future protected provider routes. Call after exact route
+// selection and before reading JSON. Never serialize this return value.
+export function createAdminRequestAuthorizer({ ingress, sessions }) {
+  return function authorizeRequest(request) {
+    const context = ingress.authorize(request, { browser: true });
+    if (request.headers.authorization !== undefined) throw new AdminSessionError(400, 'authorization_header_not_allowed');
+    const authorization = sessions.createAuthorization({ origin: context.origin, encrypted: context.encrypted,
+      sessionToken: sessionCookie(request, context.encrypted), csrfToken: request.headers['x-nostalgex-csrf'] });
+    return Object.freeze({ context, authorization });
+  };
+}
+
 export function createAdminSessionHandler({ ingress, sessions }) {
   if (typeof ingress?.authorize !== 'function' || !sessions
       || !['start', 'authorize', 'logout'].every((key) => typeof sessions[key] === 'function')) throw new Error('Invalid session HTTP adapter');

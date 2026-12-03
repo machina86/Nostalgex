@@ -174,7 +174,8 @@ surface cleanup failures for operational recovery, not suppress them as success.
 - Mount the tested [ingress](SERVER-INGRESS.md) and
   [administrator session](SERVER-ADMIN-SESSIONS.md) adapters with explicit runtime
   proxy/origin configuration and private LAN HTTP opt-in. Connect trusted
-  session authorization hooks without retaining the root administrator secret.
+  [session authorization hooks](SERVER-ADMIN-AUTHORIZATION.md) without retaining
+  the root administrator secret; these hooks are now tested internally.
 - Versioned authenticated routes, administrator UI/session handling and visible
   recovery for lost replies or uncertain persistence/cleanup failures.
 - Live Plex account/server tests, including managed/restricted profile behavior,

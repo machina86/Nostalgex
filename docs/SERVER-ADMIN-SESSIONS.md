@@ -100,12 +100,12 @@ asynchronous work and at persistence/issuance decisions, so logout, expiry or
 rotation cannot be bypassed by retaining an earlier result. Returned administrator
 IDs are trusted internal results, never evidence accepted from client JSON.
 
-Existing pairing/indexer adapters still require the root administrator secret.
-They are not connected to these sessions, and session secrets must not be passed
-as those root credentials. Integration needs explicit trusted authorization hooks
-and operation-time invalidation checks; do not solve it by retaining the root
-secret in a session. Session authentication also grants no metadata access without
-the separately verified provider scope.
+The [administrator authorization bridge](SERVER-ADMIN-AUTHORIZATION.md) now
+supplies opaque session handles and current checks to PIN/indexer/pairing adapters.
+It requires CSRF when minting an internal handle and rechecks without renewing
+browser idle time. Provider HTTP mounting is still pending. Do not pass raw
+session secrets as root credentials or retain the root secret in a session.
+Session authentication grants no metadata access without separately verified scope.
 
 ## Validation
 

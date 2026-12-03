@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { createPlexSignIn } from './plex-signin.mjs';
 import { createPlexAccessVerifier, PlexAccessError } from './plex-access.mjs';
 import { createPlexJsonClient, plexPrincipalId } from './plex-client.mjs';
+import { createAdministratorAuthorizer } from './admin-authorization.mjs';
 
 const fail = (code) => { throw new PlexAccessError(code); };
-export function createPlexIndexerSetup({ credentials, vault, clientId, selection,
+export function createPlexIndexerSetup({ credentials, vault, clientId, selection, administratorAuthorization = createAdministratorAuthorizer({ credentials }),
   fetch = globalThis.fetch, now = () => Math.floor(Date.now() / 1000), monotonicNow = () => performance.now() / 1000 }) {
   // Validate and snapshot the selected server/libraries before any sign-in call.
   const selected = Object.freeze({ serverUrl: selection.serverUrl, providerServerId: selection.providerServerId,
@@ -16,19 +17,20 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
   let row, closed = false;
   function admin(secret) {
     if (closed || !vault.isAvailable() || !credentials.isAvailable()) fail('indexer_setup_unavailable');
-    const actor = credentials.authenticate(secret);
+    const actor = administratorAuthorization.authenticate(secret);
     if (actor?.role !== 'admin') fail('admin_required');
     return actor;
   }
   function live(record) {
     return !closed && record && row === record && !record.cancelled && record.expiresAt > now()
-      && record.expiresMono > monotonicNow() && credentials.isAdministratorId(record.administratorId) && vault.isAvailable();
+      && record.expiresMono > monotonicNow() && credentials.isAdministratorId(record.administratorId)
+      && record.authorization.isCurrent() && vault.isAvailable();
   }
-  const signIn = createPlexSignIn({ credentials, clientId, fetch, now, monotonicNow, requestContext: (id) =>
+  const signIn = createPlexSignIn({ credentials, administratorAuthorization, clientId, fetch, now, monotonicNow, requestContext: (id) =>
     live(row) && row.requestId === id ? { requestId: id, expiresAt: row.expiresAt, expiresMono: row.expiresMono, state: row.state } : null });
   function request(id, secret) {
     const actor = admin(secret);
-    if (!live(row) || row.requestId !== id || row.administratorId !== actor.id) fail('indexer_setup_invalidated');
+    if (!live(row) || row.requestId !== id || row.administratorId !== actor.id || row.authorization.binding !== actor.binding) fail('indexer_setup_invalidated');
     return row;
   }
   function track(operation) {
@@ -38,7 +40,7 @@ export function createPlexIndexerSetup({ credentials, vault, clientId, selection
     async start(secret) {
       const actor = admin(secret);
       if (operations.size || (row && (row.busy || live(row)))) fail('indexer_setup_in_progress');
-      const record = { requestId: randomUUID(), administratorId: actor.id, expiresAt: now() + 300,
+      const record = { requestId: randomUUID(), administratorId: actor.id, authorization: actor, expiresAt: now() + 300,
         expiresMono: monotonicNow() + 300, state: 'pending', busy: true };
       row = record;
       return track((async () => {

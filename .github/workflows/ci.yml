@@ -82,6 +82,7 @@ jobs:
               - 'scripts/server-mode-smoke.mjs'
               - 'scripts/server-ingress-smoke.mjs'
               - 'scripts/server-admin-sessions-smoke.mjs'
+              - 'scripts/server-admin-authorization-smoke.mjs'
               - 'scripts/server-runtime-smoke.mjs'
               - 'scripts/server-pairing-smoke.mjs'
               - 'scripts/server-credentials-smoke.mjs'

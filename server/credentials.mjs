@@ -142,15 +142,18 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     return record ? { role: 'device', id: record.id, expiresAt: record.expiresAt } : null;
   }
   function requireAdmin(secret, snapshot) { if (identify(secret, snapshot)?.role !== 'admin') fail('admin_required'); }
-  function mutate(change) {
+  const authorized = (check) => { try { return check === undefined || (typeof check === 'function' && check() === true); } catch { return false; } };
+  function mutate(change, authorize) {
     if (!available()) return Promise.reject(new CredentialError('credential_store_unavailable'));
     const operation = tail.then(async () => {
       if (closed || failed || !ctx.healthy()) fail('credential_store_unavailable');
+      if (!authorized(authorize)) fail('admin_authorization_changed');
       const draft = structuredClone(state);
       draft.devices = draft.devices.filter((d) => d.expiresAt > now());
       draft.usedPairings = draft.usedPairings.filter((p) => p.expiresAt > now());
       const result = await change(draft);
       validate(draft, ctx.serverId);
+      if (!authorized(authorize)) fail('admin_authorization_changed');
       try { await save(ctx.file, draft); }
       catch { failed = true; fail('credential_persistence_failed'); }
       state = draft;
@@ -171,7 +174,9 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     },
     // Internal verifier/issuance adapter only. This is NOT a public enrollment
     // method and does not turn a caller-provided grant into provider proof.
-    async issueVerifiedDevice({ deviceCode, pairingExpiresAt, label, grant, grantValidUntil, expiresIn = MAX_AGE, administratorId }) {
+    // authorize is trusted synchronous code, never JSON. The coordinator still
+    // owns post-persistence invalidation/discard before delivering any token.
+    async issueVerifiedDevice({ deviceCode, pairingExpiresAt, label, grant, grantValidUntil, expiresIn = MAX_AGE, administratorId, authorize }) {
       const verified = snapshotGrant(grant);
       return mutate((draft) => {
         const time = now();
@@ -187,7 +192,7 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
         draft.devices.push({ id, tokenHash: hash(secret), label: label.trim(), createdAt: time, expiresAt: time + expiresIn, grant: scope, grantValidUntil });
         draft.usedPairings.push({ hash: codeHash, expiresAt: pairingExpiresAt, deviceId: id });
         return { deviceId: id, token: secret, expiresAt: time + expiresIn };
-      });
+      }, authorize);
     },
     async updateVerifiedGrant(deviceId, grant, grantValidUntil) {
       const verified = snapshotGrant(grant);

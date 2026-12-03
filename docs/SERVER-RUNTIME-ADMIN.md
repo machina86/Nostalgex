@@ -124,7 +124,8 @@ credential-free API logs and parsed Compose trust settings. It creates and remov
 only test containers/network/volume; local images and build cache remain.
 
 No provider account, physical Roku, actual TLS certificate, external routing or
-real network migration was tested. Next integrate session-aware trusted provider
-authorization hooks, separate vault-key deployment and startup revalidation with
+real network migration was tested. The tested
+[session-aware provider authorization hooks](SERVER-ADMIN-AUTHORIZATION.md) are
+now available internally. Next integrate separate vault-key deployment and startup revalidation with
 bounded refresh/recovery, then protected provider setup/pairing UI. Keep pairing
 unavailable and metadata inaccessible until those checks operate together.
