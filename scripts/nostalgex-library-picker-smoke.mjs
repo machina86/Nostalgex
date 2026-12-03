@@ -122,7 +122,8 @@ for (const c of golden.signInReset) {
 
 // ═══ 2. The page's own functions, against the same cases ═════════════════════
 const LL = { show() {}, hide() {}, refreshStepRail() {}, async pulsePhase() {}, setPhase() {}, isFirstLibraryLoad: () => false, state: {} };
-const PLEX_PART = [lift(html, "async function listLibrarySections("), lift(html, "async function readLibraryListings(")];
+const PLEX_PART = [lift(html, "async function listLibrarySections("), lift(html, "async function readLibraryListings("),
+  lift(html, "function validLineupId(")];
 const PLEX_FN = (name) => lift(html, name);
 
 /** listLibrarySections on Plex: the servers answer /library/sections; returns the listed rows as the page builds them. */

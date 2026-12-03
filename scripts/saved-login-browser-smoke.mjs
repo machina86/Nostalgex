@@ -52,6 +52,9 @@ const media = http.createServer((req, res) => {
   if (url.startsWith("/plex-fixture/library/sections?")) {
     return json({ MediaContainer: { Directory: [{ key: "1", type: "movie", title: "Movies" }, { key: "2", type: "movie", title: "Classics" }] } });
   }
+  if (url.startsWith("/plex-second/library/sections?")) {
+    return json({ MediaContainer: { Directory: [{ key: "1", type: "movie", title: "Second server movies" }] } });
+  }
   if (url.startsWith("/plex-empty/library/sections?")) return json({ MediaContainer: { size: 0 } });
   if (url.startsWith("/plex-failed/library/sections?")) return json({}, 503);
   if (url.startsWith("/System/Info/Public")) {
@@ -282,6 +285,7 @@ await refusedRun("control", { viewport: { width: 960, height: 540 }, deviceScale
   check("Plex single-server sign-in stores the provider ID and replaces stale selection",
     await page.evaluate(() => JSON.parse(localStorage.getItem("plex90_saved_auth")).serverMachineIdentifier === "plex-machine" &&
       mediaBackend === "plex" && !sessionStorage.getItem("plex90_selected_servers")));
+  await page.locator(".library-continue").click();
 
   const result = await page.evaluate(async (api) => {
     selectedServers = [selectedServers[0], ...["empty", "failed"].map(name => ({
@@ -294,6 +298,59 @@ await refusedRun("control", { viewport: { width: 960, height: 540 }, deviceScale
       '[["plex-machine",["1","2"]],["empty",[]],["failed",null]]');
   check("Plex listing results omit connection URLs and playback credentials",
     !JSON.stringify(result).includes(api) && !JSON.stringify(result).includes("fixture-resource"));
+
+  const failure = () => page.evaluate(async () => {
+    try { await capturePlexLineupDraft(); return ""; } catch (error) { return error.message; }
+  });
+  check("Plex draft refuses a failed source even when other sources answered", await failure() === "plex_listing_incomplete");
+  const draft = await page.evaluate(async (api) => {
+    selectedServers = [
+      selectedServers[0],
+      { name: "Second", machineIdentifier: "second", token: "fixture-resource", url: api + "/plex-second" },
+      selectedServers[1],
+    ];
+    NostalgexLibrarySelection.setOff("plex-machine", "2", true);
+    localStorage.setItem("nostalgex_episode_order", "shuffle");
+    localStorage.setItem("nostalgex_watershed", "1");
+    enabledCollectionKeys.add("second:100");
+    enabledCollectionKeys.add("unselected:200");
+    enabledFranchiseIDs.add("fixture-franchise");
+    CHANNELS.push({ id: 999001, name: "IN-MEMORY CHANNEL", colorHex: "#abcdef", enabled: true, category: "general",
+      minItems: 5, rules: { genres: { include: ["Action"] }, yearRange: { min: 1990, max: 1999 }, type: "movie" },
+      itemPool: [{ token: "fixture-resource" }], schedule: [{ url: api }] });
+    return capturePlexLineupDraft();
+  }, api);
+  check("Plex draft carries only included section IDs, in server selection order",
+    JSON.stringify(draft.sources) === '[{"providerServerId":"plex-machine","libraryIds":["1"]},{"providerServerId":"second","libraryIds":["1"]}]');
+  check("Plex draft includes in-memory custom channels and effective scheduling policy",
+    draft.lineup.channels.some(ch => ch.name === "IN-MEMORY CHANNEL" && ch.rules.genres.include[0] === "Action") &&
+    draft.lineup.catalogVersion > 0 && draft.lineup.schedule.episodeOrder === "shuffle" && draft.lineup.schedule.watershed &&
+    !!draft.lineup.schedule.timezone && draft.lineup.enabledFranchiseIds.includes("fixture-franchise"));
+  check("Plex draft scopes collections to included servers and excludes auth, media caches and section names",
+    JSON.stringify(draft.lineup.collections) === '[{"providerServerId":"second","collectionId":"100"}]' &&
+    !JSON.stringify(draft).includes("fixture-resource") && !JSON.stringify(draft).includes(api) &&
+    !JSON.stringify(draft).includes("Second server movies"));
+
+  await page.evaluate(() => localStorage.setItem("nostalgex_deselected_library_sections", "[false]"));
+  check("Plex draft refuses unreadable preferences instead of including every library", await failure() === "Invalid library preferences");
+  await page.evaluate(() => localStorage.removeItem("nostalgex_deselected_library_sections"));
+  const changeChoiceOnReply = async (route) => {
+    await page.evaluate(() => NostalgexLibrarySelection.setOff("plex-machine", "2", true));
+    await route.continue();
+  };
+  await page.route("**/plex-fixture/library/sections?*", changeChoiceOnReply);
+  check("Plex draft rejects a choice changed while listing libraries", await failure() === "lineup_selection_changed");
+  await page.unroute("**/plex-fixture/library/sections?*", changeChoiceOnReply);
+
+  await page.evaluate(() => {
+    CHANNELS.find(channel => channel.id === 999001).rules = { unrecognized: "fixture-resource" };
+  });
+  check("Plex draft refuses an unsupported custom rule instead of forwarding its raw value", await failure() === "unsupported_custom_channel");
+  await page.evaluate(() => {
+    CHANNELS.splice(CHANNELS.findIndex(channel => channel.id === 999001), 1);
+    selectedServers = [...selectedServers, { name: "Unresolved", token: "fixture-resource", url: selectedServers[2].url }];
+  });
+  check("Plex draft refuses a source without a provider identity", await failure() === "plex_source_unresolved");
 
   await page.evaluate(() => NostalgexLibrarySelection.setOff("plex-machine", "2", true));
   const storage = await ctx.storageState();
@@ -321,6 +378,13 @@ await refusedRun("control", { viewport: { width: 960, height: 540 }, deviceScale
     const [listing] = await readLibraryListings();
     return listing.providerServerId === "plex-machine" && listing.selectionId === "Old alias" &&
       listing.rows.every(row => row.serverId === "Old alias");
+  }));
+  check("Plex legacy draft honors exclusions and resolves legacy collection keys", await tab.evaluate(async () => {
+    NostalgexLibrarySelection.setOff("Old alias", "1", true);
+    enabledCollectionKeys.add("plex:75");
+    const draft = await capturePlexLineupDraft();
+    return JSON.stringify(draft.sources) === '[{"providerServerId":"plex-machine","libraryIds":["2"]}]' &&
+      JSON.stringify(draft.lineup.collections) === '[{"providerServerId":"plex-machine","collectionId":"75"}]';
   }));
   await legacy.close();
 }

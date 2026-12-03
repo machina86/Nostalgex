@@ -46,13 +46,19 @@
     try { return global.localStorage || null; } catch (e) { return null; }
   }
 
-  function loadList(key) {
+  function loadList(key, requireReadable = false) {
     const s = storage();
-    if (!s) return new Set();
     try {
+      if (!s) throw new Error('Library preferences are unavailable');
       const raw = JSON.parse(s.getItem(key) || '[]');
+      if (requireReadable && (!Array.isArray(raw) || raw.some(x => typeof x !== 'string'))) {
+        throw new Error('Invalid library preferences');
+      }
       return new Set(Array.isArray(raw) ? raw.filter(x => typeof x === 'string') : []);
-    } catch (e) { return new Set(); }
+    } catch (e) {
+      if (requireReadable) throw e;
+      return new Set();
+    }
   }
   function saveList(key, set) {
     const s = storage();
@@ -69,7 +75,9 @@
   function saveIncludedHidden(set) { return saveList(INCLUDED_HIDDEN_KEY, set); }
 
   /** Both saved lists, as the rules read them. */
-  function state() { return { off: load(), includedHidden: loadIncludedHidden() }; }
+  function state({ requireReadable = false } = {}) {
+    return { off: loadList(STORAGE_KEY, requireReadable), includedHidden: loadList(INCLUDED_HIDDEN_KEY, requireReadable) };
+  }
 
   function isOff(serverId, sectionKey) { return load().has(sectionId(serverId, sectionKey)); }
 

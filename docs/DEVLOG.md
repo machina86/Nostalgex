@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Plex lineup draft)
+
+**Changed.** The tuner can capture a Plex lineup draft from fresh library listings and current Settings. It keeps selected server order, includes explicit library IDs, resolves legacy collection keys where the source is known, and captures the current channel, bundle, franchise and schedule choices. A failed listing, missing provider ID or changed selection invalidates the draft. Account credentials, connection URLs and media caches are outside the draft.
+
+**Half-done.** The source-identity and provider setup fixes are committed locally as `beadc4a3` on `feature/server-sync`. The browser draft is the next local change. It uses the current Settings channel list and supports the custom channel rules created by the tuner. The backend still needs to validate the lineup against the catalog and independently confirm consent for all selected sources.
+
+**Validation.** Full `npm test`, the 61-check Chromium saved-login suite and `npm run build:selfhost` passed. No live Plex or Roku validation in this slice.
+
+**Next.** Add administrator-owned validation and staged persistence for the canonical configuration before wiring the enable action.
+
 ## 2026-12-03 (Plex sources in web settings)
 
 **Changed.** Normal single-server Plex sign-in now retains the resource's machine ID through both saved-login paths. Older logins keep their existing library preference keys. A fresh Settings read can resolve the older server's ID from Plex. Library reads distinguish a successful empty list from a failed source and reject paging that loses or repeats entries. That distinction matters when a lineup spans several servers.
