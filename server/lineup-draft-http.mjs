@@ -6,7 +6,7 @@ import { LineupDraftError } from './lineup-draft.mjs';
 import { ProviderMaintenanceError } from './provider-maintenance.mjs';
 
 const prefix = '/api/v1/admin/lineup/';
-const operations = new Set(['validate', 'stage', 'resume', 'cancel', 'current', 'publish', 'revalidate', 'disable', 'index-status']);
+const operations = new Set(['validate', 'stage', 'resume', 'cancel', 'current', 'publish', 'revalidate', 'disable', 'index-status', 'schedule-status']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const proofErrors = new Map([['admin_required', 401], ['lineup_consent_invalidated', 410], ['provider_proof_required', 409]]);
 
@@ -19,7 +19,7 @@ function staged({ draftId, expectedRevision, expiresUtc, draft }) {
   return { state: 'staged', draftId, expectedRevision, expiresAt: expiresUtc, ...summary(draft) };
 }
 
-export function createLineupDraftHandler({ ingress, sessions, validate, staging, canonical, lineupConsent, maintenance, libraryIndex }) {
+export function createLineupDraftHandler({ ingress, sessions, validate, staging, canonical, lineupConsent, maintenance, libraryIndex, channelSchedule }) {
   const authorize = createAdminRequestAuthorizer({ ingress, sessions });
   return async function handle(request, response) {
     const path = request.url?.split('?')[0];
@@ -34,13 +34,14 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging,
     try {
       const { authorization } = authorize(request);
       if (request.method !== 'POST') throw new AdminSessionError(405, 'method_not_allowed');
-      if (operation === 'current' || operation === 'revalidate' || operation === 'index-status') {
+      if (['current', 'revalidate', 'index-status', 'schedule-status'].includes(operation)) {
         if (request.headers['transfer-encoding'] !== undefined ||
             (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
           throw new AdminSessionError(413, 'body_not_allowed');
         }
         if (operation === 'revalidate') send(202, maintenance.refresh());
         else if (operation === 'index-status') send(200, libraryIndex.status());
+        else if (operation === 'schedule-status') send(200, channelSchedule.status());
         else {
           const status = canonical.status();
           if (status.state === 'published') status.verificationState = maintenance.status().state;

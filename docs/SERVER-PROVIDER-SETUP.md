@@ -235,6 +235,21 @@ a scan to 100,000 playable items and 128 MiB of index data. The current index
 covers movie and episode metadata. Shared guides and device pairing remain
 pending.
 
+### Private schedule preview
+
+The backend also prepares a private daily schedule for eligible stock and
+custom channels from the completed, verified index. It reuses the tuner's
+channel rules, catalog membership, episode ordering and daily schedule engine.
+An isolated worker runs in the lineup's configured timezone and retains adjacent
+days for midnight carryover. A replacement index or lineup invalidates the
+prior output.
+
+`POST /api/v1/admin/lineup/schedule-status` accepts an empty body and returns
+preparation state and, when prepared, channel count and limits. This preview
+defers dynamic collections, franchises and channels with their own time rules.
+With watershed enabled it holds restricted ratings throughout the preview day,
+pending support for scheduled rating transitions. Schedule rows remain private.
+
 ## Operational failure diagnostics
 
 Backend warnings contain fixed failure stages/reasons and numeric upstream status

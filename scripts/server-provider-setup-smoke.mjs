@@ -357,6 +357,7 @@ try {
   const consentHeaders = await webLogin(), foreignHeaders = await webLogin(), consentPath = '/api/v1/admin/lineup/consent/';
   const currentPath = '/api/v1/admin/lineup/current', publishPath = '/api/v1/admin/lineup/publish';
   const indexPath = '/api/v1/admin/lineup/index-status';
+  const schedulePath = '/api/v1/admin/lineup/schedule-status';
   equal((await ask(currentPath)).status, 401);
   equal((await ask(indexPath)).status, 401);
   equal((await ask(currentPath, consentHeaders)).body.configRevision, null);
@@ -394,6 +395,13 @@ try {
     await delay(25);
   }
   equal(indexed.state, 'ready'); equal(indexed.items, 3);
+  let scheduled;
+  for (let i = 0; i < 8; i++) {
+    scheduled = (await ask(schedulePath, consentHeaders)).body;
+    if (scheduled.state === 'prepared') break;
+    await delay(75);
+  }
+  equal(scheduled.state, 'prepared');
   await runtime.close(); runtime = undefined;
   const startupCalls = consentWeb.calls.length;
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
@@ -408,6 +416,7 @@ try {
   equal(afterVerification, { ...published.body, verificationRequired: false, verificationState: 'verified' });
   equal(consentWeb.calls.slice(startupCalls).filter(c => new URL(c.url).pathname === '/library/sections').length, 2);
   equal((await ask(indexPath, afterRestart)).body, indexed);
+  equal((await ask(schedulePath, afterRestart)).body, scheduled);
   equal(consentWeb.calls.slice(startupCalls).some(c => new URL(c.url).pathname.endsWith('/all')), false);
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, stageBody)).status, 409);
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, { ...stageBody, expectedRevision: published.body.configRevision })).status, 201);
@@ -420,6 +429,7 @@ try {
   equal((await ask(disablePath, afterRestart, disable)).status, 409);
   equal((await ask(currentPath, afterRestart)).body, disabled.body);
   equal((await ask(indexPath, afterRestart)).body, { state: 'verification_required' });
+  equal((await ask(schedulePath, afterRestart)).body, { state: 'index_required' });
   equal((await ask('/api/v1/admin/lineup/revalidate', afterRestart)).status, 409);
   equal((await ask('/api/v1/status', {}, undefined, 'GET')).body.pairing.available, false);
   await runtime.close(); runtime = undefined;

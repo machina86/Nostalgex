@@ -1147,6 +1147,7 @@
     premiereOffset,
     groupSequelParts,
     packDay,
+    packLineupDay,
     slotSeconds,
     localDayNumber,
     localDayKey,

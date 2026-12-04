@@ -39,7 +39,7 @@ async function readManifest(path) {
   } finally { await file.close(); }
 }
 
-export async function openLibraryIndex({ dataDirectory, canonical, scan, onAccessFailure = () => {}, now = Date.now }) {
+export async function openLibraryIndex({ dataDirectory, canonical, scan, onAccessFailure = () => {}, onReady = () => {}, now = Date.now }) {
   const path = join(dataDirectory, 'library-index.ndjson'), temporary = join(dataDirectory, '.library-index.pending');
   let manifest, operation, activeScope, pending = false, closed = false, storageFailed = false, retryAt = 0, failedScope;
   await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -93,6 +93,7 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
       try { await directory.sync(); } finally { await directory.close(); }
       manifest = { ...header, ...footer };
       failedScope = undefined;
+      onReady();
     } catch (error) {
       if (installed) storageFailed = true;
       if (!closed && error.code !== 'index_scope_changed') {
@@ -123,6 +124,9 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
   }
 
   return { update,
+    generation(scope) {
+      return !closed && !storageFailed && sameScope(manifest, scope) && canonical.isVerifiedLineup(scope) ? manifest.generation : null;
+    },
     status() {
       const base = canonical.base();
       if (storageFailed) return { state: 'storage_unavailable' };

@@ -1,0 +1,129 @@
+// Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
+import { spawn } from 'node:child_process';
+import { constants, renameSync } from 'node:fs';
+import { open, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+const worker = fileURLToPath(new URL('./channel-schedule-worker.mjs', import.meta.url));
+const maxBytes = 24 * 1024 * 1024;
+const sameInput = (a, b) => !!a && !!b && ['configRevision', 'scopeEpoch', 'indexGeneration'].every(key => a[key] === b[key]);
+
+async function pack(draft, nowMs, history, items, signal) {
+  const child = spawn(process.execPath, ['--max-old-space-size=384', worker], {
+    env: { TZ: draft.lineup.schedule.timezone }, stdio: ['pipe', 'pipe', 'ignore'], signal,
+  });
+  const stopped = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('schedule_worker_failed')));
+  });
+  async function* input() {
+    yield JSON.stringify({ lineup: draft.lineup, providerKind: draft.providerKind, nowMs, history }) + '\n';
+    for await (const item of items) yield JSON.stringify(item) + '\n';
+  }
+  async function output() {
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of child.stdout) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) throw new Error('schedule_capacity');
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+  try {
+    const [, result] = await Promise.all([pipeline(Readable.from(input()), child.stdin), output(), stopped]);
+    return result;
+  } catch (error) {
+    child.kill();
+    await stopped.catch(() => {});
+    throw error;
+  }
+}
+
+export async function openChannelSchedule({ dataDirectory, canonical, libraryIndex, now = Date.now }) {
+  const target = join(dataDirectory, 'channel-schedule.json');
+  const scratch = join(dataDirectory, '.channel-schedule.pending');
+  const shutdown = new AbortController();
+  let saved, operation, active, pending = false, failedInput, retryAt = 0, storageFailed = false;
+  await unlink(scratch).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  let candidate;
+  try {
+    candidate = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = await candidate.stat();
+    if (info.isFile() && info.size <= maxBytes && info.nlink === 1 && info.uid === process.getuid() && !(info.mode & 0o077)) {
+      const parsed = JSON.parse(await candidate.readFile('utf8'));
+      if (parsed.version === 1 && Array.isArray(parsed.channels) && Number.isSafeInteger(parsed.from) &&
+          Number.isSafeInteger(parsed.until) && parsed.manifests && parsed.limitations) saved = parsed;
+    }
+  } catch { /* A missing or unreadable cache can be regenerated from the verified index. */ }
+  finally { await candidate?.close(); }
+
+  function currentInput() {
+    try {
+      const scope = canonical.base();
+      const indexGeneration = libraryIndex.generation(scope);
+      return indexGeneration ? { ...scope, indexGeneration } : null;
+    } catch { return null; }
+  }
+  const coversNow = () => saved && now() >= saved.from && now() < saved.until;
+
+  async function build(input) {
+    let file, installed = false;
+    try {
+      const verified = canonical.getVerifiedLineup();
+      if (!verified || !sameInput(currentInput(), input)) return;
+      const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(60000)]);
+      const history = sameInput(saved, input) ? saved.manifests : null;
+      const result = await pack(verified.draft, now(), history, libraryIndex.readItems(input), signal);
+      const next = { version: 1, ...input, ...result };
+      const text = JSON.stringify(next) + '\n';
+      if (Buffer.byteLength(text) > maxBytes) throw new Error('schedule_capacity');
+      file = await open(scratch, 'wx', 0o600);
+      await file.writeFile(text); await file.sync(); await file.close(); file = undefined;
+      if (!sameInput(currentInput(), input) || signal.aborted) return;
+      renameSync(scratch, target); installed = true;
+      const directory = await open(dataDirectory, 'r');
+      try { await directory.sync(); } finally { await directory.close(); }
+      saved = next;
+      failedInput = undefined;
+    } catch {
+      if (installed) storageFailed = true;
+      else { failedInput = input; retryAt = performance.now() + 60000; }
+    } finally {
+      await file?.close().catch(() => {});
+      await unlink(scratch).catch(error => { if (error.code !== 'ENOENT') storageFailed = true; });
+    }
+  }
+
+  function update() {
+    if (shutdown.signal.aborted || storageFailed) return;
+    const input = currentInput();
+    if (!input || (sameInput(saved, input) && coversNow())) return;
+    if (operation) {
+      if (!sameInput(active, input)) pending = true;
+      return operation;
+    }
+    if (sameInput(failedInput, input) && performance.now() < retryAt) return;
+    active = input;
+    operation = build(input).finally(() => {
+      active = operation = undefined;
+      if (pending) { pending = false; update(); }
+    });
+    return operation;
+  }
+
+  return { update,
+    status() {
+      const input = currentInput();
+      if (storageFailed) return { state: 'storage_unavailable' };
+      if (!input) return { state: 'index_required' };
+      if (sameInput(saved, input) && coversNow()) return { state: 'prepared', channels: saved.channels.length, limitations: saved.limitations };
+      if (sameInput(active, input)) return { state: 'building' };
+      return { state: sameInput(failedInput, input) ? 'schedule_failed' : 'pending' };
+    },
+    async close() { shutdown.abort(); await operation; },
+  };
+}

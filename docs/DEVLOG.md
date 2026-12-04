@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Private Server Mode schedules)
+
+**Changed.** Server Mode prepares daily schedules for eligible stock and custom channels from the verified index. It reuses the web tuner's channel filter and daily scheduler, runs in the lineup timezone, and stores adjacent days with the input revision and index generation. A replaced or unauthorized index withholds the schedule.
+
+**Half-done.** This `feature/server-sync` preview keeps schedule rows private. Dynamic collections, franchises, timed channels and watershed transitions are pending. The normal sign-in and library picker still lead to the future Settings enablement flow.
+
+**Validation.** Full `npm test` passed on Node 22.23.5, including 14 server schedule checks and 277 provider setup checks. The Docker smoke suite passed 94 checks, and the packaged worker scheduled a fixture channel without network access. Live Plex scheduling and physical Roku remain untested.
+
+**Next.** Feed authorized collection and franchise inputs into the existing materialization rules, then support timed policies and bounded guide reads.
+
 ## 2026-12-03 (Headless Plex movie and episode index)
 
 **Changed.** Server Mode indexes selected Plex libraries after verifying the canonical lineup. It streams paged movie and episode metadata into a private file and replaces the prior generation only after a complete scan and a final authorization check. A restart reuses the completed index after revalidating the same lineup. The administrator status route reports progress and item count.
