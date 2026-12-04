@@ -20,6 +20,7 @@ import { createLineupDraftValidator } from './lineup-draft.mjs';
 import { createLineupDraftHandler } from './lineup-draft-http.mjs';
 import { createLineupStaging } from './lineup-staging.mjs';
 import { createPlexLineupConsent } from './plex-lineup-consent.mjs';
+import { openCanonicalLineup } from './canonical-lineup.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup, consent: createPlexLineupConsent } });
@@ -63,11 +64,11 @@ export function readRuntimeConfiguration(env = process.env) {
 
 export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
-    for (const close of [() => lineupConsent?.close(), () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
+    for (const close of [() => canonical?.close(), () => lineupConsent?.close(), () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
       try { await close(); } catch (error) { results.push(error); }
     }
     if (results.length) throw new Error('Provider storage cleanup required');
@@ -89,11 +90,11 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
         const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
         const administratorAuthorization = createAdministratorAuthorizer({ credentials, sessions });
-        staging = createLineupStaging({ administratorAuthorization, validate });
-        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging });
         const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
         if (!info.isFile()) throw new Error('Local provider vault provisioning required');
         vault = await openProviderVault({ dataDirectory: config.dataDirectory, keyFile: config.provider.keyFile });
+        canonical = await openCanonicalLineup({ storage: vault.openLineupStorage(), validate, catalog });
+        staging = createLineupStaging({ administratorAuthorization, validate, readBase: canonical.base });
         const revalidator = providerFactories[config.provider.kind].revalidator({ credentials, vault, fetch });
         maintenance = createProviderMaintenance({ vault, revalidator });
         await maintenance.start(); // Failure withholds verification but leaves admin recovery available.
@@ -102,6 +103,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         const provider = providerFactories[config.provider.kind];
         setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
         lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
+        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging, canonical, lineupConsent });
         setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance, lineupConsent });
       }
       handler = (request, response) => {
@@ -130,6 +132,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
           closing = true;
           sessions?.close(); // Invalidate before draining login bodies.
           staging?.close();
+          canonical?.close();
           lineupConsent?.close().catch(() => {});
           // Stop timers/provider decisions before waiting for HTTP bodies.
           const providerStop = maintenance?.close();

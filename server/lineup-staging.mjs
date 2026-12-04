@@ -8,7 +8,7 @@ const CAPACITY = 32;
 const invalidated = () => new LineupDraftError('lineup_draft_invalidated', 410);
 
 export function createLineupStaging({ administratorAuthorization, validate, now = Date.now,
-  monotonicNow = () => performance.now() }) {
+  monotonicNow = () => performance.now(), readBase = () => ({ configRevision: null, scopeEpoch: null }) }) {
   const records = new Map();
   // The newest upload replaces the previous ticket without replacing its staged draft.
   const uploads = new WeakMap();
@@ -47,6 +47,7 @@ export function createLineupStaging({ administratorAuthorization, validate, now 
     begin(authorization) {
       const { utc, mono } = currentTime();
       const owner = authenticate(authorization);
+      const base = readBase();
       const ticket = {};
       uploads.set(owner.binding, ticket);
       const expiresUtc = utc + LIFETIME_MS, expiresMono = mono + LIFETIME_MS;
@@ -57,11 +58,14 @@ export function createLineupStaging({ administratorAuthorization, validate, now 
         uploads.delete(owner.binding);
         if (Object.keys(body).length !== 2 || !Object.hasOwn(body, 'expectedRevision') || !Object.hasOwn(body, 'draft') ||
             (body.expectedRevision !== null && typeof body.expectedRevision !== 'string')) throw new LineupDraftError();
-        // Until a canonical store exists, the only supported base is no lineup.
-        if (body.expectedRevision !== null) throw new LineupDraftError('lineup_revision_conflict', 409);
+        const current = readBase();
+        if (body.expectedRevision !== base.configRevision || base.configRevision !== current.configRevision || base.scopeEpoch !== current.scopeEpoch) {
+          throw new LineupDraftError('lineup_revision_conflict', 409);
+        }
         const draft = validate(body.draft);
         if (!records.has(owner.binding) && records.size >= CAPACITY) throw new LineupDraftError('lineup_draft_capacity', 429);
-        const snapshot = { draftId: randomUUID(), expectedRevision: body.expectedRevision, expiresUtc, expiresMono, draft };
+        const snapshot = { draftId: randomUUID(), expectedRevision: body.expectedRevision, expectedScopeEpoch: base.scopeEpoch,
+          expiresUtc, expiresMono, draft };
         records.set(owner.binding, { owner, snapshot });
         return structuredClone(snapshot);
       };

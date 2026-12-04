@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Canonical lineup publication)
+
+**Changed.** A current administrator can publish a verified Plex lineup through the protected API. The server stores the configuration and complete consent in one encrypted file and replaces it atomically after checking the original session, proof, revision and scope epoch. The previous publication remains available when the proof is invalidated before replacement. Restart reloads the published configuration and requires provider revalidation.
+
+**Half-done.** Publication is in the `feature/server-sync` worktree. Server Mode still needs durable multi-source revalidation, indexing and the device path before Settings can enable sync. The `/admin/` page remains available for development until Settings handles administrator confirmation, consent, status and recovery.
+
+**Validation.** Full `npm test` passed on Node 22.23.5. The targeted provider runtime and setup suites passed 245 and 230 checks. Both local images built and the disposable Docker smoke test passed 91 checks. Live Plex and physical Roku testing remain pending.
+
+**Next.** Revalidate the durable sources after restart and on refresh, and retire the authorization epoch when consent is revoked or sharing is disabled.
+
 ## 2026-12-03 (Plex consent for a staged lineup)
 
 **Changed.** Committed session-owned lineup drafts locally as `4c654e4d`. The next change binds the draft to server-owned Plex PIN proof and checks every selected library on each requested Plex server. It ranks registered routes with the tuner resolver and checks the exact Plex server identity before sending the resource token. The temporary proof expires with the staged draft, PIN or administrator session.

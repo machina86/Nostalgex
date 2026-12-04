@@ -65,7 +65,7 @@ export function createPlexLineupConsent({ credentials, administratorAuthorizatio
       if (!live(active) || active.authorization !== binding) return { state: 'idle' };
       try {
         const status = signIn.status(active.requestId, authorization);
-        return { ...status, state: active.sources ? 'verified' : status.state, requestId: active.requestId, draftId: active.draftId };
+        return { ...status, state: active.verified ? 'verified' : status.state, requestId: active.requestId, draftId: active.draftId };
       } catch (error) {
         if (error.code !== 'signin_invalidated') throw error;
         return { state: 'idle' };
@@ -82,7 +82,7 @@ export function createPlexLineupConsent({ credentials, administratorAuthorizatio
       if (verification) fail('lineup_consent_in_progress');
       const proof = proofFor(record);
       const { draft } = staging.get(authorization, record.draftId);
-      record.sources = undefined;
+      record.verified = undefined;
       const controller = new AbortController();
       record.controller = controller;
       const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]);
@@ -97,7 +97,7 @@ export function createPlexLineupConsent({ credentials, administratorAuthorizatio
           proofFor(record);
           if (deadline.aborted) fail('provider_unavailable');
           const { expiresIn } = signIn.status(requestId, authorization);
-          record.sources = sources;
+          record.verified = { verificationId: randomUUID(), sources };
           return { state: 'verified', sources: sources.length, expiresIn };
         } catch (error) {
           proofFor(record);
@@ -112,8 +112,8 @@ export function createPlexLineupConsent({ credentials, administratorAuthorizatio
     getVerified(requestId, authorization) {
       const record = owned(requestId, authorization);
       const proof = proofFor(record);
-      if (!record.sources) fail('provider_proof_required');
-      return { ...staging.get(authorization, record.draftId), proof, sources: structuredClone(record.sources) };
+      if (!record.verified) fail('provider_proof_required');
+      return { ...staging.get(authorization, record.draftId), proof, ...structuredClone(record.verified) };
     },
     cancel(requestId, authorization) {
       const record = owned(requestId, authorization);

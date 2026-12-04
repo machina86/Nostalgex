@@ -3,7 +3,7 @@
 import { randomBytes, randomUUID, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { constants } from 'node:fs';
+import { constants, renameSync } from 'node:fs';
 import { open, mkdir, realpath, rename, link, unlink } from 'node:fs/promises';
 import { join, dirname, basename, resolve } from 'node:path';
 import { loadIdentity } from './identity.mjs';
@@ -71,28 +71,26 @@ function profileSnapshot(input) {
       allowLanHttp: input.allowLanHttp, verifiedAt: input.verifiedAt, verifiedUntil: input.verifiedUntil });
   } catch { fail('invalid_provider_profile'); }
 }
-function aad(ctx) { return Buffer.from('nostalgex/provider-vault/v1/' + ctx.serverId); }
-function encrypt(ctx, key, profile, generation) {
-  const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv); cipher.setAAD(aad(ctx));
-  const plaintext = Buffer.from(JSON.stringify({ generation, profile }));
+function aad(ctx, purpose) { return Buffer.from('nostalgex/' + purpose + '/v1/' + ctx.serverId); }
+function seal(ctx, key, state, purpose) {
+  const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv); cipher.setAAD(aad(ctx, purpose));
+  const plaintext = Buffer.from(JSON.stringify(state));
   try {
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     return { schemaVersion: 1, serverId: ctx.serverId, iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
   } finally { plaintext.fill(0); }
 }
-function decrypt(ctx, key, envelope) {
+function unseal(ctx, key, envelope, purpose) {
   if (!keys(envelope, 'ciphertext,iv,schemaVersion,serverId,tag') || envelope.schemaVersion !== 1 || envelope.serverId !== ctx.serverId) fail('invalid_provider_vault');
   const decipher = createDecipheriv('aes-256-gcm', key, decode(envelope.iv, 12));
-  decipher.setAAD(aad(ctx)); decipher.setAuthTag(decode(envelope.tag, 16));
+  decipher.setAAD(aad(ctx, purpose)); decipher.setAuthTag(decode(envelope.tag, 16));
   const plaintext = Buffer.concat([decipher.update(decode(envelope.ciphertext)), decipher.final()]);
   try {
-    const state = JSON.parse(plaintext.toString('utf8'));
-    if (!keys(state, 'generation,profile') || !uuid(state.generation)) fail('invalid_provider_vault');
-    return { generation: state.generation, profile: state.profile === null ? null : profileSnapshot(state.profile) };
+    return JSON.parse(plaintext.toString('utf8'));
   } finally { plaintext.fill(0); }
 }
 async function save(ctx, key, profile, generation, initial = false) {
-  const text = JSON.stringify(encrypt(ctx, key, profile, generation)) + '\n';
+  const text = JSON.stringify(seal(ctx, key, { generation, profile }, 'provider-vault')) + '\n';
   if (Buffer.byteLength(text) > limit) fail('provider_vault_capacity');
   const temporary = join(ctx.root, '.provider-vault-' + randomUUID() + '.tmp');
   try {
@@ -121,11 +119,45 @@ export async function openProviderVault({ dataDirectory, keyFile, now = () => Ma
   const ctx = await context(dataDirectory); let key, state;
   try {
     key = decode((await privateRead(await keyPath(keyFile, ctx.root), 128)).toString('utf8').trim(), 32);
-    state = decrypt(ctx, key, JSON.parse((await privateRead(ctx.file, limit)).toString('utf8')));
+    const saved = unseal(ctx, key, JSON.parse((await privateRead(ctx.file, limit)).toString('utf8')), 'provider-vault');
+    if (!keys(saved, 'generation,profile') || !uuid(saved.generation)) fail('invalid_provider_vault');
+    state = { generation: saved.generation, profile: saved.profile === null ? null : profileSnapshot(saved.profile) };
   } catch { key?.fill(0); await ctx.release(); fail('invalid_provider_vault'); }
   let confirmed = false, failed = false, closing = false, closed = false, writing = false, tail = Promise.resolve(), closePromise;
   const available = () => !failed && !closing && !closed && ctx.healthy();
   const authorized = (check, phase) => { try { return typeof check === 'function' && check(phase) === true; } catch { return false; } };
+  let lineupStorageOpened = false;
+  function openLineupStorage() {
+    if (lineupStorageOpened || !available()) fail('provider_vault_unavailable');
+    lineupStorageOpened = true;
+    const file = join(ctx.root, 'canonical-lineup.json'), maximum = 128 * 1024;
+    return {
+      async read() {
+        if (!available()) fail('provider_vault_unavailable');
+        let bytes;
+        try { bytes = await privateRead(file, maximum); }
+        catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+        const saved = unseal(ctx, key, JSON.parse(bytes.toString('utf8')), 'canonical-lineup');
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved)) fail('invalid_provider_vault');
+        return saved;
+      },
+      async write(next, beforePublication, afterPublication) {
+        if (!available()) fail('provider_vault_unavailable');
+        const text = JSON.stringify(seal(ctx, key, next, 'canonical-lineup')) + '\n';
+        if (Buffer.byteLength(text) > maximum) fail('provider_vault_capacity');
+        const temporary = join(ctx.root, '.canonical-lineup-' + randomUUID() + '.tmp');
+        try {
+          await exclusive(temporary, text);
+          if (!available()) fail('provider_vault_unavailable');
+          beforePublication();
+          // No asynchronous gap between revocable authority and publication.
+          renameSync(temporary, file);
+          afterPublication();
+          await syncDirectory(ctx.root);
+        } finally { await unlink(temporary).catch(() => {}); }
+      },
+    };
+  }
   function mutate(profile, authorize) {
     if (!available()) return Promise.reject(new ProviderVaultError('provider_vault_unavailable'));
     const operation = tail.then(async () => {
@@ -144,6 +176,7 @@ export async function openProviderVault({ dataDirectory, keyFile, now = () => Ma
     tail = operation.catch(() => {}); return operation;
   }
   return {
+    openLineupStorage,
     isAvailable() { return available(); },
     isGeneration(generation) { return available() && state.generation === generation; },
     invalidateVerification(generation) { if (available() && state.generation === generation) confirmed = false; },

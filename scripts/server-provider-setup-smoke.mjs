@@ -319,9 +319,10 @@ try {
 
   const consentWeb = await fixture(); useLineupProvider(consentWeb);
   await consentWeb.setup.close(); consentWeb.sessions.close(); await consentWeb.vault.close(); await consentWeb.credentials.close();
-  runtime = await createServerRuntime({ env: { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
+  const consentEnv = { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
     NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin]), NOSTALGEX_PROVIDER_MODE: 'on',
-    NOSTALGEX_PROVIDER_KEY_FILE: consentWeb.keyFile }, fetch: consentWeb.fetch });
+    NOSTALGEX_PROVIDER_KEY_FILE: consentWeb.keyFile };
+  runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
   runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
   async function webLogin() {
     const result = await ask('/api/v1/admin/session', {}, { administratorSecret: consentWeb.secret });
@@ -329,6 +330,9 @@ try {
     return { Cookie: result.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': result.body.csrfToken };
   }
   const consentHeaders = await webLogin(), foreignHeaders = await webLogin(), consentPath = '/api/v1/admin/lineup/consent/';
+  const currentPath = '/api/v1/admin/lineup/current', publishPath = '/api/v1/admin/lineup/publish';
+  equal((await ask(currentPath)).status, 401);
+  equal((await ask(currentPath, consentHeaders)).body.configRevision, null);
   const webDraft = await ask('/api/v1/admin/lineup/stage', consentHeaders, stageBody);
   const draftId = webDraft.body.draftId;
   equal(webDraft.status, 201);
@@ -339,6 +343,7 @@ try {
   const requestBody = { requestId: began.body.requestId };
   equal((await ask(consentPath + 'resume', foreignHeaders)).body, { state: 'idle' });
   equal((await ask(consentPath + 'resume', consentHeaders)).body.draftId, draftId);
+  equal((await ask(publishPath, consentHeaders, { ...requestBody, confirm: true })).status, 409);
   equal((await ask(consentPath + 'verify', consentHeaders, { ...requestBody, confirm: true, grants: [] })).status, 400);
   await delay(5100);
   equal((await ask(consentPath + 'poll', consentHeaders, requestBody)).body.state, 'proof_ready');
@@ -346,9 +351,23 @@ try {
   equal(webVerified.status, 200); equal(webVerified.body.state, 'verified'); equal(webVerified.body.sources, 2);
   equal(Object.keys(webVerified.body).sort(), ['expiresIn', 'sources', 'state']);
   equal((await ask(consentPath + 'resume', consentHeaders)).body.state, 'verified');
+  equal((await ask(publishPath, foreignHeaders, { ...requestBody, confirm: true })).status, 410);
+  equal((await ask(publishPath, consentHeaders, { ...requestBody, confirm: false })).status, 400);
+  const published = await ask(publishPath, consentHeaders, { ...requestBody, confirm: true });
+  equal(published.status, 200); equal(published.body.state, 'published');
+  equal(Object.keys(published.body).sort(), ['configRevision', 'scopeEpoch', 'state', 'verificationRequired']);
+  equal((await ask(publishPath, consentHeaders, { ...requestBody, confirm: true })).status, 409);
   equal((await ask('/api/v1/admin/lineup/cancel', consentHeaders, { draftId })).status, 200);
   equal((await ask(consentPath + 'resume', consentHeaders)).body, { state: 'idle' });
   equal((await ask('/api/v1/admin/provider/status', consentHeaders, undefined, 'GET')).body.state, 'not_configured');
+  await runtime.close(); runtime = undefined;
+  runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
+  runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
+  const afterRestart = await webLogin();
+  equal((await ask(currentPath, afterRestart)).body, published.body);
+  equal((await ask('/api/v1/admin/lineup/stage', afterRestart, stageBody)).status, 409);
+  equal((await ask('/api/v1/admin/lineup/stage', afterRestart, { ...stageBody, expectedRevision: published.body.configRevision })).status, 201);
+  equal((await ask('/api/v1/status', {}, undefined, 'GET')).body.pairing.available, false);
   await runtime.close(); runtime = undefined;
   console.log(`server-provider-setup smoke: ${checks} checks passed (independent consent, registered choices, real runtime API, fixture Plex)`);
 } finally {

@@ -140,7 +140,7 @@ these POST routes under `/api/v1/admin/lineup/`.
 
 | Route | JSON body | Result |
 | --- | --- | --- |
-| `stage` | `{ "expectedRevision": null, "draft": { ... } }` | 201 with `state: "staged"`, an opaque `draftId`, `expectedRevision`, `expiresAt` in Unix milliseconds, and the validation counts. The initial revision is `null` because canonical configuration is pending. |
+| `stage` | `{ "expectedRevision": null, "draft": { ... } }` | 201 with `state: "staged"`, an opaque `draftId`, `expectedRevision`, `expiresAt` in Unix milliseconds, and the validation counts. Use the revision returned by `current` for an existing lineup. |
 | `resume` | `{ "draftId": "..." }` | 200 with the original stage response, including its original deadline. |
 | `cancel` | `{ "draftId": "..." }` | 200 with `state: "cancelled"`. |
 
@@ -174,7 +174,34 @@ LAN HTTP requires explicit acknowledgment and is eligible for sources without
 a supported registered HTTPS origin. The server checks every selected library
 and holds the exact verified scope in memory until expiry or invalidation.
 Verification has a 25-second budget with at most two sources processed at once.
-Canonical publication, the Settings consent flow and shared guides are pending.
+The Settings consent flow and shared guides are pending.
+
+### Canonical lineup publication
+
+`POST /api/v1/admin/lineup/current` accepts an empty body and returns the
+publication state, opaque `configRevision` and `scopeEpoch`, and whether provider
+verification is required. The initial revision and epoch are `null`.
+
+`POST /api/v1/admin/lineup/publish` takes `{ "requestId": "...", "confirm": true }`
+after successful verification. It rechecks the initiating session, draft,
+provider proof and revision before writing. A concurrent publication invalidates
+drafts based on the previous revision or consent epoch. The response contains
+publication state and revision information.
+
+One encrypted file holds the normalized configuration and the complete consent
+bundle. The server stages and syncs the new file before replacing the previous
+publication. Failed validation and invalidated consent leave the previous file
+in place. An uncertain result after replacement requires reopen. The earlier
+single-profile vault remains independent. A new configuration revision denotes a
+configuration change, and explicit Plex re-consent issues a fresh scope epoch.
+
+Publication pins the channel catalog version and submitted effective channel
+rows. Missing stock rows inside enabled packages are recorded as exclusions
+from that snapshot. Stock rows outside enabled packages remain package-filtered.
+After a catalog version change, the protected status reports `catalog_mismatch`
+so a fresh draft can be prepared. Live multi-source revalidation, indexing and
+shared guides remain pending, and the public status continues to report setup
+required.
 
 ## Operational failure diagnostics
 

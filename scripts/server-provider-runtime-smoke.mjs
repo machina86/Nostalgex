@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Real disposable vault/credentials/runtime; provider network replies are fixtures.
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, rename } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
@@ -12,7 +13,8 @@ import { initializeProviderVault, openProviderVault } from '../server/provider-v
 import { createPlexProfileRevalidator } from '../server/plex-profile.mjs';
 import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
 import { createServerRuntime, readRuntimeConfiguration } from '../server/runtime.mjs';
-import { createLineupDraftValidator } from '../server/lineup-draft.mjs';
+import { createLineupDraftValidator, LineupDraftError } from '../server/lineup-draft.mjs';
+import { openCanonicalLineup } from '../server/canonical-lineup.mjs';
 import { createLineupDraftHandler } from '../server/lineup-draft-http.mjs';
 import { createLineupStaging } from '../server/lineup-staging.mjs';
 import { createAdminSessions } from '../server/admin-sessions.mjs';
@@ -241,6 +243,75 @@ try {
   capacityStaging.cancel(capacityOwners[0], replaced.draftId);
   equal(capacityStaging.begin(capacityOwners[32])(stageBody).draft, draft);
   capacityStaging.close();
+
+  const durable = await fixture(); // A legacy single-profile vault does not seed the lineup.
+  const storage = durable.vault.openLineupStorage();
+  let uncertain = false;
+  const canonical = await openCanonicalLineup({ storage: { ...storage, async write(...args) {
+    await storage.write(...args);
+    if (uncertain) throw new Error('fixture uncertainty after rename');
+  } }, validate, catalog, now: durable.now });
+  const canonicalFile = join(durable.directory, 'canonical-lineup.json');
+  const legacyFile = join(durable.directory, 'provider-vault.json');
+  const oldLegacy = await readFile(legacyFile);
+  equal(canonical.status(), { state: 'not_configured', configRevision: null, scopeEpoch: null, verificationRequired: true });
+  const verifiedLineup = () => ({ draft: structuredClone(draft), verificationId: randomUUID(), expectedRevision: canonical.base().configRevision,
+    expectedScopeEpoch: canonical.base().scopeEpoch, proof: { accountToken: 'fixture-canonical-token', expiresAt: durable.now() + 90 },
+    sources: draft.sources.map(source => ({ grant: { ...source, providerKind: 'plex', principalId: 'fixture-canonical-principal' },
+      serverUrl: `https://${source.providerServerId}.example.test`, allowLanHttp: false })).reverse() });
+  for (const change of [v => v.sources.pop(), v => v.sources.push(v.sources[0]), v => v.sources[1] = v.sources[0],
+    v => v.sources[0].grant.libraryIds = ['different'], v => v.sources[0].grant.principalId = 'different',
+    v => v.sources[0].serverUrl = 'http://198.51.100.9', v => v.proof.expiresAt = durable.now()]) {
+    const candidate = verifiedLineup(); change(candidate);
+    await rejects(() => canonical.publish(() => candidate), ['invalid_lineup_consent']);
+  }
+  const accepted = verifiedLineup(), concurrentEdit = verifiedLineup();
+  const [winner, loser] = await Promise.allSettled([canonical.publish(() => accepted), canonical.publish(() => concurrentEdit)]);
+  equal(winner.status, 'fulfilled'); equal(loser.reason.code, 'lineup_revision_conflict');
+  equal(canonical.status(), winner.value);
+  equal(await readFile(legacyFile), oldLegacy);
+  const prior = await readFile(canonicalFile);
+  for (const privateValue of ['fixture-canonical-token', 'fixture-canonical-principal', 'fixture-a.example.test']) {
+    equal(prior.includes(privateValue), false);
+  }
+  const decoded = await storage.read();
+  equal(decoded.consent.sources.map(({ grant }) => grant.providerServerId), draft.sources.map(({ providerServerId }) => providerServerId));
+  equal(decoded.omittedPackagedStockIds, bundle.channelIDs.filter(id => id !== stockId).sort((a, b) => a - b));
+  let checksBeforePublish = 0;
+  const rejectedEdit = verifiedLineup();
+  await rejects(() => canonical.publish(() => {
+    if (++checksBeforePublish > 1) throw new LineupDraftError('lineup_consent_invalidated', 410);
+    return rejectedEdit;
+  }), ['lineup_consent_invalidated']);
+  equal(await readFile(canonicalFile), prior);
+  equal((await readdir(durable.directory)).some(name => name.endsWith('.tmp')), false);
+  equal(canonical.status(), winner.value);
+  const sameConfig = verifiedLineup(), staleEpoch = verifiedLineup();
+  const refreshed = await canonical.publish(() => sameConfig);
+  equal(refreshed.configRevision, winner.value.configRevision);
+  equal(refreshed.scopeEpoch === winner.value.scopeEpoch, false);
+  await rejects(() => canonical.publish(() => staleEpoch), ['lineup_revision_conflict']);
+  const scopeEdit = verifiedLineup(); scopeEdit.draft.lineup.schedule.watershed = false;
+  uncertain = true;
+  await rejects(() => canonical.publish(() => scopeEdit), ['canonical_lineup_unavailable']);
+  stagingThrows(() => canonical.status(), 'canonical_lineup_unavailable');
+  await canonical.close(); await durable.vault.close();
+  let durableVault = await openProviderVault({ dataDirectory: durable.directory, keyFile: durable.keyFile });
+  const reopenedStorage = durableVault.openLineupStorage();
+  const reloaded = await openCanonicalLineup({ storage: reopenedStorage, validate, catalog });
+  equal(reloaded.status().state, 'published'); equal(reloaded.status().verificationRequired, true);
+  equal(reloaded.status().configRevision === winner.value.configRevision, false);
+  equal((await reopenedStorage.read()).draft.lineup.schedule.watershed, false);
+  equal(durableVault.readForRevalidation().grant.libraryIds, ['1']);
+  const upgradedCatalog = { ...catalog, version: catalog.version + 1 };
+  const upgraded = await openCanonicalLineup({ storage: reopenedStorage,
+    validate: createLineupDraftValidator({ catalog: upgradedCatalog, providerKind: 'plex' }), catalog: upgradedCatalog });
+  equal(upgraded.status(), { ...reloaded.status(), state: 'catalog_mismatch' });
+  await upgraded.close(); await reloaded.close(); await durableVault.close();
+  await writeFile(canonicalFile, oldLegacy); // Valid ciphertext for a different purpose must fail closed.
+  durableVault = await openProviderVault({ dataDirectory: durable.directory, keyFile: durable.keyFile });
+  await rejects(() => openCanonicalLineup({ storage: durableVault.openLineupStorage(), validate, catalog }), ['canonical_lineup_unavailable']);
+  await durableVault.close();
 
   const empty = await fixture(false), emptyWorker = maintenance(empty);
   equal(await emptyWorker.start(), { state: 'not_configured', verificationRequired: true, retryIn: null });

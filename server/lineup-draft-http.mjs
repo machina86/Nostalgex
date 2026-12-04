@@ -5,8 +5,9 @@ import { IngressError, readJsonBody } from './ingress.mjs';
 import { LineupDraftError } from './lineup-draft.mjs';
 
 const prefix = '/api/v1/admin/lineup/';
-const operations = new Set(['validate', 'stage', 'resume', 'cancel']);
+const operations = new Set(['validate', 'stage', 'resume', 'cancel', 'current', 'publish']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const proofErrors = new Map([['admin_required', 401], ['lineup_consent_invalidated', 410], ['provider_proof_required', 409]]);
 
 function summary({ sources, lineup }) {
   return { catalogVersion: lineup.catalogVersion, sources: sources.length,
@@ -17,7 +18,7 @@ function staged({ draftId, expectedRevision, expiresUtc, draft }) {
   return { state: 'staged', draftId, expectedRevision, expiresAt: expiresUtc, ...summary(draft) };
 }
 
-export function createLineupDraftHandler({ ingress, sessions, validate, staging }) {
+export function createLineupDraftHandler({ ingress, sessions, validate, staging, canonical, lineupConsent }) {
   const authorize = createAdminRequestAuthorizer({ ingress, sessions });
   return async function handle(request, response) {
     const path = request.url?.split('?')[0];
@@ -32,11 +33,25 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging 
     try {
       const { authorization } = authorize(request);
       if (request.method !== 'POST') throw new AdminSessionError(405, 'method_not_allowed');
+      if (operation === 'current') {
+        if (request.headers['transfer-encoding'] !== undefined ||
+            (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
+          throw new AdminSessionError(413, 'body_not_allowed');
+        }
+        send(200, canonical.status());
+        return true;
+      }
       const stage = operation === 'stage' ? staging.begin(authorization) : undefined;
       const body = await readJsonBody(request);
       if (!sessions.resolveAuthorization(authorization)) throw new AdminSessionError(401, 'admin_authentication_required');
       if (operation === 'validate') send(200, { state: 'validated', ...summary(validate(body)) });
       else if (operation === 'stage') send(201, staged(stage(body)));
+      else if (operation === 'publish') {
+        if (Object.keys(body).length !== 2 || typeof body.requestId !== 'string' || !uuid.test(body.requestId) || body.confirm !== true) {
+          throw new LineupDraftError('invalid_lineup_publication');
+        }
+        send(200, await canonical.publish(() => lineupConsent.getVerified(body.requestId, authorization)));
+      }
       else {
         if (Object.keys(body).length !== 1 || typeof body.draftId !== 'string' || !uuid.test(body.draftId)) {
           throw new LineupDraftError();
@@ -49,9 +64,10 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging 
       }
     } catch (error) {
       const known = error instanceof AdminSessionError || error instanceof IngressError || error instanceof LineupDraftError;
-      const status = known ? error.status : 503;
+      const providerStatus = operation === 'publish' ? proofErrors.get(error?.code) : undefined;
+      const status = known ? error.status : providerStatus ?? 503;
       const unavailable = operation === 'validate' ? 'lineup_validation_unavailable' : 'lineup_staging_unavailable';
-      send(status, { error: { code: known ? error.code : unavailable } }, {
+      send(status, { error: { code: known || providerStatus ? error.code : unavailable } }, {
         Connection: 'close', ...(status === 405 ? { Allow: 'POST' } : {}),
       });
     }

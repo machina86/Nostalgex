@@ -1,0 +1,103 @@
+// Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { transportAllowed, validateAccessGrant } from './access-policy.mjs';
+import { LineupDraftError } from './lineup-draft.mjs';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const unavailable = () => new LineupDraftError('canonical_lineup_unavailable', 503);
+const invalid = () => new LineupDraftError('invalid_lineup_consent', 409);
+
+function consentSnapshot(draft, input) {
+  if (!input || typeof input.accountToken !== 'string' || !/^[^\x00-\x20\x7f]{1,8192}$/.test(input.accountToken) ||
+      !Array.isArray(draft.sources) || !Array.isArray(input.sources) || !input.sources.length ||
+      input.sources.length > 32 || input.sources.length !== draft.sources.length) throw invalid();
+  const byId = new Map();
+  let principalId;
+  for (const source of input.sources) {
+    let grant, target;
+    try { grant = validateAccessGrant(source.grant); target = new URL(source.serverUrl); }
+    catch { throw invalid(); }
+    principalId ??= grant.principalId;
+    if (grant.providerKind !== draft.providerKind || grant.principalId !== principalId || byId.has(grant.providerServerId) ||
+        source.serverUrl !== target.origin || typeof source.allowLanHttp !== 'boolean' ||
+        !['https:', 'http:'].includes(target.protocol) || target.protocol === 'http:' &&
+        !transportAllowed({ allowLanHttp: source.allowLanHttp, remoteAddress: target.hostname.replace(/^\[|\]$/g, '') })) throw invalid();
+    byId.set(grant.providerServerId, { grant, serverUrl: target.origin, allowLanHttp: source.allowLanHttp });
+  }
+  const sources = draft.sources.map(({ providerServerId, libraryIds }) => {
+    const source = byId.get(providerServerId);
+    if (!source || !Array.isArray(libraryIds) || libraryIds.length !== source.grant.libraryIds.length ||
+        new Set(libraryIds).size !== libraryIds.length || libraryIds.some(id => !source.grant.libraryIds.includes(id))) throw invalid();
+    byId.delete(providerServerId);
+    return { ...source, grant: { ...source.grant, libraryIds: [...libraryIds] } };
+  });
+  return { accountToken: input.accountToken, sources };
+}
+
+export async function openCanonicalLineup({ storage, validate, catalog, now = () => Math.floor(Date.now() / 1000) }) {
+  let state, catalogMismatch = false;
+  try {
+    state = await storage.read();
+    if (state !== null) {
+      if (state.schemaVersion !== 1 || !uuid.test(state.configRevision) || !uuid.test(state.scopeEpoch) ||
+          !uuid.test(state.consentId) || !state.draft || !Array.isArray(state.omittedPackagedStockIds) ||
+          !state.omittedPackagedStockIds.every(id => Number.isSafeInteger(id) && id > 0)) throw unavailable();
+      try { state.draft = validate(state.draft); }
+      catch (error) { if (error.code !== 'lineup_catalog_mismatch') throw error; catalogMismatch = true; }
+      state.consent = consentSnapshot(state.draft, state.consent);
+    }
+  } catch { throw unavailable(); }
+  let failed = false, closing = false, tail = Promise.resolve();
+  const available = () => { if (failed || closing) throw unavailable(); };
+  function base() {
+    available();
+    return { configRevision: state?.configRevision ?? null, scopeEpoch: state?.scopeEpoch ?? null };
+  }
+  function status() {
+    return { state: state === null ? 'not_configured' : catalogMismatch ? 'catalog_mismatch' : 'published',
+      ...base(), verificationRequired: true };
+  }
+
+  function publish(readVerified) {
+    const operation = tail.then(async () => {
+      const current = base();
+      const verified = readVerified();
+      if (verified.expectedRevision !== current.configRevision || verified.expectedScopeEpoch !== current.scopeEpoch) {
+        throw new LineupDraftError('lineup_revision_conflict', 409);
+      }
+      if (!uuid.test(verified.verificationId) || !Number.isSafeInteger(verified.proof?.expiresAt) || verified.proof.expiresAt <= now()) throw invalid();
+      if (state?.consentId === verified.verificationId) throw new LineupDraftError('lineup_consent_already_published', 409);
+      const draft = validate(verified.draft);
+      const consent = consentSnapshot(draft, { accountToken: verified.proof.accountToken, sources: verified.sources });
+      const submitted = new Set(draft.lineup.channels.filter(channel => channel.stock).map(channel => channel.id));
+      const enabled = new Set(draft.lineup.enabledBundleIds);
+      const omittedPackagedStockIds = [...new Set(catalog.bundles.filter(bundle => enabled.has(bundle.id))
+        .flatMap(bundle => bundle.channelIDs))].filter(id => !submitted.has(id)).sort((a, b) => a - b);
+      const next = { schemaVersion: 1, configRevision: isDeepStrictEqual(state?.draft, draft) ? current.configRevision : randomUUID(),
+        scopeEpoch: randomUUID(), consentId: verified.verificationId, draft, omittedPackagedStockIds, consent };
+      let renamed = false;
+      try {
+        await storage.write(next, () => {
+          available();
+          const fresh = readVerified();
+          if (fresh.verificationId !== verified.verificationId || fresh.proof.expiresAt <= now()) {
+            throw new LineupDraftError('lineup_consent_invalidated', 410);
+          }
+        }, () => { renamed = true; });
+      } catch (error) {
+        if (renamed) { failed = true; throw unavailable(); }
+        if (error instanceof LineupDraftError || ['lineup_consent_invalidated', 'admin_required', 'provider_proof_required'].includes(error?.code)) throw error;
+        throw unavailable();
+      }
+      state = next;
+      catalogMismatch = false;
+      // Shutdown may already be draining accepted publications. Return the commit result.
+      return { state: 'published', configRevision: next.configRevision, scopeEpoch: next.scopeEpoch, verificationRequired: true };
+    });
+    tail = operation.catch(() => {});
+    return operation;
+  }
+
+  return { base, status, publish, close() { closing = true; return tail; } };
+}
