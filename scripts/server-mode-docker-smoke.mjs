@@ -207,12 +207,20 @@ try {
   equal((await probe({ ...fixtureHeaders, Cookie: providerHeaders.Cookie }, '/api/v1/admin/provider/status')).status, 403);
   equal((await probe(providerHeaders, '/api/v1/admin/provider/revalidate', 'POST')).status, 409);
   const { version: catalogVersion } = JSON.parse(readFileSync(new URL('../channels.json', import.meta.url), 'utf8'));
-  const validation = await probe({ ...providerHeaders, 'Content-Type': 'application/json' }, '/api/v1/admin/lineup/validate', 'POST',
-    JSON.stringify({ schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture', libraryIds: ['1'] }],
-      lineup: { catalogVersion, channels: [], enabledBundleIds: [], enabledFranchiseIds: [], disabledFranchiseIds: [],
-        collections: [], schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false } } }));
+  const draft = { schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture', libraryIds: ['1'] }],
+    lineup: { catalogVersion, channels: [], enabledBundleIds: [], enabledFranchiseIds: [], disabledFranchiseIds: [],
+      collections: [], schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false } } };
+  const postLineup = (operation, body) => probe({ ...providerHeaders, 'Content-Type': 'application/json' },
+    '/api/v1/admin/lineup/' + operation, 'POST', JSON.stringify(body));
+  const validation = await postLineup('validate', draft);
   equal(validation.status, 200);
   equal(validation.body, { state: 'validated', catalogVersion, sources: 1, libraries: 1, channels: 0 });
+  const staged = await postLineup('stage', { expectedRevision: null, draft });
+  equal(staged.status, 201);
+  const handle = { draftId: staged.body.draftId };
+  equal((await postLineup('resume', handle)).body, staged.body);
+  equal((await postLineup('cancel', handle)).body, { state: 'cancelled' });
+  equal((await postLineup('resume', handle)).status, 410);
   // Reject unauthenticated or malformed setup before any native Plex call.
   const setupPath = '/api/v1/admin/provider/setup/start';
   equal((await probe(fixtureHeaders, setupPath, 'POST')).status, 401);

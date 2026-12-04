@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Real disposable vault/credentials/runtime; provider network replies are fixtures.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, rename } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
@@ -14,6 +14,9 @@ import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
 import { createServerRuntime, readRuntimeConfiguration } from '../server/runtime.mjs';
 import { createLineupDraftValidator } from '../server/lineup-draft.mjs';
 import { createLineupDraftHandler } from '../server/lineup-draft-http.mjs';
+import { createLineupStaging } from '../server/lineup-staging.mjs';
+import { createAdminSessions } from '../server/admin-sessions.mjs';
+import { createAdministratorAuthorizer } from '../server/admin-authorization.mjs';
 
 const temporary = await mkdtemp(join(tmpdir(), 'nx-provider-runtime-')), fixtures = [], gates = [];
 let checks = 0, serial = 0, runtime;
@@ -162,6 +165,83 @@ try {
   equal(statusCode, 401);
   equal(reply, { error: { code: 'admin_authentication_required' } });
 
+  const stageBody = { expectedRevision: null, draft };
+  let utc = 1800000000000, monotonic = 0, administratorId = 'first';
+  const clock = { now: () => utc, monotonicNow: () => monotonic };
+  const fixtureCredentials = { authenticate: () => ({ role: 'admin', id: administratorId }),
+    isAdministratorId: id => id === administratorId, isAvailable: () => true };
+  const draftSessions = createAdminSessions({ credentials: fixtureCredentials, ...clock });
+  const administratorAuthorization = createAdministratorAuthorizer({ credentials: fixtureCredentials, sessions: draftSessions });
+  const staging = createLineupStaging({ administratorAuthorization, validate, ...clock });
+  function fixtureSession() {
+    const context = { origin, encrypted: false };
+    return { ...context, ...draftSessions.start(context) };
+  }
+  const stageSession = fixtureSession();
+  const otherSession = fixtureSession();
+  const stageOwner = draftSessions.createAuthorization(stageSession);
+  const otherOwner = draftSessions.createAuthorization(otherSession);
+  const firstStage = staging.begin(stageOwner)(stageBody);
+  equal(firstStage.draft, draft);
+  firstStage.draft.sources[0].libraryIds.pop();
+  equal(staging.get(stageOwner, firstStage.draftId).draft, draft);
+  const stagingThrows = (fn, code) => { assert.throws(fn, { code }); checks++; };
+  const invalidated = 'lineup_draft_invalidated';
+  stagingThrows(() => staging.get(otherOwner, firstStage.draftId), invalidated);
+  stagingThrows(() => staging.cancel(otherOwner, firstStage.draftId), invalidated);
+  stagingThrows(() => staging.get({}, firstStage.draftId), 'admin_authentication_required');
+  const staleUpload = staging.begin(stageOwner);
+  const newUpload = staging.begin(stageOwner);
+  stagingThrows(() => staleUpload(stageBody), invalidated);
+  const secondStage = newUpload(stageBody);
+  stagingThrows(() => newUpload(stageBody), invalidated);
+  stagingThrows(() => staging.get(stageOwner, firstStage.draftId), invalidated);
+  stagingThrows(() => staging.cancel(stageOwner, firstStage.draftId), invalidated);
+  stagingThrows(() => staging.begin(stageOwner)({ expectedRevision: 'other', draft }), 'lineup_revision_conflict');
+  stagingThrows(() => staging.begin(stageOwner)({ ...stageBody, unexpected: true }), 'invalid_lineup_draft');
+  stagingThrows(() => staging.begin(stageOwner)({ ...stageBody, draft: {} }), 'invalid_lineup_draft');
+  equal(staging.get(stageOwner, secondStage.draftId), secondStage);
+  const cancelledUpload = staging.begin(stageOwner);
+  staging.cancel(stageOwner, secondStage.draftId);
+  stagingThrows(() => cancelledUpload(stageBody), invalidated);
+  stagingThrows(() => staging.get(stageOwner, secondStage.draftId), invalidated);
+
+  // Renew the session independently so the draft deadline wins on either clock.
+  for (const advance of [ms => { utc += ms; }, ms => { monotonic += ms; }]) {
+    const startedUtc = utc, startedMono = monotonic;
+    const delayedStage = staging.begin(draftSessions.createAuthorization(stageSession));
+    const expiring = staging.begin(draftSessions.createAuthorization(otherSession));
+    advance(200000);
+    draftSessions.createAuthorization(stageSession);
+    draftSessions.createAuthorization(otherSession);
+    const stored = delayedStage(stageBody);
+    equal(stored.expiresUtc, startedUtc + 300000);
+    equal(stored.expiresMono, startedMono + 300000);
+    advance(100000);
+    stagingThrows(() => staging.get(stageOwner, stored.draftId), invalidated);
+    stagingThrows(() => expiring(stageBody), invalidated);
+  }
+
+  const beforeRotation = staging.begin(stageOwner)(stageBody);
+  const rotatedUpload = staging.begin(stageOwner);
+  administratorId = 'second';
+  stagingThrows(() => rotatedUpload(stageBody), 'admin_authentication_required');
+  stagingThrows(() => staging.get(draftSessions.createAuthorization(fixtureSession()), beforeRotation.draftId), invalidated);
+  staging.close();
+  stagingThrows(() => staging.begin(stageOwner), 'lineup_staging_unavailable');
+  draftSessions.close();
+
+  const capacityStaging = createLineupStaging({ validate, ...clock,
+    administratorAuthorization: { authenticate: owner => owner } });
+  const capacityOwners = Array.from({ length: 33 }, () => ({ binding: {}, isCurrent: () => true }));
+  const retained = capacityOwners.slice(0, 32).map(owner => capacityStaging.begin(owner)(stageBody));
+  stagingThrows(() => capacityStaging.begin(capacityOwners[32])(stageBody), 'lineup_draft_capacity');
+  equal(capacityStaging.get(capacityOwners[0], retained[0].draftId), retained[0]);
+  const replaced = capacityStaging.begin(capacityOwners[0])(stageBody);
+  capacityStaging.cancel(capacityOwners[0], replaced.draftId);
+  equal(capacityStaging.begin(capacityOwners[32])(stageBody).draft, draft);
+  capacityStaging.close();
+
   const empty = await fixture(false), emptyWorker = maintenance(empty);
   equal(await emptyWorker.start(), { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal(empty.calls.length, 0); equal(empty.timers.size, 0);
@@ -247,6 +327,42 @@ try {
   equal((await ask(draftPath, { ...options, body: JSON.stringify({ ...draft, padding: 'a'.repeat(16385) }) })).status, 413);
   equal((await ask(path, { headers })).body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal(unconfigured.calls.length, 0);
+  await runtime.close(); runtime = undefined;
+
+  const stageFixture = await fixture(false); await runtimeFor(stageFixture);
+  const storedFiles = (await readdir(stageFixture.directory)).sort();
+  const stageHeaders = await login(stageFixture), otherHeaders = await login(stageFixture);
+  const postLineup = (name, body, auth = stageHeaders) => ask('/api/v1/admin/lineup/' + name, {
+    method: 'POST', headers: { ...auth, ...json }, body: JSON.stringify(body),
+  });
+  equal((await postLineup('stage', stageBody, {})).status, 401);
+  equal((await postLineup('stage', stageBody, { Cookie: stageHeaders.Cookie })).status, 403);
+  equal((await postLineup('stage', { ...stageBody, padding: 'a'.repeat(16385) })).status, 413);
+  equal((await postLineup('stage', { expectedRevision: null, draft: {} })).status, 400);
+  equal((await postLineup('stage', { ...stageBody, expectedRevision: 'old' })).status, 409);
+  const staged = await postLineup('stage', stageBody);
+  equal(staged.status, 201); equal(staged.headers['cache-control'], 'no-store');
+  const { draftId, expiresAt } = staged.body;
+  equal(typeof expiresAt, 'number');
+  equal(staged.body, { ...valid.body, state: 'staged', draftId, expectedRevision: null, expiresAt });
+  equal((await postLineup('resume', { draftId }, otherHeaders)).status, 410);
+  equal((await postLineup('cancel', { draftId }, otherHeaders)).status, 410);
+  equal((await postLineup('resume', { draftId, extra: true })).status, 400);
+  equal((await postLineup('resume', { draftId })).body, staged.body);
+  equal((await postLineup('cancel', { draftId })).body, { state: 'cancelled' });
+  equal((await postLineup('resume', { draftId })).status, 410);
+  const beforeLogout = await postLineup('stage', stageBody);
+  equal((await ask('/api/v1/admin/session', { method: 'DELETE', headers: stageHeaders })).status, 200);
+  equal((await postLineup('resume', { draftId: beforeLogout.body.draftId })).status, 401);
+  const beforeRestart = await postLineup('stage', stageBody, otherHeaders);
+  equal(beforeRestart.status, 201);
+  equal((await readdir(stageFixture.directory)).sort(), storedFiles);
+  equal(stageFixture.calls.length, 0);
+  await runtime.close(); runtime = undefined;
+  await runtimeFor(stageFixture);
+  const restartedHeaders = await login(stageFixture);
+  equal((await postLineup('resume', { draftId: beforeRestart.body.draftId }, restartedHeaders)).status, 410);
+  equal((await ask(path, { headers: restartedHeaders })).body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   await runtime.close(); runtime = undefined;
 
   const seeded = await fixture(); await runtimeFor(seeded);

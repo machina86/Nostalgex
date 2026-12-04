@@ -18,6 +18,7 @@ import { loadIdentity } from './identity.mjs';
 import { createAdminUiHandler } from './admin-ui.mjs';
 import { createLineupDraftValidator } from './lineup-draft.mjs';
 import { createLineupDraftHandler } from './lineup-draft-http.mjs';
+import { createLineupStaging } from './lineup-staging.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup } });
@@ -61,7 +62,7 @@ export function readRuntimeConfiguration(env = process.env) {
 
 export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, vault, maintenance, setup, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, setup, staging, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
@@ -86,7 +87,9 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
       if (config.provider) {
         const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
         const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
-        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate });
+        const administratorAuthorization = createAdministratorAuthorizer({ credentials, sessions });
+        staging = createLineupStaging({ administratorAuthorization, validate });
+        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging });
         const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
         if (!info.isFile()) throw new Error('Local provider vault provisioning required');
         vault = await openProviderVault({ dataDirectory: config.dataDirectory, keyFile: config.provider.keyFile });
@@ -96,7 +99,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         providerHandler = createProviderMaintenanceHandler({ ingress: config.ingress, sessions, maintenance });
         setup = providerFactories[config.provider.kind].setup({ credentials, vault, fetch,
           clientId: 'nostalgex-server-' + await loadIdentity(config.dataDirectory),
-          administratorAuthorization: createAdministratorAuthorizer({ credentials, sessions }) });
+          administratorAuthorization });
         setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance });
       }
       handler = (request, response) => {
@@ -124,6 +127,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         if (!closePromise) {
           closing = true;
           sessions?.close(); // Invalidate before draining login bodies.
+          staging?.close();
           // Stop timers/provider decisions before waiting for HTTP bodies.
           const providerStop = maintenance?.close();
           providerStop?.catch(() => {}); // Report below after all resources drain.
@@ -144,6 +148,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
     });
   } catch (error) {
     sessions?.close();
+    staging?.close();
     await closeStores();
     throw error;
   }

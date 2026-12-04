@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Session-owned lineup drafts)
+
+**Changed.** Opt-in Server Mode can stage a validated lineup draft for its initiating administrator session. The server issues an opaque handle and keeps the ordered selections and policy in memory for at most five minutes from the start of the upload. Resume retains the original deadline. Cancellation or replacement invalidates the old handle, and a stale upload cannot bring it back. The validation route still checks drafts without staging them.
+
+**Half-done.** Draft staging is in the `feature/server-sync` worktree. The initial expected revision is `null` while canonical configuration is pending. Provider consent, canonical storage and shared guide activation still need implementation.
+
+**Validation.** Full `npm test` passed on Node 22.23.5, including 212 provider runtime checks. Both CI images built, and the disposable Docker smoke suite passed 89 checks, including stage, resume and cancel through nginx. Live Plex and physical Roku testing are pending.
+
+**Next.** Bind a staged draft to independent Plex PIN proof and verify every requested server and library before publishing a lineup.
+
 ## 2026-12-03 (Server lineup draft validation)
 
 **Changed.** Added an administrator-authenticated draft validation endpoint in opt-in provider mode. It checks exact schema and catalog versions, ordered source and library selections, stock channel package membership, custom rules and schedule policy. The response contains counts and fixed errors. Validation uses the packaged channel catalog and leaves the provider vault and public readiness in their existing state.

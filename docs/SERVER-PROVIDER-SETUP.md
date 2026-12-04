@@ -131,8 +131,27 @@ contains `state: "validated"`, `catalogVersion`, and counts in `sources`,
 `libraries`, and `channels`. Unknown fields or invalid selections return 400.
 A schema or catalog version mismatch returns 409 with a fixed error code.
 
-Validation only reads the draft and the packaged catalog. Provider consent,
-canonical persistence, and shared guide activation are pending.
+Validation only reads the draft and the packaged catalog.
+
+### Temporary lineup staging
+
+The same origin, administrator session, CSRF and 16 KiB body rules apply to
+these POST routes under `/api/v1/admin/lineup/`.
+
+| Route | JSON body | Result |
+| --- | --- | --- |
+| `stage` | `{ "expectedRevision": null, "draft": { ... } }` | 201 with `state: "staged"`, an opaque `draftId`, `expectedRevision`, `expiresAt` in Unix milliseconds, and the validation counts. The initial revision is `null` because canonical configuration is pending. |
+| `resume` | `{ "draftId": "..." }` | 200 with the original stage response, including its original deadline. |
+| `cancel` | `{ "draftId": "..." }` | 200 with `state: "cancelled"`. |
+
+Drafts live in memory for up to five minutes from the start of the upload,
+with one draft per administrator session and a maximum of 32. A successful
+replacement invalidates the previous handle. Resume and cancel require the
+initiating session. A missing, expired, replaced or foreign handle returns
+410 to an authenticated requester. Logout, administrator rotation and server
+restart invalidate draft access. Staging records the scope for a future consent
+flow. Provider verification, canonical persistence and shared guide activation
+are pending.
 
 ## Operational failure diagnostics
 
