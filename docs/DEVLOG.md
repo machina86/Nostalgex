@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Scoped device proof and protected guide access)
+
+**Changed.** The existing pairing coordinator binds a device request to the current lineup. The Plex adapter checks the device's account and library access independently before administrator approval. It retains the derived grant and expiry. A scope change during verification or durable issuance blocks credential delivery. The provider-enabled runtime serves bounded guide pages through protected device ingress.
+
+**Half-done.** Pairing proof and enrollment are internal on `feature/server-sync`. The client transport, proof renewal and normal Settings enablement are pending. Public status still reports setup required.
+
+**Validation.** `npm test` passed. The backend image passed 66 guide and 173 Plex sign-in and device proof checks, and the Docker smoke suite passed 94 checks. Three 48-airing pages took 296–316 ms each against a 100,000-row synthetic index on the development host. Live Plex, routed clients and physical Roku remain unverified.
+
+**Next.** Connect pairing and renewal to the Roku sign-in and browser approval flows. Verify live Plex access and startup on Roku before advertising sync.
+
 ## 2026-12-04 (Bounded private Server Mode guide)
 
 **Changed.** The server reads guide windows from the existing daily schedule and verified Plex index. It preserves gaps and overnight runover and returns compact airings with provider-relative playback references. A device needs independently verified access that matches the current lineup scope. The reader rechecks that access before returning a page.

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Fixture provider calls only; temporary local credentials, no real accounts.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -147,7 +148,7 @@ if (process.platform === 'linux') {
     const admin = (await readFile(key, 'utf8')).trim();
     store = await openCredentialStore({ dataDirectory: directory, now });
     const target = 'https://media.example.test:32400', calls = [];
-    adapters = createPlexPairingAdapters({ credentials: store, now, monotonicNow: () => mono,
+    const options = { credentials: store, now, monotonicNow: () => mono,
       plex: { serverUrl: target, providerServerId: 'server-fixture', indexerPrincipalId: accountId, libraryIds: ['1'], clientId: 'client-fixture' },
       fetch: async (url, options) => {
         calls.push({ url, options });
@@ -159,7 +160,8 @@ if (process.platform === 'linux') {
         if (path === '/identity') return response({ MediaContainer: { machineIdentifier: 'server-fixture' } });
         if (path === '/library/sections') { if (heldSections) await heldSections.wait; return response({ MediaContainer: { Directory: [{ key: '1', type: 'movie' }] } }); }
         throw new Error('unexpected fixture endpoint');
-      } });
+      } };
+    adapters = createPlexPairingAdapters(options);
     const { pairing, signIn } = adapters;
     const request = pairing.begin({ label: 'Fixture TV' });
     equal(pairing.requestContext(request.requestId).state, 'pending');
@@ -183,6 +185,49 @@ if (process.platform === 'linux') {
     signIn.cancel(other.requestId, admin); heldSections.release();
     equal((await approval).error.code, 'provider_access_unverified');
     await rejects(() => pairing.issue(other.deviceCode), 'authorization_pending'); equal(store.listDevices(admin).length, 1);
+
+    await adapters.close();
+    const scope = { configRevision: randomUUID(), scopeEpoch: randomUUID() };
+    let verified = true;
+    const canonical = {
+      getVerifiedLineup: () => verified ? { ...scope, consent: { accountToken: 'canonical-token-must-not-be-used',
+        sources: [{ serverUrl: target, allowLanHttp: false, grant: { providerKind: 'plex', providerServerId: 'server-fixture',
+          principalId: 'principal-fixture', libraryIds: ['1'] } }] } } : null,
+      isVerifiedLineup: candidate => verified && candidate.configRevision === scope.configRevision && candidate.scopeEpoch === scope.scopeEpoch,
+    };
+    adapters = createPlexPairingAdapters({ ...options, plex: { clientId: options.plex.clientId }, canonical });
+    const managed = adapters.pairing;
+    await rejects(() => managed.begin({ label: 'Unknown source', providerServerId: 'unconfigured' }), 'pairing_unavailable');
+    const next = managed.begin({ label: 'Fixture managed TV', providerServerId: 'server-fixture' });
+    await rejects(() => managed.approve(next.userCode, admin), 'provider_access_unverified');
+    await rejects(() => managed.proveDevice(next.userCode, { accountToken: 'fixture-device-account' }), 'invalid_device_code');
+    accountId = 'restricted-principal';
+    await rejects(() => managed.proveDevice(next.deviceCode, { accountToken: 'fixture-device-account' }), 'provider_access_unverified');
+    await rejects(() => managed.approve(next.userCode, admin), 'provider_access_unverified');
+    accountId = 'principal-fixture';
+    equal(await managed.proveDevice(next.deviceCode, { accountToken: 'fixture-device-account' }), { state: 'provider_verified' });
+    await managed.approve(next.userCode, admin);
+    const device = await managed.issue(next.deviceCode);
+    equal(store.getScopedDevice(device.token).scopeEpoch, scope.scopeEpoch);
+    equal(calls.some(call => call.options.headers['X-Plex-Token'] === 'canonical-token-must-not-be-used'), false);
+    equal(calls.some(call => call.options.headers['X-Plex-Token'] === 'fixture-device-account' && new URL(call.url).hostname === 'plex.tv'), true);
+    equal(calls.some(call => call.options.headers['X-Plex-Token'] === 'fixture-device-account' && new URL(call.url).origin === target), false);
+    equal((await readFile(join(directory, 'credentials.json'), 'utf8')).includes('fixture-device-account'), false);
+
+    const pending = managed.begin({ label: 'Cancelled proof', providerServerId: 'server-fixture' });
+    heldSections = gate();
+    const previousCalls = calls.filter(call => new URL(call.url).pathname === '/library/sections').length;
+    const proving = outcome(managed.proveDevice(pending.deviceCode, { accountToken: 'fixture-device-account' }));
+    for (let i = 0; i < 50 && calls.filter((c) => new URL(c.url).pathname === '/library/sections').length === previousCalls; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    equal(calls.filter(call => new URL(call.url).pathname === '/library/sections').length, previousCalls + 1);
+    await rejects(() => managed.approve(pending.userCode, admin), 'approval_in_progress');
+    await managed.cancel(pending.deviceCode);
+    heldSections.release();
+    equal((await proving).error.code, 'authorization_changed');
+    verified = false;
+    await rejects(() => managed.begin({ label: 'Unverified lineup', providerServerId: 'server-fixture' }), 'pairing_unavailable');
   } finally { await adapters?.close(); await store?.close(); await rm(temporary, { recursive: true, force: true }); }
 } else console.log('Plex pairing persistence checks: NOT RUN (Linux required)');
 console.log(`server Plex sign-in smoke: ${checks} checks passed (fixture PIN, isolation, cancellation, bounds and durable issuance)`);

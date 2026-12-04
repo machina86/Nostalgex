@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openChannelSchedule } from '../server/channel-schedule.mjs';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
 import { createGuideReader } from '../server/guide-reader.mjs';
+import { createGuideHandler } from '../server/guide-http.mjs';
+import { createIngressPolicy } from '../server/ingress.mjs';
 import { openLibraryIndex } from '../server/library-index.mjs';
 import { plexGuidePlaybackReference } from '../server/plex-library-scan.mjs';
 
@@ -49,7 +53,7 @@ const canonical = {
   getVerifiedLineup: () => confirmed ? { ...scope, draft, verifiedUntil: time() + 90,
     consent: { accountToken: 'internal-account-secret', sources } } : null,
 };
-let store, index, schedule, pause, started, scans = 0, checks = 0;
+let store, index, schedule, server, pause, started, scans = 0, checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 const rejects = async (read, code) => { await assert.rejects(read, { code }); checks++; };
 const request = (from, to, ...channelIds) => ({ fromSec: seconds(from), toSec: seconds(to), channelIds });
@@ -149,6 +153,29 @@ try {
   const replacement = await guide(first.token, dense);
   equal(replacement.generation === page.generation, false);
 
+  let handle;
+  server = createServer((request, response) => handle(request, response));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  handle = createGuideHandler({ ingress: createIngressPolicy({ origins: [origin], allowLanHttp: true }), credentials: store, readGuide: guide });
+  const ask = (token, body = dense, { path = '/api/v1/guide', method = 'POST', headers } = {}) => fetch(origin + path, {
+    method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }), ...headers },
+    body: method === 'POST' ? JSON.stringify(body) : undefined,
+  });
+  for (const token of [null, admin, legacy.token, second.token]) equal((await ask(token)).status, 401);
+  equal((await ask(first.token, dense, { path: '/api/v1/guide?secret=ignored' })).status, 400);
+  equal((await ask(first.token, dense, { method: 'GET' })).status, 405);
+  equal((await ask(first.token, dense, { headers: { 'X-Forwarded-For': '127.0.0.1' } })).status, 400);
+  equal((await ask(first.token, dense, { headers: { Origin: 'http://another.example' } })).status, 403);
+  equal((await ask(first.token, { ...dense, role: 'administrator' })).status, 400);
+  equal((await ask(first.token, { ...dense, cursor: page.nextCursor })).status, 409);
+  equal((await ask(invalidPrincipal.token)).status, 403);
+  const response = await ask(first.token);
+  equal(response.status, 200);
+  equal(response.headers.get('cache-control'), 'no-store');
+  equal(await response.json(), replacement);
+
   const narrowing = await issue(grant('source-one', ['1', '2']));
   const widerPage = await guide(narrowing.token, dense);
   equal(widerPage.airings.some(airing => airing.title === 'Restricted Short'), true);
@@ -180,6 +207,7 @@ try {
   await rejects(() => guide(rolloverDevice.token, followingDay), 'guide_access_required');
   console.log(`server guide reader smoke: ${checks} checks passed (scoped credentials, paging, gaps, runover and in-flight invalidation)`);
 } finally {
+  if (server) await new Promise(resolve => server.close(resolve));
   await schedule?.close();
   await index?.close();
   await store?.close();

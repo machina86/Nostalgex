@@ -520,9 +520,10 @@ try {
   equal((await ask('/api/v1/admin/provider/revalidate', { method: 'POST', headers: seededHeaders })).status, 429);
   const status = await ask('/api/v1/status'); equal(status.body.pairing.available, false); equal(status.body.capabilities, []); equal(status.body.readiness.ready, false);
   equal(typeof runtime.readGuide, 'function');
+  await rejects(() => runtime.devicePairing.pairing.begin({ label: 'Fixture TV', providerServerId: 'server-fixture' }), ['pairing_unavailable']);
   await assert.rejects(runtime.readGuide(seeded.secret, { fromSec: 1, toSec: 2, channelIds: [1] }),
     { code: 'guide_access_required' }); checks++;
-  equal((await ask('/api/v1/guide', { headers: seededHeaders })).status, 404);
+  equal((await ask('/api/v1/guide', { method: 'POST', headers: seededHeaders })).status, 401);
   await runtime.close(); runtime = undefined;
   const reopened = await openProviderVault({ dataDirectory: seeded.directory, keyFile: seeded.keyFile });
   equal(reopened.getVerifiedProfile(), null); equal(reopened.readForRevalidation().grant.libraryIds, ['1']); await reopened.close();

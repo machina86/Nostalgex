@@ -6,7 +6,24 @@ exposes only status by default and reports pairing unavailable. Explicit
 [administration opt-in](SERVER-RUNTIME-ADMIN.md) adds browser session operations
 after local bootstrap. Separate provider opt-in now adds
 [independent provider setup](SERVER-PROVIDER-SETUP.md); device pairing stays disabled.
-The HTTP routes below are proposed integration points, not implemented endpoints.
+The pairing routes below are proposed integration points. The provider-enabled
+runtime includes the protected guide read described here.
+
+## Protected guide read
+
+`POST /api/v1/guide` takes a scope-bound device bearer credential and a JSON
+body with `fromSec`, `toSec`, `channelIds` and an optional `cursor`. The
+timestamps are UTC seconds. Each request can span up to six hours and 16
+channels. A page contains up to 48 authorized airings and returns a
+`nextCursor` when more are available. Reuse the same window and channel IDs
+for continuation. A stale cursor returns HTTP 409. Guide pages carry the
+server clock and an expiry.
+
+The server verifies the device's Plex access before approving a scoped
+credential and rechecks the lineup scope through credential delivery. The
+existing sign-in proof is consumed by an internal adapter and only the
+derived grant and deadline are retained. Pairing proof, submission and
+renewal still need a client transport. Public readiness stays at setup required.
 
 ## Transport decision
 

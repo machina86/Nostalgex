@@ -2,6 +2,7 @@
 // Integration fixtures only: actual temporary credential persistence, no Plex
 // account/network requests and no secret output.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ const throws = (fn, code) => { assert.throws(fn, (e) => e.code === code); checks
 const grant = () => ({ providerKind: 'plex', providerServerId: 'provider-fixture', principalId: 'principal-fixture', libraryIds: ['films'] });
 const resource = () => ({ providerKind: 'plex', providerServerId: 'provider-fixture', principalId: 'principal-fixture', libraryId: 'films' });
 function gate() { let release; const wait = new Promise((done) => { release = done; }); const result = { wait, release }; gates.push(result); return result; }
-async function fixture({ proofHook, proofSeconds = 300, wrap = (store) => store } = {}) {
+async function fixture({ proofHook, proofSeconds = 300, scopeAuthority, wrap = (store) => store } = {}) {
   let time = 1800000000, mono = 0;
   const now = () => time;
   const directory = join(temporary, 'fixture-' + serial++), key = directory + '.key';
@@ -27,7 +28,7 @@ async function fixture({ proofHook, proofSeconds = 300, wrap = (store) => store 
   const admin = (await readFile(key, 'utf8')).trim();
   const credentials = await openCredentialStore({ dataDirectory: directory, now });
   const contexts = [];
-  const service = createPairingService({ credentials: wrap(credentials), now, monotonicNow: () => mono, resolveAccessProof: async (context) => {
+  const service = createPairingService({ credentials: wrap(credentials), now, monotonicNow: () => mono, scopeAuthority, resolveAccessProof: async (context) => {
     contexts.push(context);
     return proofHook ? proofHook(context, now) : { requestId: context.requestId, grant: grant(), verifiedUntil: now() + proofSeconds };
   } });
@@ -127,6 +128,52 @@ try {
   await beforeWrite.wait; const newAdmin = await rotation(ordered); proceed.release();
   equal((await orderedIssue).error.code, 'admin_authorization_changed');
   equal(ordered.credentials.listDevices(newAdmin).length, 0);
+
+  const scoped = Object.freeze({ configRevision: randomUUID(), scopeEpoch: randomUUID(), providerServerId: grant().providerServerId });
+  let current = scoped;
+  const scopeAuthority = { capture: () => current, isCurrent: expected => expected === current };
+  const managed = await fixture({ scopeAuthority });
+  const managedRequest = await approve(managed);
+  const managedDevice = await managed.service.issue(managedRequest.deviceCode);
+  equal(managed.contexts[0].scope, scoped);
+  equal(managed.credentials.getScopedDevice(managedDevice.token).scopeEpoch, scoped.scopeEpoch);
+  const staleRequest = managed.service.begin({ label: 'Old lineup TV' });
+  current = Object.freeze({ ...scoped, scopeEpoch: randomUUID() });
+  equal(managed.service.requestContext(staleRequest.requestId), null);
+  await rejects(() => managed.service.approve(staleRequest.userCode, managed.admin), 'provider_access_unverified');
+  const staleApproval = await approve(managed);
+  current = null;
+  await rejects(() => managed.service.issue(staleApproval.deviceCode), 'authorization_changed');
+  throws(() => managed.service.begin({ label: 'No current lineup' }), 'pairing_unavailable');
+
+  for (const phase of ['verify', 'before-write', 'after-write']) {
+    current = scoped;
+    const entered = gate(), resume = gate();
+    let captured;
+    const f = await fixture({ scopeAuthority,
+      proofHook: async (context, now) => {
+        if (phase === 'verify') { entered.release(); await resume.wait; }
+        return { requestId: context.requestId, grant: grant(), verifiedUntil: now() + 300 };
+      },
+      wrap: store => ({ ...store, async issueVerifiedDevice(options) {
+        if (phase === 'before-write') { entered.release(); await resume.wait; }
+        captured = await store.issueVerifiedDevice(options);
+        if (phase === 'after-write') { entered.release(); await resume.wait; }
+        return captured;
+      } }),
+    });
+    const req = f.service.begin({ label: 'Scope race fixture' });
+    const approval = f.service.approve(req.userCode, f.admin);
+    const operation = phase === 'verify' ? approval : approval.then(() => f.service.issue(req.deviceCode));
+    const result = outcome(operation);
+    await entered.wait;
+    current = Object.freeze({ ...scoped, scopeEpoch: randomUUID() });
+    resume.release();
+    equal((await result).error.code, phase === 'verify' ? 'provider_access_unverified' :
+      phase === 'before-write' ? 'admin_authorization_changed' : 'authorization_changed');
+    equal(f.credentials.listDevices(f.admin).length, 0);
+    if (captured) equal(f.credentials.getScopedDevice(captured.token), null);
+  }
 
   // Queued persistence failure consumes the domain request but never returns a
   // token. The poisoned store cannot keep authenticating against stale memory.

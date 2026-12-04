@@ -396,18 +396,23 @@ try {
   equal((await ask('/api/v1/admin/lineup/cancel', consentHeaders, { draftId })).status, 200);
   equal((await ask(consentPath + 'resume', consentHeaders)).body, { state: 'idle' });
   equal((await ask('/api/v1/admin/provider/status', consentHeaders, undefined, 'GET')).body.state, 'not_configured');
+  // Keep the two readiness probes within the seven attempts left in this peer's ingress window.
   let indexed;
-  for (let i = 0; i < 6; i++) {
-    indexed = (await ask(indexPath, consentHeaders)).body;
+  for (let i = 0; i < 3; i++) {
+    const reply = await ask(indexPath, consentHeaders);
+    assert.equal(reply.status, 200);
+    indexed = reply.body;
     if (indexed.state === 'ready') break;
-    await delay(25);
+    await delay(250);
   }
   equal(indexed.state, 'ready'); equal(indexed.items, 5);
   let scheduled;
-  for (let i = 0; i < 8; i++) {
-    scheduled = (await ask(schedulePath, consentHeaders)).body;
+  for (let i = 0; i < 4; i++) {
+    const reply = await ask(schedulePath, consentHeaders);
+    assert.equal(reply.status, 200);
+    scheduled = reply.body;
     if (scheduled.state === 'prepared') break;
-    await delay(75);
+    await delay(500);
   }
   equal(scheduled.state, 'prepared'); equal(scheduled.channels, 1);
   await runtime.close(); runtime = undefined;

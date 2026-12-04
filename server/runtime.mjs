@@ -25,11 +25,13 @@ import { openLibraryIndex } from './library-index.mjs';
 import { createPlexLibraryScan, plexGuidePlaybackReference } from './plex-library-scan.mjs';
 import { openChannelSchedule } from './channel-schedule.mjs';
 import { createGuideReader } from './guide-reader.mjs';
+import { createGuideHandler } from './guide-http.mjs';
+import { createPlexPairingAdapters } from './plex-pairing.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup,
   consent: createPlexLineupConsent, lineupRevalidator: createPlexCanonicalRevalidator, libraryScan: createPlexLibraryScan,
-  guidePlaybackReference: plexGuidePlaybackReference } });
+  guidePlaybackReference: plexGuidePlaybackReference, pairing: createPlexPairingAdapters } });
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -70,11 +72,12 @@ export function readRuntimeConfiguration(env = process.env) {
 
 export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, lineupMaintenance, libraryIndex, channelSchedule, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, lineupMaintenance, libraryIndex, channelSchedule;
+  let devicePairing, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
-    for (const close of [() => channelSchedule?.close(), () => libraryIndex?.close(), () => lineupMaintenance?.close(), () => canonical?.close(), () => lineupConsent?.close(),
+    for (const close of [() => devicePairing?.close(), () => channelSchedule?.close(), () => libraryIndex?.close(), () => lineupMaintenance?.close(), () => canonical?.close(), () => lineupConsent?.close(),
       () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
       try { await close(); } catch (error) { results.push(error); }
     }
@@ -92,7 +95,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
       sessions = createAdminSessions({ credentials });
       const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
       const uiHandler = await createAdminUiHandler({ ingress: config.ingress });
-      let providerHandler, setupHandler, lineupHandler;
+      let providerHandler, setupHandler, lineupHandler, guideHandler;
       if (config.provider) {
         const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
         const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
@@ -108,12 +111,14 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         providerHandler = createProviderMaintenanceHandler({ ingress: config.ingress, sessions, maintenance });
         const clientId = 'nostalgex-server-' + await loadIdentity(config.dataDirectory);
         const provider = providerFactories[config.provider.kind];
+        devicePairing = provider.pairing({ credentials, canonical, plex: { clientId }, fetch, administratorAuthorization });
         setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
         lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
         libraryIndex = await openLibraryIndex({ dataDirectory: config.dataDirectory, canonical, scan: provider.libraryScan({ clientId, fetch }),
           onAccessFailure: () => lineupMaintenance.configurationInvalidated(), onReady: () => { void channelSchedule.update(); } });
         channelSchedule = await openChannelSchedule({ dataDirectory: config.dataDirectory, canonical, libraryIndex });
         readGuide = createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference: provider.guidePlaybackReference });
+        guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide });
         const lineupRevalidator = provider.lineupRevalidator({ credentials, canonical, clientId, fetch, onVerified: () => {
           void libraryIndex.update();
           void channelSchedule.update();
@@ -132,6 +137,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         }
         const operation = (async () => {
           if (uiHandler(request, response)) return true;
+          if (guideHandler && await guideHandler(request, response)) return true;
           if (lineupHandler && await lineupHandler(request, response)) return true;
           if (setupHandler && await setupHandler(request, response)) return true;
           if (providerHandler?.(request, response)) return true;
@@ -146,6 +152,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
     return Object.freeze({
       server,
       readGuide,
+      devicePairing,
       close() {
         if (!closePromise) {
           closing = true;
