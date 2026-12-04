@@ -55,7 +55,7 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
     const info = await candidate.stat();
     if (info.isFile() && info.size <= maxBytes && info.nlink === 1 && info.uid === process.getuid() && !(info.mode & 0o077)) {
       const parsed = JSON.parse(await candidate.readFile('utf8'));
-      if (parsed.version === 2 && Array.isArray(parsed.channels) && Number.isSafeInteger(parsed.from) &&
+      if (parsed.version === 3 && Array.isArray(parsed.channels) && Number.isSafeInteger(parsed.from) &&
           Number.isSafeInteger(parsed.until) && parsed.manifests && parsed.limitations) saved = parsed;
     }
   } catch { /* A missing or unreadable cache can be regenerated from the verified index. */ }
@@ -78,7 +78,7 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
       const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(60000)]);
       const history = sameInput(saved, input) ? saved.manifests : null;
       const result = await pack(verified.draft, now(), history, libraryIndex.readItems(input, { includeCollections: true }), signal);
-      const next = { version: 2, ...input, ...result };
+      const next = { version: 3, ...input, ...result };
       const text = JSON.stringify(next) + '\n';
       if (Buffer.byteLength(text) > maxBytes) throw new Error('schedule_capacity');
       file = await open(scratch, 'wx', 0o600);

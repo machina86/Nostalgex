@@ -9,7 +9,7 @@ import { openChannelSchedule } from '../server/channel-schedule.mjs';
 const dataDirectory = await mkdtemp(join(tmpdir(), 'nx-schedule-'));
 const target = join(dataDirectory, 'channel-schedule.json');
 const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
-const now = Date.parse('2025-03-09T16:00:00Z');
+let now = Date.parse('2025-03-09T16:00:00Z');
 const base = { configRevision: randomUUID(), scopeEpoch: randomUUID() };
 const gated = catalog.channels.find(channel => channel.timeRestrictions);
 const draft = { providerKind: 'plex', lineup: { catalogVersion: catalog.version, collections: [], enabledFranchiseIds: [],
@@ -34,17 +34,24 @@ try {
   schedule = await open();
   equal(schedule.status(), { state: 'pending' });
   await schedule.update();
-  equal(schedule.status(), { state: 'prepared', channels: 2, limitations: { timeRestrictedChannels: 1,
-    conservativeWatershed: true, unavailableCollections: 0, dynamicConflicts: 0, dynamicOverCap: 0 } });
+  equal(schedule.status(), { state: 'prepared', channels: 3, limitations: { timedChannels: 2,
+    unavailableCollections: 0, dynamicConflicts: 0, dynamicOverCap: 0 } });
   const before = await readFile(target, 'utf8'), manifest = JSON.parse(before);
   equal(manifest.until - manifest.from, 23 * 3600000);
-  equal(manifest.channels.map(channel => channel.id), [3, 70000]);
+  equal(manifest.channels.map(channel => channel.id), [3, gated.id, 70000]);
   const comedy = JSON.parse(manifest.manifests['plex90_manifest_canonical_3_2025-03-09']);
   const ids = [...new Set(comedy.blocks.map(block => block.ratingKey))].map(key => JSON.parse(Buffer.from(key, 'base64url')));
   equal(ids.map(JSON.stringify).sort(), [['first', '1', '1'], ['first', '2', '1'], ['second', '1', '1']].map(JSON.stringify).sort());
   const drama = JSON.parse(manifest.manifests['plex90_manifest_canonical_70000_2025-03-09']);
-  equal([...new Set(drama.blocks.map(block => JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2]))], ['8']);
+  const mature = drama.blocks.filter(block => JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2] === '9');
+  equal(mature.length > 0, true);
+  equal(mature.every(block => block.startSec >= Date.parse('2025-03-10T01:00:00Z') / 1000 && block.endSec <= manifest.until / 1000), true);
+  const vault = JSON.parse(manifest.manifests[`plex90_manifest_canonical_${gated.id}_2025-03-09`]);
+  equal(vault.blocks.some(block => block.startSec < Date.parse('2025-03-10T01:00:00Z') / 1000), true);
+  equal(vault.blocks.filter(block => JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2] === '9')
+    .every(block => block.startSec >= Date.parse('2025-03-10T01:00:00Z') / 1000 && block.endSec <= manifest.until / 1000), true);
   equal(comedy.blocks[0].startSec >= manifest.from / 1000, true);
+  equal(comedy.blocks.at(-1).endSec > manifest.until / 1000, true); // A programme allowed through midnight stays whole.
 
   await schedule.close(); schedule = await open();
   await schedule.update(); equal(scanCount, 1);
@@ -80,6 +87,20 @@ try {
   draft.lineup.enabledFranchiseIds = []; draft.lineup.disabledFranchiseIds = ['dict:JOHN WICK'];
   generation = randomUUID(); await schedule.update();
   equal(JSON.parse(await readFile(target, 'utf8')).channels.some(channel => channel.name === 'JOHN WICK'), false);
+  // A mature-only channel has a genuine daytime gap on a 25-hour day, not a
+  // cut programme at 21:00 or at the start of the next local day.
+  now = Date.parse('2025-11-02T16:00:00Z');
+  draft.lineup.collections = [];
+  draft.lineup.enabledBundleIds = [];
+  draft.lineup.channels = [{ ...draft.lineup.channels[2], id: 70001, number: 70001, name: 'Mature Drama' }];
+  items.splice(0, items.length, item('first', '1', '31', 'Drama', 'GB-18'));
+  generation = randomUUID(); await schedule.update();
+  const autumn = JSON.parse(await readFile(target, 'utf8'));
+  const held = JSON.parse(autumn.manifests['plex90_manifest_canonical_70001_2025-11-02']).blocks;
+  equal(autumn.until - autumn.from, 25 * 3600000);
+  equal(held[0].startSec, Date.parse('2025-11-03T02:00:00Z') / 1000);
+  equal(held.every(block => block.endSec - block.startSec === 80 * 60), true);
+  equal(held.at(-1).endSec <= autumn.until / 1000, true);
   console.log(`server channel schedule smoke: ${checks} checks passed (shared rules, scoped IDs, DST, restart and stale index)`);
 } finally {
   await schedule?.close(); await rm(dataDirectory, { recursive: true, force: true });

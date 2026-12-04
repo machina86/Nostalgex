@@ -22,7 +22,7 @@ const itemKey = row => sourcesKey(row.providerServerId, row.libraryId, row.ratin
 const collectionKey = row => sourcesKey(row.providerServerId, row.collectionId);
 const indexed = [], rawCollections = new Map();
 
-let job, supported, limited, packageOn, selectedCollections, matches = 0;
+let job, supported, packageOn, selectedCollections, matches = 0;
 for await (const line of lines) {
   const row = JSON.parse(line);
   if (!job) {
@@ -31,11 +31,9 @@ for await (const line of lines) {
     if (policy.catalogVersion !== catalog.version) throw new Error('schedule_catalog_mismatch');
     packageOn = policy.enabledBundleIds?.includes('franchises') === true;
     selectedCollections = new Set(policy.collections.map(collectionKey));
-    const entries = policy.channels.filter(channel => channel.enabled).map(channel => ({
+    supported = policy.channels.filter(channel => channel.enabled).map(channel => ({
       channel: channel.stock ? { id: channel.id, ...stock.get(channel.id), stock: true } : channel, pool: [],
     }));
-    limited = entries.filter(({ channel }) => channel.timeRestrictions).length;
-    supported = entries.filter(({ channel }) => !channel.timeRestrictions);
     continue;
   }
   if (row.recordType === 'collection') {
@@ -47,8 +45,6 @@ for await (const line of lines) {
     collection.childKeys.push(...row.childKeys);
     continue;
   }
-  const { schedule } = job.lineup;
-  if (schedule.watershed && ['R', 'NC-17', 'TV-MA'].includes(filter.usContentRating(row.contentRating, row.type))) continue;
   if (packageOn || selectedCollections.size) indexed.push(row);
   for (const entry of supported) {
     if (filter.itemPasses(row, entry.channel, { manifest: membership, exclusiveRules: catalog.exclusiveRules,
@@ -104,6 +100,48 @@ const yesterday = engine.startOfLocalDayMs(current - 1);
 const tomorrow = engine.startOfNextLocalDayMs(current);
 const days = [yesterday, current, tomorrow];
 const dayKeys = days.map(engine.localDayKey);
+
+// Walk actual elapsed minutes in the worker's local timezone. Repeated hours
+// keep their policy and skipped hours never introduce a window on DST days.
+const hourChanges = [];
+const horizon = engine.startOfNextLocalDayMs(engine.startOfNextLocalDayMs(tomorrow)) / 1000;
+for (let at = yesterday / 1000; at < horizon; at += 60) {
+  const hour = new Date(at * 1000).getHours();
+  if (hourChanges.at(-1)?.hour !== hour) hourChanges.push({ at, hour });
+}
+let timedChannels = 0;
+for (const entry of airing) {
+  const restrictions = entry.channel.timeRestrictions, watershed = policy.schedule.watershed;
+  if (!restrictions && !watershed) continue;
+  const allowed = new Map(), windows = [];
+  let previousFlags;
+  for (const { at, hour } of hourChanges) {
+    const flags = filter.channelTimeFlags(restrictions, hour, watershed);
+    if (flags === previousFlags) continue;
+    previousFlags = flags;
+    if (!allowed.has(flags)) {
+      const pool = filter.filterChannelPool(entry.pool, restrictions, hour, watershed);
+      allowed.set(flags, pool.length === entry.pool.length ? null : new Set(pool));
+    }
+    windows.push({ at, allowed: allowed.get(flags) });
+  }
+  if ([...allowed.values()].every(set => set === null)) continue;
+  timedChannels++;
+  entry.timing = {
+    allows(item, start, duration) {
+      const end = start + duration;
+      if (start < windows[0].at || end > horizon) return false;
+      let index = windows.findLastIndex(window => window.at <= start);
+      // A show can run over a boundary only while it remains eligible.
+      for (; index < windows.length && windows[index].at < end; index++) {
+        const set = windows[index].allowed;
+        if (set && !set.has(item)) return false;
+      }
+      return true;
+    },
+    nextChange: at => windows.find(window => window.at > at)?.at,
+  };
+}
 let blocks = 0;
 for (const day of days) {
   for (const blockList of engine.packLineupDay(airing, null, day, 'canonical').values()) blocks += blockList.length;
@@ -112,5 +150,5 @@ for (const day of days) {
 const manifests = Object.fromEntries([...stored].filter(([key]) => dayKeys.some(day => key.endsWith('_' + day))));
 const channels = airing.map(({ channel }) => ({ id: channel.id, number: channel.number ?? channel.id, name: channel.name }));
 process.stdout.write(JSON.stringify({ from: current, until: tomorrow, channels, blocks, manifests,
-  limitations: { timeRestrictedChannels: limited, conservativeWatershed: job.lineup.schedule.watershed,
+  limitations: { timedChannels,
     unavailableCollections: selectedCollections.size - rawCollections.size, dynamicConflicts, dynamicOverCap: dynamic.overCap + dynamic.overCapFound } }));

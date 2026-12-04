@@ -13,6 +13,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import assert from "node:assert/strict";
 
 const require = createRequire(import.meta.url);
 // Loading this sets globalThis.NostalgexChannelFilter as a side effect (its own module
@@ -76,6 +77,18 @@ for (const c of golden.cases) {
   if (problems.length) failures.push(`${c.name}: ${problems.join("; ")}`);
   else passed += 1;
 }
+
+const mixed = [{ type: "movie", contentRating: "R" }, { type: "episode", contentRating: "TV-G" },
+  { type: "episode", contentRating: "TV-PG" }];
+const channel = { itemPool: mixed, timeRestrictions: { onlyAfterHour: 8, tvOnlyBefore: 11 } };
+assert.deepEqual(atLocalHour(7, () => getTimeFilteredPool(channel, false)), []);
+assert.deepEqual(atLocalHour(8, () => getTimeFilteredPool(channel, false)), mixed.slice(1));
+assert.deepEqual(atLocalHour(11, () => getTimeFilteredPool(channel, false)), mixed);
+assert.deepEqual(atLocalHour(8, () => getTimeFilteredPool({ ...channel, itemPool: mixed.slice(0, 2) }, false)), mixed.slice(0, 2));
+const after = { itemPool: mixed, timeRestrictions: { blockRatings: { ratings: ["R"], blockAfter: 12 } } };
+assert.deepEqual(atLocalHour(11, () => getTimeFilteredPool(after, true)), mixed);
+assert.deepEqual(atLocalHour(12, () => getTimeFilteredPool(after, true)), mixed.slice(1));
+passed += 6;
 
 if (failures.length) {
   console.error(`watershed: ${failures.length} failed, ${passed} passed`);

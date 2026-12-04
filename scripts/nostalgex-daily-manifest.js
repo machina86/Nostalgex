@@ -586,7 +586,7 @@
     return best >= 0 ? best : 0;
   }
 
-  function packDay(pool, dayStartSec, dayNumber, channelId, yesterdayAired, isPremiereChannel, yesterdayLastRatingKey, occupancy, gated, runsOverUntilSec) {
+  function packDay(pool, dayStartSec, dayNumber, channelId, yesterdayAired, isPremiereChannel, yesterdayLastRatingKey, occupancy, gated, runsOverUntilSec, timing) {
     // As long as the local day, so a 25-hour day has no empty last hour and a 23-hour day
     // doesn't run an hour into tomorrow. Same end as DailyManifestScheduler.blocks passes in.
     const dayEndSec = dayStartSec + localDayLengthSec(dayStartSec);
@@ -611,19 +611,31 @@
     // programme picked ahead of the pair left it in the queue and whatever another channel has on; and once a show
     // has had its turn, another title goes next while one is waiting that fits. Mirrors packDay's pickNext.
     const pickNext = (queue, pairs, t, avoidKey, mustFit) => {
+      const positions = timing ? [] : null;
+      let candidates = queue;
+      if (positions) {
+        candidates = [];
+        for (let i = 0; i < queue.length && candidates.length < LOOKAHEAD; i++) {
+          if (!timing.allows(queue[i], t, slotSeconds(queue[i]))) continue;
+          positions.push(i);
+          candidates.push(queue[i]);
+        }
+        if (!candidates.length) return -1;
+      }
+      const originalIndex = i => i >= 0 && positions ? positions[i] : i;
       const lastKey = blocks.length ? blocks[blocks.length - 1].ratingKey : null;
       const last = lastKey == null ? null : byKey.get(lastKey);
-      const playFor = (i) => slotSeconds(queue[i]);
+      const playFor = (i) => slotSeconds(candidates[i]);
       if (classic && last && pairs.has(lastKey)) {
         const second = pairs.get(lastKey);
-        const n = Math.min(LOOKAHEAD, queue.length);
-        for (let j = 0; j < n; j++) if (queue[j].ratingKey === second) return j;
+        const n = Math.min(LOOKAHEAD, candidates.length);
+        for (let j = 0; j < n; j++) if (candidates[j].ratingKey === second) return originalIndex(j);
       }
       if (classic && last && last.type === 'episode') {
-        const other = pickCandidate(queue, t, playFor, occupancy, channelId, avoidKey, true, gated, true, showIdentity(last));
-        if (other >= 0) return other;
+        const other = pickCandidate(candidates, t, playFor, occupancy, channelId, avoidKey, true, gated, true, showIdentity(last));
+        if (other >= 0) return originalIndex(other);
       }
-      return pickCandidate(queue, t, playFor, occupancy, channelId, avoidKey, mustFit, gated, classic, null);
+      return originalIndex(pickCandidate(candidates, t, playFor, occupancy, channelId, avoidKey, mustFit, gated, classic, null));
     };
     const interleaved = interleaveByShow(unplayed, channelId, dayNumber, order, follows);
     const promoted = isPremiereChannel
@@ -694,6 +706,12 @@
         const playFor = (i) => slotSeconds(loop[i]);
         const lastKey = blocks.length ? blocks[blocks.length - 1].ratingKey : yesterdayLastRatingKey;
         const j = pickNext(loop, loopPairs, t, lastKey, false);
+        if (j < 0) {
+          const next = timing?.nextChange(t);
+          if (!(next > t && next < dayEndSec)) break;
+          t = next;
+          continue;
+        }
         const playSec = playFor(j);
         const item = loop.splice(j, 1)[0];
         loop.push(item);
@@ -734,7 +752,7 @@
       const prev = storedBlocks(serverKey, extra.channel.id, yesterdayKey);
       const packed = packDay(extra.pool, dayStartSec, dayNumber, extra.channel.id, new Set(prev.map((b) => b.ratingKey)),
                              Boolean(extra.channel.isPremiereChannel), prev.length ? prev[prev.length - 1].ratingKey : null,
-                             occupancyMemo.occupancy, isGated(extra.channel), lastEnd(prev));
+                             occupancyMemo.occupancy, isGated(extra), lastEnd(prev), extra.timing);
       saveManifest(serverKey, { schemaVersion: SCHEMA_VERSION, channelId: extra.channel.id, dayKey,
         poolFingerprint: poolFingerprint(extra.pool), blocks: packed });
       return new Map([[extra.channel.id, packed]]);
@@ -751,13 +769,13 @@
       yesterday.set(id, prev);
       // What runs past midnight from yesterday is on air today too (the guide's channels'
       // only: one off the guide is seen by nothing).
-      if (entry !== extra) for (const b of prev) if (b.endSec > dayStartSec) occupancy.add(id, b.ratingKey, b.startSec, b.endSec, isGated(entry.channel));
+      if (entry !== extra) for (const b of prev) if (b.endSec > dayStartSec) occupancy.add(id, b.ratingKey, b.startSec, b.endSec, isGated(entry));
     }
     for (const entry of all) {
       const fp = poolFingerprint(entry.pool);
       const cached = loadManifest(serverKey, entry.channel.id, dayKey, fp);
       if (cached) {
-        if (entry !== extra) for (const b of cached.blocks) occupancy.add(entry.channel.id, b.ratingKey, b.startSec, b.endSec, isGated(entry.channel));
+        if (entry !== extra) for (const b of cached.blocks) occupancy.add(entry.channel.id, b.ratingKey, b.startSec, b.endSec, isGated(entry));
         packedBy.set(entry.channel.id, cached.blocks);
       } else {
         toPack.push({ entry, fp });
@@ -769,11 +787,11 @@
       const aired = new Set(prev.map((b) => b.ratingKey));
       const last = prev.length ? prev[prev.length - 1].ratingKey : null;
       const packed = packDay(pool, dayStartSec, dayNumber, channel.id, aired,
-                             Boolean(channel.isPremiereChannel), last, occupancy, isGated(channel), lastEnd(prev));
+                             Boolean(channel.isPremiereChannel), last, occupancy, isGated(entry), lastEnd(prev), entry.timing);
       saveManifest(serverKey, { schemaVersion: SCHEMA_VERSION, channelId: channel.id, dayKey, poolFingerprint: fp, blocks: packed });
       packedBy.set(channel.id, packed);
       if (entry !== extra) {
-        for (const b of packed) occupancy.add(channel.id, b.ratingKey, b.startSec, b.endSec, isGated(channel));
+        for (const b of packed) occupancy.add(channel.id, b.ratingKey, b.startSec, b.endSec, isGated(entry));
         lineupGeneration += 1;
       }
     }
@@ -801,13 +819,13 @@
    * Mirrors DailyManifestScheduler.lineupPriority.
    */
   function sortByLineupPriority(entries) {
-    const rank = (e) => (isGated(e.channel) ? 1 : 0);
+    const rank = (e) => (isGated(e) ? 1 : 0);
     return entries.slice().sort((a, b) => (rank(a) - rank(b)) || (a.channel.id - b.channel.id));
   }
 
   /** A channel whose pool changes with the hour (timeRestrictions). Mirrors Channel.timeRestrictions != nil. */
-  function isGated(channel) {
-    return Boolean(channel && channel.timeRestrictions);
+  function isGated(entry) {
+    return Boolean(entry.timing || entry.channel.timeRestrictions);
   }
 
   /** The stored day's blocks, whatever version stored them ([] if none). */

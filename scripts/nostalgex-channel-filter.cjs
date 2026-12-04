@@ -125,6 +125,35 @@ function usContentRating(raw, type) {
   return RATING_BANDS[band][type === "episode" ? 1 : 0];
 }
 
+// Mirrors Channel.filteredPool in the Apple TV app. The explicit rating and TV
+// rules keep their two-item fallback. The global watershed can leave no pool.
+function channelTimeFlags(restrictions, hour, watershed) {
+  const { blockRatings, tvOnlyBefore, onlyAfterHour } = restrictions || {};
+  if (onlyAfterHour != null && hour < onlyAfterHour) return 1;
+  let flags = 0;
+  if (blockRatings && ((blockRatings.blockBefore != null && hour < blockRatings.blockBefore) ||
+      (blockRatings.blockAfter != null && hour >= blockRatings.blockAfter))) flags |= 2;
+  if (tvOnlyBefore != null && hour < tvOnlyBefore) flags |= 4;
+  if (watershed && !blockRatings && hour < 21) flags |= 8;
+  return flags;
+}
+
+function filterChannelPool(pool, restrictions, hour, watershed) {
+  const flags = channelTimeFlags(restrictions, hour, watershed);
+  if (flags & 1) return [];
+  if (flags & 2) {
+    const ratings = restrictions.blockRatings.ratings;
+    const allowed = pool.filter(item => !ratings.includes(usContentRating(item.contentRating, item.type)));
+    if (allowed.length >= 2) pool = allowed;
+  }
+  if (flags & 4) {
+    const episodes = pool.filter(item => item.type === 'episode');
+    if (episodes.length >= 2) pool = episodes;
+  }
+  if (flags & 8) return pool.filter(item => !['R', 'NC-17', 'TV-MA'].includes(usContentRating(item.contentRating, item.type)));
+  return pool;
+}
+
 function includeList(rules) {
   return rules?.genres?.include || [];
 }
@@ -863,6 +892,8 @@ const api = {
   passesYearRange,
   releaseYear,
   usContentRating,
+  channelTimeFlags,
+  filterChannelPool,
   ratingTables: { bands: RATING_BANDS, us: US_RATINGS, words: RATING_WORDS, bare: RATING_BARE },
   enrichedValue,
   titleContainsWord,

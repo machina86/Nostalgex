@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Time rules for private Server Mode schedules)
+
+**Changed.** The web tuner and private server schedule share the same pool rules for channel hours, rating blocks, TV-only windows and watershed. The server uses the lineup’s local clock and schedules a full programme only if it fits the policy window. Eligible programmes can still run through a boundary. A channel has a gap when no programme fits.
+
+**Half-done.** Server Mode keeps this schedule private. Bounded device guide reads and the normal Settings enablement flow are pending.
+
+**Validation.** `npm test` passed, including 27 private scheduling checks, 19 watershed cases and 66 schedule-parity checks. The real tuner browser test passed 99 checks and the Docker smoke suite passed 94. The packaged Docker worker held mature fixture content until 9 PM on a 25-hour day. Live Plex and Roku testing remain pending.
+
+**Next.** Serve bounded guide windows from the verified schedule, with device authorization and scope checks.
+
 ## 2026-12-03 (Collections and franchises in private schedules)
 
 **Changed.** The verified Plex index reads memberships for selected collections in authorized libraries. The private schedule uses the same collection and franchise rules as the web tuner and resolves each collection member within its own Plex server and library. The scheduler supports packaged franchise dictionary matches and honors the franchise package and individual switches.

@@ -5759,45 +5759,15 @@
   // empty, so the guide can show the "broadcasts resume at 9 PM" card instead of serving
   // it anyway.
   function getTimeFilteredPool(channel, watershedEnabled) {
-    const tr = channel.timeRestrictions;
     const hour = new Date().getHours();
-    let pool = channel.itemPool;
-
-    if (tr) {
-      // Block ratings (e.g. R-rated content before 8pm).
-      if (tr.blockRatings) {
-        const { ratings, blockBefore, blockAfter } = tr.blockRatings;
-        const isBlocked = (blockBefore != null && hour < blockBefore)
-                       || (blockAfter != null && hour >= blockAfter);
-        if (isBlocked) {
-          // A rating from another country counts as its US label: GB-18 waits for 9 PM like R.
-          // A cached older filter script has no usContentRating; read the raw label then,
-          // rather than throw and leave the channel without a schedule.
-          const usRating = globalThis.NostalgexChannelFilter?.usContentRating || ((rating) => rating);
-          const filtered = pool.filter(item => !ratings.includes(usRating(item.contentRating, item.type)));
-          if (filtered.length >= 2) pool = filtered;
-        }
-      }
-
-      // TV-only before hour (e.g. only episodes before 11 AM).
-      if (tr.tvOnlyBefore != null && hour < tr.tvOnlyBefore) {
-        const episodesOnly = pool.filter(item => item.type === 'episode');
-        if (episodesOnly.length >= 2) pool = episodesOnly;
-      }
-
-      // Prime time gate: the channel is unavailable before this hour.
-      if (tr.onlyAfterHour != null && hour < tr.onlyAfterHour) return [];
-    }
-
     const watershedOn = watershedEnabled != null
       ? watershedEnabled
       : (typeof localStorage !== 'undefined' && localStorage.getItem('nostalgex_watershed') === '1');
-    if (watershedOn && !(tr && tr.blockRatings) && hour < 21) {
-      const usRating = globalThis.NostalgexChannelFilter?.usContentRating || ((rating) => rating);
-      pool = pool.filter(item => !['R', 'NC-17', 'TV-MA'].includes(usRating(item.contentRating, item.type)));
-    }
-
-    return pool;
+    const filter = globalThis.NostalgexChannelFilter?.filterChannelPool;
+    if (filter) return filter(channel.itemPool, channel.timeRestrictions, hour, watershedOn);
+    // A page with an older cached helper must still honour the rating hold.
+    if (channel.timeRestrictions || (watershedOn && hour < 21)) return [];
+    return channel.itemPool;
   }
 
   // Whether `channel`'s pool is empty right now only because the global Watershed gate

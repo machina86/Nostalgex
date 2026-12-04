@@ -249,10 +249,12 @@ prior output.
 `POST /api/v1/admin/lineup/schedule-status` accepts an empty body and returns
 preparation state and, when prepared, channel count and limits. This preview
 supports eligible stock and custom channels, selected Plex collections, and
-franchises matched by the packaged dictionary. Enrichment-based franchise
-discovery and channels with their own time rules are pending. With watershed
-enabled it holds restricted ratings throughout the preview day, pending support
-for scheduled rating transitions. Schedule rows remain private.
+franchises matched by the packaged dictionary. The server applies the same
+channel time rules and watershed pool rules as the tuner, in the configured
+lineup timezone. It schedules a complete programme only while that programme is
+eligible, with a gap if nothing fits before a policy change. Programmes that
+remain eligible can run over midnight. Enrichment-based franchise discovery is
+pending. Schedule rows remain private.
 
 ## Operational failure diagnostics
 
