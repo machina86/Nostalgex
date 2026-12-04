@@ -22,12 +22,14 @@ import { createLineupStaging } from './lineup-staging.mjs';
 import { createPlexLineupConsent } from './plex-lineup-consent.mjs';
 import { openCanonicalLineup } from './canonical-lineup.mjs';
 import { openLibraryIndex } from './library-index.mjs';
-import { createPlexLibraryScan } from './plex-library-scan.mjs';
+import { createPlexLibraryScan, plexGuidePlaybackReference } from './plex-library-scan.mjs';
 import { openChannelSchedule } from './channel-schedule.mjs';
+import { createGuideReader } from './guide-reader.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup,
-  consent: createPlexLineupConsent, lineupRevalidator: createPlexCanonicalRevalidator, libraryScan: createPlexLibraryScan } });
+  consent: createPlexLineupConsent, lineupRevalidator: createPlexCanonicalRevalidator, libraryScan: createPlexLibraryScan,
+  guidePlaybackReference: plexGuidePlaybackReference } });
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -79,7 +81,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
     if (results.length) throw new Error('Provider storage cleanup required');
   }
   try {
-    let handler;
+    let handler, readGuide;
     if (config.ingress) {
       // Missing identity/credentials must not become fresh remote setup state.
       for (const file of ['identity.json', 'credentials.json']) {
@@ -111,6 +113,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         libraryIndex = await openLibraryIndex({ dataDirectory: config.dataDirectory, canonical, scan: provider.libraryScan({ clientId, fetch }),
           onAccessFailure: () => lineupMaintenance.configurationInvalidated(), onReady: () => { void channelSchedule.update(); } });
         channelSchedule = await openChannelSchedule({ dataDirectory: config.dataDirectory, canonical, libraryIndex });
+        readGuide = createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference: provider.guidePlaybackReference });
         const lineupRevalidator = provider.lineupRevalidator({ credentials, canonical, clientId, fetch, onVerified: () => {
           void libraryIndex.update();
           void channelSchedule.update();
@@ -142,6 +145,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
     server = await createStatusServer({ dataDirectory: config.dataDirectory, name: config.name, handler });
     return Object.freeze({
       server,
+      readGuide,
       close() {
         if (!closePromise) {
           closing = true;

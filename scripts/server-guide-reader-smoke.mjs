@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openChannelSchedule } from '../server/channel-schedule.mjs';
+import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
+import { createGuideReader } from '../server/guide-reader.mjs';
+import { openLibraryIndex } from '../server/library-index.mjs';
+import { plexGuidePlaybackReference } from '../server/plex-library-scan.mjs';
+
+if (process.platform !== 'linux') {
+  console.log('server guide reader smoke: NOT RUN (Linux storage/IPC target required)');
+  process.exit(0);
+}
+const root = await mkdtemp(join(tmpdir(), 'nx-guide-'));
+const dataDirectory = join(root, 'data'), tokenFile = join(root, 'administrator.key');
+const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+const seconds = value => Date.parse(value) / 1000;
+let now = Date.parse('2025-11-03T04:55:00Z'), indexTime = now, confirmed = true;
+const time = () => Math.floor(now / 1000);
+const scope = { scopeEpoch: randomUUID(), configRevision: randomUUID() };
+const grant = (providerServerId = 'source-one', libraryIds = ['1'], principalId = 'fixture-principal') =>
+  ({ providerKind: 'plex', providerServerId, libraryIds, principalId });
+const sources = [grant('source-one', ['1', '2']), grant('source-two')].map(grant => ({
+  grant, serverUrl: 'https://fixture.example', allowLanHttp: false,
+}));
+const channel = (id, name, genre) => ({ id, number: id, name, stock: false, enabled: true, minItems: 1, category: 'general',
+  rules: { type: 'movie', genres: { include: [genre] } } });
+const draft = { providerKind: 'plex', lineup: { catalogVersion: catalog.version, collections: [], enabledFranchiseIds: [],
+  schedule: { timezone: 'America/New_York', episodeOrder: 'classic', watershed: true },
+  channels: [channel(70001, 'Shorts', 'Comedy'), channel(70002, 'Features', 'Drama'),
+    channel(70003, 'Late Features', 'Thriller')] } };
+const item = (resource, libraryId, title, genre, duration, contentRating = 'PG', ratingKey = '1') => ({
+  providerKind: 'plex', providerServerId: resource, libraryId, title, type: 'movie', genres: [genre],
+  ratingKey, duration, contentRating, serverToken: 'fixture-media-secret', serverUrl: 'https://hidden.example',
+});
+const items = [
+  item('source-one', '1', 'Authorized Short', 'Comedy', 1),
+  item('source-one', '2', 'Restricted Short', 'Comedy', 1),
+  item('source-two', '1', 'Other Server Short', 'Comedy', 1),
+  item('source-one', '1', 'Authorized Feature', 'Drama', 80, 'PG', '2'),
+  item('source-one', '1', 'Late Feature', 'Thriller', 80, 'R', '3'),
+];
+const canonical = {
+  base: () => ({ ...scope }),
+  isVerifiedLineup: expected => confirmed && expected.scopeEpoch === scope.scopeEpoch && expected.configRevision === scope.configRevision,
+  getVerifiedLineup: () => confirmed ? { ...scope, draft, verifiedUntil: time() + 90,
+    consent: { accountToken: 'internal-account-secret', sources } } : null,
+};
+let store, index, schedule, pause, started, scans = 0, checks = 0;
+const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
+const rejects = async (read, code) => { await assert.rejects(read, { code }); checks++; };
+const request = (from, to, ...channelIds) => ({ fromSec: seconds(from), toSec: seconds(to), channelIds });
+const dense = request('2025-11-03T01:00:00Z', '2025-11-03T03:30:00Z', 70001);
+
+try {
+  const options = { dataDirectory, now: time };
+  await bootstrapAdministrator({ ...options, tokenFile });
+  const admin = (await readFile(tokenFile, 'utf8')).trim();
+  store = await openCredentialStore(options);
+  const issue = (grant, scopeEpoch = scope.scopeEpoch, grantValidUntil = time() + 120) =>
+    store.issueVerifiedDevice({ deviceCode: randomBytes(32).toString('base64url'), label: 'Fixture TV',
+      pairingExpiresAt: time() + 300, grant, scopeEpoch: scopeEpoch || undefined, grantValidUntil });
+  const [first, second, other, legacy, old, invalidPrincipal] = await Promise.all([
+    issue(grant()), issue(grant()), issue(grant('source-two')), issue(grant(), null),
+    issue(grant(), randomUUID()), issue(grant('source-one', ['1'], 'other-principal')),
+  ]);
+  await store.close();
+  store = await openCredentialStore(options);
+  equal(store.getScopedDevice(first.token).scopeEpoch, scope.scopeEpoch);
+  equal(store.getScopedDevice(legacy.token), null);
+
+  index = await openLibraryIndex({ dataDirectory, canonical, scan: (_verified, { append }) => append(items), now: () => indexTime });
+  await index.update();
+  schedule = await openChannelSchedule({ dataDirectory, canonical, libraryIndex: index, now: () => now });
+  await schedule.update();
+  const libraryIndex = {
+    async *readItems(scope) {
+      scans++;
+      yield* index.readItems(scope);
+      started?.();
+      await pause;
+    },
+  };
+  const guide = createGuideReader({ canonical, credentials: store, channelSchedule: schedule, libraryIndex,
+    playbackReference: plexGuidePlaybackReference, now: () => now });
+  equal(plexGuidePlaybackReference({ ...items[0], ratingKey: '../outside' }), null);
+  for (const secret of [admin, 'invalid', legacy.token, old.token, invalidPrincipal.token]) {
+    await rejects(() => guide(secret, dense), 'guide_access_required');
+  }
+  equal(scans, 0);
+  await rejects(() => guide(first.token, { ...dense, toSec: dense.fromSec + 21601 }), 'invalid_guide_window');
+  await rejects(() => guide(first.token, { ...dense, channelIds: Array.from({ length: 17 }, (_, i) => i + 1) }), 'invalid_guide_window');
+  await rejects(() => guide(first.token, { ...dense, channelIds: [70001, 70001] }), 'invalid_guide_window');
+  await rejects(() => guide(first.token, { ...dense, channelIds: Array(1) }), 'invalid_guide_window');
+  const page = await guide(first.token, dense);
+  equal(page.airings.length, 48);
+  equal(page.airings.every(airing => airing.title === 'Authorized Short'), true);
+  equal(page.airings[0].playback, { providerKind: 'plex', providerServerId: 'source-one', libraryId: '1',
+    ratingKey: '1', metadataPath: '/library/metadata/1' });
+  equal(page.validUntil, page.serverTimeSec + 60);
+  equal(page.configRevision, scope.configRevision);
+  equal(JSON.stringify(page).match(/secret|https:|Restricted Short|Other Server Short|fixture-principal/), null);
+  const remaining = await guide(first.token, { ...dense, cursor: page.nextCursor });
+  equal(remaining.nextCursor, null);
+  equal(remaining.airings.length > 0, true);
+  equal(remaining.airings[0].startSec > page.airings.at(-1).startSec, true);
+  equal((await guide(other.token, dense)).airings.every(airing => airing.title === 'Other Server Short'), true);
+  equal((await guide(second.token, dense)).airings, page.airings);
+  await rejects(() => guide(second.token, { ...dense, cursor: page.nextCursor }), 'guide_cursor_stale');
+  await rejects(() => guide(first.token, { ...dense, toSec: dense.toSec + 1, cursor: page.nextCursor }), 'guide_cursor_stale');
+  const tampered = page.nextCursor.replace(/^\d+/, '49');
+  await rejects(() => guide(first.token, { ...dense, cursor: tampered }), 'guide_cursor_stale');
+
+  const beforePolicy = await guide(first.token, request('2025-11-03T00:00:00Z', '2025-11-03T02:00:00Z', 70003));
+  equal(beforePolicy.airings, []);
+  const afterPolicy = await guide(first.token, request('2025-11-03T01:50:00Z', '2025-11-03T02:15:00Z', 70003));
+  equal(afterPolicy.airings.map(({ startSec, endSec }) => [startSec, endSec]),
+    [[seconds('2025-11-03T02:00:00Z'), seconds('2025-11-03T03:20:00Z')]]);
+  const overnight = request('2025-11-03T04:50:00Z', '2025-11-03T05:20:00Z', 70002);
+  const overnightPage = await guide(first.token, overnight);
+  const midnight = seconds('2025-11-03T05:00:00Z');
+  equal(overnightPage.airings.some(block => block.startSec < midnight && block.endSec > midnight), true);
+  equal(overnightPage.airings.every(block => block.endSec - block.startSec === 4800), true);
+
+  async function duringRead(secret, change, expected) {
+    const reached = new Promise(done => { started = done; });
+    let resume;
+    pause = new Promise(done => { resume = done; });
+    const read = guide(secret, dense);
+    const outcome = rejects(() => read, expected);
+    try { await reached; await change(); }
+    finally { started = pause = undefined; resume(); }
+    await outcome;
+  }
+  await duringRead(second.token, async () => {
+    await rejects(() => guide(first.token, dense), 'guide_busy');
+    await store.revokeDevice(admin, second.deviceId);
+  }, 'guide_access_required');
+  await rejects(() => guide(second.token, dense), 'guide_access_required');
+  await duringRead(first.token, () => { confirmed = false; }, 'guide_access_required');
+  confirmed = true;
+  await duringRead(first.token, async () => { indexTime += 86400000; await index.update(); }, 'guide_unavailable');
+  await rejects(() => guide(first.token, dense), 'guide_unavailable');
+  await schedule.update();
+  await rejects(() => guide(first.token, { ...dense, cursor: page.nextCursor }), 'guide_cursor_stale');
+  const replacement = await guide(first.token, dense);
+  equal(replacement.generation === page.generation, false);
+
+  const narrowing = await issue(grant('source-one', ['1', '2']));
+  const widerPage = await guide(narrowing.token, dense);
+  equal(widerPage.airings.some(airing => airing.title === 'Restricted Short'), true);
+  await duringRead(narrowing.token, () => store.updateVerifiedGrant(narrowing.deviceId, grant(), time() + 120),
+    'guide_access_required');
+  await rejects(() => guide(narrowing.token, { ...dense, cursor: widerPage.nextCursor }), 'guide_cursor_stale');
+  equal((await guide(narrowing.token, dense)).airings, replacement.airings);
+
+  const expiring = await issue(grant(), scope.scopeEpoch, time() + 5);
+  equal((await guide(expiring.token, dense)).validUntil, time() + 5);
+  now += 5000;
+  await rejects(() => guide(expiring.token, dense), 'guide_access_required');
+
+  const rolloverDevice = await issue(grant(), scope.scopeEpoch, time() + 600);
+  const followingDay = request('2025-11-03T05:00:00Z', '2025-11-03T07:30:00Z', 70001);
+  const oldDayPage = await guide(rolloverDevice.token, followingDay);
+  equal(oldDayPage.validUntil <= midnight, true);
+  equal(typeof oldDayPage.nextCursor, 'string');
+  const sameIndex = index.generation(scope);
+  now = midnight * 1000;
+  await schedule.update();
+  equal(index.generation(scope), sameIndex);
+  await rejects(() => guide(rolloverDevice.token, { ...followingDay, cursor: oldDayPage.nextCursor }), 'guide_cursor_stale');
+  equal((await guide(rolloverDevice.token, followingDay)).airings, oldDayPage.airings);
+  equal((await guide(rolloverDevice.token, request('2025-11-03T05:00:00Z', '2025-11-03T05:20:00Z', 70002))).airings,
+    overnightPage.airings.filter(block => block.endSec > midnight));
+
+  scope.scopeEpoch = randomUUID();
+  await rejects(() => guide(rolloverDevice.token, followingDay), 'guide_access_required');
+  console.log(`server guide reader smoke: ${checks} checks passed (scoped credentials, paging, gaps, runover and in-flight invalidation)`);
+} finally {
+  await schedule?.close();
+  await index?.close();
+  await store?.close();
+  await rm(root, { recursive: true, force: true });
+}

@@ -1,5 +1,6 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants, renameSync } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -55,8 +56,11 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
     const info = await candidate.stat();
     if (info.isFile() && info.size <= maxBytes && info.nlink === 1 && info.uid === process.getuid() && !(info.mode & 0o077)) {
       const parsed = JSON.parse(await candidate.readFile('utf8'));
-      if (parsed.version === 3 && Array.isArray(parsed.channels) && Number.isSafeInteger(parsed.from) &&
-          Number.isSafeInteger(parsed.until) && parsed.manifests && parsed.limitations) saved = parsed;
+      if (parsed.version === 4 && typeof parsed.generation === 'string' && Array.isArray(parsed.channels) &&
+          Number.isSafeInteger(parsed.from) && Number.isSafeInteger(parsed.until) &&
+          Number.isSafeInteger(parsed.windowUntil) && parsed.windowUntil > parsed.until &&
+          Array.isArray(parsed.dayKeys) && parsed.dayKeys.length === 3 && parsed.dayKeys.every(day => /^\d{4}-\d{2}-\d{2}$/.test(day)) &&
+          parsed.manifests && parsed.limitations) saved = parsed;
     }
   } catch { /* A missing or unreadable cache can be regenerated from the verified index. */ }
   finally { await candidate?.close(); }
@@ -78,7 +82,7 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
       const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(60000)]);
       const history = sameInput(saved, input) ? saved.manifests : null;
       const result = await pack(verified.draft, now(), history, libraryIndex.readItems(input, { includeCollections: true }), signal);
-      const next = { version: 3, ...input, ...result };
+      const next = { version: 4, generation: randomUUID(), ...input, ...result };
       const text = JSON.stringify(next) + '\n';
       if (Buffer.byteLength(text) > maxBytes) throw new Error('schedule_capacity');
       file = await open(scratch, 'wx', 0o600);
@@ -116,6 +120,27 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
   }
 
   return { update,
+    openWindow(fromSec, toSec) {
+      const snapshot = saved;
+      const scope = currentInput();
+      const isCurrent = () => !shutdown.signal.aborted && !storageFailed && snapshot === saved &&
+        coversNow() && sameInput(snapshot, currentInput());
+      if (!isCurrent() || fromSec * 1000 < snapshot.from || toSec * 1000 > snapshot.windowUntil) return null;
+      return { generation: snapshot.generation, scope, isCurrent, validUntil: snapshot.until / 1000,
+        *airings(channelIds) {
+          for (const channel of snapshot.channels) {
+            if (!channelIds.has(channel.id)) continue;
+            // Include the prior day's tail to preserve an airing across midnight.
+            for (const day of snapshot.dayKeys) {
+              const { blocks } = JSON.parse(snapshot.manifests[`plex90_manifest_canonical_${channel.id}_${day}`]);
+              for (const { ratingKey, startSec, endSec } of blocks) {
+                if (endSec > fromSec && startSec < toSec) yield { channel, ratingKey, startSec, endSec };
+              }
+            }
+          }
+        },
+      };
+    },
     status() {
       const input = currentInput();
       if (storageFailed) return { state: 'storage_unavailable' };

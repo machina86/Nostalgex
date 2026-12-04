@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Bounded private Server Mode guide)
+
+**Changed.** The server reads guide windows from the existing daily schedule and verified Plex index. It preserves gaps and overnight runover and returns compact airings with provider-relative playback references. A device needs independently verified access that matches the current lineup scope. The reader rechecks that access before returning a page.
+
+**Half-done.** The reader is internal on `feature/server-sync`. Each populated page currently streams the bounded local index. The network route, device enrollment and normal Settings enablement are pending. Live Plex, physical Roku and large-library performance remain unverified.
+
+**Validation.** `npm test` passed, including 52 guide checks and 312 provider runtime checks. Both test images built. The 52 guide checks passed again in the backend image with networking disabled, and the Docker smoke suite passed 94 checks.
+
+**Next.** Bind the existing pairing flow to verified lineup access and exercise the reader through the protected device route.
+
 ## 2026-12-03 (Time rules for private Server Mode schedules)
 
 **Changed.** The web tuner and private server schedule share the same pool rules for channel hours, rating blocks, TV-only windows and watershed. The server uses the lineup’s local clock and schedules a full programme only if it fits the policy window. Eligible programmes can still run through a boundary. A channel has a gap when no programme fits.

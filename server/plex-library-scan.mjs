@@ -10,6 +10,10 @@ const { minutesFromPlexMs, exactSecondsFromPlexMs } = globalThis.NostalgexDailyM
 const pageSize = 50;
 const fail = code => { throw new PlexAccessError(code); };
 const plexId = value => (typeof value === 'string' || Number.isSafeInteger(value)) && /^\d{1,24}$/.test(String(value));
+export function plexGuidePlaybackReference({ providerKind, providerServerId, libraryId, ratingKey }) {
+  if (providerKind !== 'plex' || typeof ratingKey !== 'string' || !plexId(ratingKey)) return null;
+  return { providerKind, providerServerId, libraryId, ratingKey, metadataPath: `/library/metadata/${ratingKey}` };
+}
 const text = (value, maximum) => typeof value === 'string' ? value.slice(0, maximum) : '';
 const number = value => Number.isFinite(value) && value >= 0 ? value : 0;
 const tmdbId = row => number(channelFilter.parseTmdbIdFromPlex({ guid: text(row.guid, 1024),

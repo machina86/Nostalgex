@@ -2,6 +2,7 @@
 // Runs in a separate Node process so the existing scheduler sees the lineup timezone.
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { scheduleItemKey as itemKey, sourcesKey } from './schedule-item-key.mjs';
 import filter from '../scripts/nostalgex-channel-filter.cjs';
 import '../scripts/nostalgex-daily-manifest.js';
 import '../scripts/nostalgex-collections.js';
@@ -16,9 +17,7 @@ const collections = globalThis.NostalgexCollections;
 const franchises = globalThis.NostalgexFranchiseLineup;
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const stock = new Map(catalog.channels.map(channel => [channel.id, channel]));
-const sourcesKey = (...ids) => Buffer.from(JSON.stringify(ids)).toString('base64url');
 const libraryKey = row => sourcesKey(row.providerServerId, row.libraryId);
-const itemKey = row => sourcesKey(row.providerServerId, row.libraryId, row.ratingKey);
 const collectionKey = row => sourcesKey(row.providerServerId, row.collectionId);
 const indexed = [], rawCollections = new Map();
 
@@ -149,6 +148,7 @@ for (const day of days) {
 }
 const manifests = Object.fromEntries([...stored].filter(([key]) => dayKeys.some(day => key.endsWith('_' + day))));
 const channels = airing.map(({ channel }) => ({ id: channel.id, number: channel.number ?? channel.id, name: channel.name }));
-process.stdout.write(JSON.stringify({ from: current, until: tomorrow, channels, blocks, manifests,
+process.stdout.write(JSON.stringify({ from: current, until: tomorrow, windowUntil: engine.startOfNextLocalDayMs(tomorrow),
+  dayKeys, channels, blocks, manifests,
   limitations: { timedChannels,
     unavailableCollections: selectedCollections.size - rawCollections.size, dynamicConflicts, dynamicOverCap: dynamic.overCap + dynamic.overCapFound } }));

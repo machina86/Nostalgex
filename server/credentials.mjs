@@ -96,7 +96,9 @@ function validate(state, serverId) {
       || !Array.isArray(state.devices) || state.devices.length > 64 || !Array.isArray(state.usedPairings) || state.usedPairings.length > 160) fail('invalid_credential_store');
   const ids = new Set([state.administrator.id]), hashes = new Set([state.administrator.tokenHash]), pairings = new Set();
   for (const device of state.devices) {
-    if (!keys(device, 'createdAt,expiresAt,grant,grantValidUntil,id,label,tokenHash') || !uuid(device.id) || ids.has(device.id)
+    const legacy = keys(device, 'createdAt,expiresAt,grant,grantValidUntil,id,label,tokenHash');
+    const scoped = keys(device, 'createdAt,expiresAt,grant,grantValidUntil,id,label,scopeEpoch,tokenHash') && uuid(device.scopeEpoch);
+    if ((!legacy && !scoped) || !uuid(device.id) || ids.has(device.id)
         || !hashed(device.tokenHash) || hashes.has(device.tokenHash) || !labelValid(device.label) || !stamp(device.createdAt)
         || !stamp(device.expiresAt) || device.expiresAt <= device.createdAt || device.expiresAt - device.createdAt > MAX_AGE
         || !stamp(device.grantValidUntil) || device.grantValidUntil <= device.createdAt || device.grantValidUntil > device.expiresAt
@@ -141,6 +143,11 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     const record = snapshot.devices.find((d) => d.expiresAt > now() && matches(secret, d.tokenHash, 'device'));
     return record ? { role: 'device', id: record.id, expiresAt: record.expiresAt } : null;
   }
+  function verifiedDevice(secret) {
+    const actor = available() && identify(secret);
+    const device = actor?.role === 'device' && state.devices.find((d) => d.id === actor.id);
+    return device && device.grantValidUntil > now() ? device : null;
+  }
   function requireAdmin(secret, snapshot) { if (identify(secret, snapshot)?.role !== 'admin') fail('admin_required'); }
   const authorized = (check) => { try { return check === undefined || (typeof check === 'function' && check() === true); } catch { return false; } };
   function mutate(change, authorize) {
@@ -167,29 +174,36 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     isAdministratorId(id) { return available() && state.administrator.id === id; },
     authenticate(secret) { return available() ? identify(secret) : null; },
     authorizeLibrary(secret, resource) {
-      if (!available()) return false;
-      const actor = identify(secret);
-      const device = actor?.role === 'device' && state.devices.find((d) => d.id === actor.id);
-      return !!device && device.grantValidUntil > now() && allowsLibraryRead(device.grant, resource);
+      const device = verifiedDevice(secret);
+      return !!device && allowsLibraryRead(device.grant, resource);
+    },
+    // Trusted read adapter. Existing unbound credentials cannot read a canonical guide.
+    getScopedDevice(secret) {
+      const device = verifiedDevice(secret);
+      if (!device?.scopeEpoch) return null;
+      const { id, scopeEpoch, grant, grantValidUntil } = device;
+      return { id, scopeEpoch, grant: snapshotGrant(grant), grantValidUntil };
     },
     // Internal verifier/issuance adapter only. This is NOT a public enrollment
     // method and does not turn a caller-provided grant into provider proof.
     // authorize is trusted synchronous code, never JSON. The coordinator still
     // owns post-persistence invalidation/discard before delivering any token.
-    async issueVerifiedDevice({ deviceCode, pairingExpiresAt, label, grant, grantValidUntil, expiresIn = MAX_AGE, administratorId, authorize }) {
+    async issueVerifiedDevice({ deviceCode, pairingExpiresAt, label, grant, grantValidUntil, scopeEpoch, expiresIn = MAX_AGE, administratorId, authorize }) {
       const verified = snapshotGrant(grant);
       return mutate((draft) => {
         const time = now();
         if (administratorId !== undefined && administratorId !== draft.administrator.id) fail('admin_authorization_changed');
         if (typeof deviceCode !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(deviceCode) || !stamp(pairingExpiresAt)
             || pairingExpiresAt <= time || pairingExpiresAt > time + 300 || !labelValid(label)
+            || (scopeEpoch !== undefined && !uuid(scopeEpoch))
             || !Number.isSafeInteger(expiresIn) || expiresIn < 1 || expiresIn > MAX_AGE) fail('invalid_issuance');
         const codeHash = hash(deviceCode);
         if (draft.usedPairings.some((p) => p.hash === codeHash)) fail('pairing_already_issued');
         if (draft.devices.length >= 64 || draft.usedPairings.length >= 160) fail('credential_capacity');
         const scope = proof(verified, grantValidUntil, time, time + expiresIn);
         const secret = token('device'), id = randomUUID();
-        draft.devices.push({ id, tokenHash: hash(secret), label: label.trim(), createdAt: time, expiresAt: time + expiresIn, grant: scope, grantValidUntil });
+        draft.devices.push({ id, tokenHash: hash(secret), label: label.trim(), createdAt: time, expiresAt: time + expiresIn,
+          grant: scope, grantValidUntil, ...(scopeEpoch === undefined ? {} : { scopeEpoch }) });
         draft.usedPairings.push({ hash: codeHash, expiresAt: pairingExpiresAt, deviceId: id });
         return { deviceId: id, token: secret, expiresAt: time + expiresIn };
       }, authorize);
