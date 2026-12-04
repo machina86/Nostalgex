@@ -12,7 +12,7 @@ export function plexPrincipalId(account) {
 
 // Internal HTTP primitive. Callers own the fixed/verified URL boundary.
 export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fetch }) {
-  return async function json(url, token, { method = 'GET' } = {}) {
+  return async function json(url, token, { method = 'GET', signal } = {}) {
     let reader, response, failure = 'network';
     let stage = 'media';
     try {
@@ -22,7 +22,8 @@ export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fet
         : 'media';
       const headers = { Accept: 'application/json', 'X-Plex-Client-Identifier': clientId, 'X-Plex-Product': 'Nostalgex Server' };
       if (token) headers['X-Plex-Token'] = token;
-      response = await fetcher(url, { method, headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
+      const timeout = AbortSignal.timeout(5000);
+      response = await fetcher(url, { method, headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       failure = 'authentication';
       if ([401, 403, 498].includes(response.status)) fail('provider_auth_failed');
       failure = 'http_status';
@@ -51,7 +52,7 @@ export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fet
       // Fixed stages/reasons and numeric status only. Never log URL, headers,
       // body, IDs, token, exception message or media-server address.
       const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : failure;
-      console.warn(`Plex request failed: stage=${stage} reason=${reason} status=${response?.status ?? 0}`);
+      if (!signal?.aborted) console.warn(`Plex request failed: stage=${stage} reason=${reason} status=${response?.status ?? 0}`);
       if (error instanceof PlexAccessError) throw error;
       fail('provider_unavailable');
     } finally {

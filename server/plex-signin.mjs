@@ -42,6 +42,15 @@ export function createPlexSignIn({ credentials, requestContext, clientId, admini
     for (const row of records.values()) if (!live(row) && !row.busy) records.delete(row.requestId);
   }
   function remaining(row) { return Math.max(0, Math.floor(Math.min(row.expiresAt - now(), row.expiresMono - monotonicNow()))); }
+  function ownedRecord(requestId, secret) {
+    const actor = admin(secret); prune();
+    const row = records.get(requestId);
+    if (!row || row.administratorId !== actor.id || row.authorization.binding !== actor.binding || !live(row)) fail('signin_invalidated');
+    return row;
+  }
+  function status(row) {
+    return { state: row.accountToken ? 'proof_ready' : 'pending', expiresIn: remaining(row), interval: 5 };
+  }
   function run(row, fn) {
     row.busy = true;
     const operation = (async () => {
@@ -81,12 +90,11 @@ export function createPlexSignIn({ credentials, requestContext, clientId, admini
         } catch (error) { invalidate(row); throw error; }
       });
     },
+    status(requestId, secret) { return status(ownedRecord(requestId, secret)); },
     async poll(requestId, secret) {
-      const actor = admin(secret); prune();
-      const row = records.get(requestId);
-      if (!row || row.administratorId !== actor.id || row.authorization.binding !== actor.binding || !live(row)) fail('signin_invalidated');
+      const row = ownedRecord(requestId, secret);
       if (row.busy) fail('signin_in_progress');
-      if (row.accountToken) return { state: 'proof_ready', expiresIn: remaining(row), interval: 5 };
+      if (row.accountToken) return status(row);
       if (row.nextPoll > monotonicNow()) fail('slow_down');
       row.nextPoll = monotonicNow() + 5;
       return run(row, async () => {
@@ -97,7 +105,7 @@ export function createPlexSignIn({ credentials, requestContext, clientId, admini
           invalidate(row); fail('provider_unavailable');
         }
         if (token(pin.authToken)) row.accountToken = pin.authToken;
-        return { state: row.accountToken ? 'proof_ready' : 'pending', expiresIn: remaining(row), interval: 5 };
+        return status(row);
       });
     },
     cancel(requestId, secret) {

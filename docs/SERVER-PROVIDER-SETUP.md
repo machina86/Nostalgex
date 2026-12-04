@@ -149,9 +149,32 @@ with one draft per administrator session and a maximum of 32. A successful
 replacement invalidates the previous handle. Resume and cancel require the
 initiating session. A missing, expired, replaced or foreign handle returns
 410 to an authenticated requester. Logout, administrator rotation and server
-restart invalidate draft access. Staging records the scope for a future consent
-flow. Provider verification, canonical persistence and shared guide activation
-are pending.
+restart invalidate draft access.
+
+### Plex consent for a staged lineup
+
+In opt-in Plex Server Mode, these protected POST routes run independently of
+the single-profile setup harness. The backend allows one active lineup consent
+request per process. Its lifetime is limited by the staged draft, Plex PIN and
+administrator session deadlines.
+
+| Route under `/api/v1/admin/lineup/consent/` | JSON body | Result |
+| --- | --- | --- |
+| `start` | `{ "draftId": "...", "allowLanHttp": false }` | 201 with the backend-created request ID, Plex authorization URL, expiry and poll interval. |
+| `resume` | No body | 200 with idle or the initiating session's request and draft IDs, state and remaining time. |
+| `poll` | `{ "requestId": "..." }` | 200 with pending or proof-ready status after checking the original PIN with Plex. |
+| `verify` | `{ "requestId": "...", "confirm": true }` | 200 with verified status, source count and remaining time. |
+| `cancel` | `{ "requestId": "..." }` | 200 with cancelled status. |
+
+Verification reads the account and registered servers with the backend-owned
+Plex proof. It ranks up to eight registered origins per server using the tuner
+resolver and checks the PMS identifier before sending the resource token to the
+selected origin. Registered HTTPS routes use standard TLS checks. Private-IP
+LAN HTTP requires explicit acknowledgment and is eligible for sources without
+a supported registered HTTPS origin. The server checks every selected library
+and holds the exact verified scope in memory until expiry or invalidation.
+Verification has a 25-second budget with at most two sources processed at once.
+Canonical publication, the Settings consent flow and shared guides are pending.
 
 ## Operational failure diagnostics
 

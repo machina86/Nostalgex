@@ -221,6 +221,7 @@ try {
   equal((await postLineup('resume', handle)).body, staged.body);
   equal((await postLineup('cancel', handle)).body, { state: 'cancelled' });
   equal((await postLineup('resume', handle)).status, 410);
+  equal((await probe(providerHeaders, '/api/v1/admin/lineup/consent/resume', 'POST')).body, { state: 'idle' });
   // Reject unauthenticated or malformed setup before any native Plex call.
   const setupPath = '/api/v1/admin/provider/setup/start';
   equal((await probe(fixtureHeaders, setupPath, 'POST')).status, 401);

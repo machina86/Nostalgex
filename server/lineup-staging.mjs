@@ -69,6 +69,9 @@ export function createLineupStaging({ administratorAuthorization, validate, now 
     get(authorization, draftId) {
       return structuredClone(lookup(authorization, draftId).snapshot);
     },
+    isCurrent(authorization, draftId) {
+      try { return !!lookup(authorization, draftId); } catch { return false; }
+    },
     cancel(authorization, draftId) {
       const { owner } = lookup(authorization, draftId);
       records.delete(owner.binding);

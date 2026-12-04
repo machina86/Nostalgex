@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Plex consent for a staged lineup)
+
+**Changed.** Committed session-owned lineup drafts locally as `4c654e4d`. The next change binds the draft to server-owned Plex PIN proof and checks every selected library on each requested Plex server. It ranks registered routes with the tuner resolver and checks the exact Plex server identity before sending the resource token. The temporary proof expires with the staged draft, PIN or administrator session.
+
+**Half-done.** Multi-server Plex consent is in the `feature/server-sync` worktree. Verification holds the selected scope in memory. Canonical storage and the normal Settings and device flows are pending.
+
+**Validation.** Full `npm test` passed on Node 22.23.5, including 216 provider setup checks. Both local images built and the disposable Docker suite passed 90 checks. Live Plex and physical Roku testing are pending.
+
+**Next.** Publish the configuration and encrypted consent reference atomically under an expected revision and a separate scope epoch.
+
 ## 2026-12-03 (Session-owned lineup drafts)
 
 **Changed.** Opt-in Server Mode can stage a validated lineup draft for its initiating administrator session. The server issues an opaque handle and keeps the ordered selections and policy in memory for at most five minutes from the start of the upload. Resume retains the original deadline. Cancellation or replacement invalidates the old handle, and a stale upload cannot bring it back. The validation route still checks drafts without staging them.

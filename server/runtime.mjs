@@ -19,9 +19,10 @@ import { createAdminUiHandler } from './admin-ui.mjs';
 import { createLineupDraftValidator } from './lineup-draft.mjs';
 import { createLineupDraftHandler } from './lineup-draft-http.mjs';
 import { createLineupStaging } from './lineup-staging.mjs';
+import { createPlexLineupConsent } from './plex-lineup-consent.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
-const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup } });
+const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup, consent: createPlexLineupConsent } });
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -62,11 +63,11 @@ export function readRuntimeConfiguration(env = process.env) {
 
 export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, vault, maintenance, setup, staging, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
-    for (const close of [() => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
+    for (const close of [() => lineupConsent?.close(), () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
       try { await close(); } catch (error) { results.push(error); }
     }
     if (results.length) throw new Error('Provider storage cleanup required');
@@ -97,10 +98,11 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         maintenance = createProviderMaintenance({ vault, revalidator });
         await maintenance.start(); // Failure withholds verification but leaves admin recovery available.
         providerHandler = createProviderMaintenanceHandler({ ingress: config.ingress, sessions, maintenance });
-        setup = providerFactories[config.provider.kind].setup({ credentials, vault, fetch,
-          clientId: 'nostalgex-server-' + await loadIdentity(config.dataDirectory),
-          administratorAuthorization });
-        setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance });
+        const clientId = 'nostalgex-server-' + await loadIdentity(config.dataDirectory);
+        const provider = providerFactories[config.provider.kind];
+        setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
+        lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
+        setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance, lineupConsent });
       }
       handler = (request, response) => {
         if (closing) {
@@ -128,6 +130,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
           closing = true;
           sessions?.close(); // Invalidate before draining login bodies.
           staging?.close();
+          lineupConsent?.close().catch(() => {});
           // Stop timers/provider decisions before waiting for HTTP bodies.
           const providerStop = maintenance?.close();
           providerStop?.catch(() => {}); // Report below after all resources drain.

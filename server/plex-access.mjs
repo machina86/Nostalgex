@@ -15,6 +15,10 @@ export function plexServerOrigin(value) {
 }
 const origin = plexServerOrigin;
 
+export function hasPlexIdentity(reply, providerServerId) {
+  return reply?.MediaContainer?.machineIdentifier === providerServerId;
+}
+
 export function createPlexAccessVerifier({
   serverUrl, providerServerId, indexerPrincipalId, libraryIds, clientId,
   allowLanHttp = false, getProof = async () => null,
@@ -55,7 +59,7 @@ export function createPlexAccessVerifier({
     });
     if (!listed) fail('provider_access_denied');
     const identity = await json(target.origin + '/identity'); // No token to an unverified origin.
-    if (identity?.MediaContainer?.machineIdentifier !== configured.providerServerId) fail('provider_access_denied');
+    if (!hasPlexIdentity(identity, configured.providerServerId)) fail('provider_access_denied');
     const sections = await json(target.origin + '/library/sections', resource.accessToken);
     if (!Array.isArray(sections?.MediaContainer?.Directory)) fail('provider_unavailable');
     const visible = new Set(sections.MediaContainer.Directory.filter((s) => s && ['movie', 'show'].includes(s.type)).map((s) => String(s.key)));

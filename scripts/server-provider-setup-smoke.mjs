@@ -15,6 +15,9 @@ import { createPlexIndexerSetup } from '../server/plex-indexer.mjs';
 import { createPlexProfileRevalidator } from '../server/plex-profile.mjs';
 import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
 import { createServerRuntime } from '../server/runtime.mjs';
+import { createLineupDraftValidator } from '../server/lineup-draft.mjs';
+import { createLineupStaging } from '../server/lineup-staging.mjs';
+import { createPlexLineupConsent } from '../server/plex-lineup-consent.mjs';
 
 const temporary = await mkdtemp(join(tmpdir(), 'nx-provider-setup-')), fixtures = [], gates = [];
 let checks = 0, serial = 0, runtime;
@@ -24,6 +27,42 @@ const outcome = (p) => p.then((value) => ({ value }), (error) => ({ error }));
 function gate() { let release; const wait = new Promise((done) => { release = done; }); const g = { wait, release }; gates.push(g); return g; }
 const origin = 'http://nostalgex.example.test:8080', media = 'https://media.example.test:32400';
 const response = (value) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
+const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+const draft = { schemaVersion: 1, providerKind: 'plex', sources: [
+  { providerServerId: 'second-source', libraryIds: ['1'] }, { providerServerId: 'server-fixture', libraryIds: ['2', '1'] },
+], lineup: { catalogVersion: catalog.version, channels: [], collections: [], enabledBundleIds: [], enabledFranchiseIds: [],
+  disabledFranchiseIds: [], schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false } } };
+const stageBody = { expectedRevision: null, draft };
+const firstRoute = 'https://first-consent.example.test', secondRoute = 'https://second-consent.example.test';
+function useLineupProvider(f) {
+  const originalFetch = f.fetch;
+  f.fetch = async (url, options) => {
+    const { origin, pathname } = new URL(url);
+    if (!['/api/v2/resources', '/identity', '/library/sections'].includes(pathname)) return originalFetch(url, options);
+    f.calls.push({ url, options }); if (f.hook) await f.hook(url, options);
+    if (pathname === '/api/v2/resources') {
+      const resource = (clientIdentifier, accessToken, connections) => ({ clientIdentifier, provides: 'server', accessToken, connections });
+      const first = resource('server-fixture', 'fixture-first-resource', [{ uri: firstRoute }, { uri: 'http://10.40.0.8:32400', local: true }]);
+      const second = resource('second-source', 'fixture-second-resource', f.mode === 'http-only'
+        ? [{ uri: 'http://10.40.0.9:32400', local: true }, { uri: 'http://198.51.100.9' }]
+        : [{ uri: secondRoute, local: f.mode !== 'try-other-route' }, { uri: 'https://mismatch.example.test', local: f.mode === 'try-other-route' }]);
+      const extra = resource('extra-source', 'fixture-extra-resource', [{ uri: 'https://extra.example.test' }]);
+      return response([first, extra, ...(f.mode === 'missing-source' ? [] : f.mode === 'duplicate-source' ? [second, second] : [second])]);
+    }
+    const isFirst = [firstRoute, 'http://10.40.0.8:32400'].includes(origin);
+    if (pathname === '/identity') {
+      equal(options.headers['X-Plex-Token'], undefined);
+      if (origin === firstRoute && f.mode === 'tls-error') throw new TypeError('fixture TLS error');
+      const id = origin === 'https://mismatch.example.test' ? 'unexpected-source' : isFirst ? 'server-fixture'
+        : f.mode === 'wrong-identity' ? 'wrong-source' : f.mode === 'no-identity' ? undefined : 'second-source';
+      return response({ MediaContainer: { machineIdentifier: id } });
+    }
+    equal(options.headers['X-Plex-Token'], isFirst ? 'fixture-first-resource' : 'fixture-second-resource');
+    const rows = [{ key: '1', type: 'movie' }, { key: '2', type: 'show' }, { key: '99', type: 'show' }];
+    return response({ MediaContainer: { Directory: f.mode === 'missing-library' && !isFirst ? rows.slice(1)
+      : f.mode === 'duplicate-library' && !isFirst ? [rows[0], rows[0]] : rows } });
+  };
+}
 async function fixture() {
   const directory = join(temporary, 'data-' + serial++), keyFile = directory + '.key', tokenFile = directory + '.admin';
   let time = 1800000000, mono = 0;
@@ -34,7 +73,7 @@ async function fixture() {
   const vault = await openProviderVault({ dataDirectory: directory, keyFile, now });
   const sessions = createAdminSessions({ credentials, now: () => time * 1000, monotonicNow: () => mono * 1000 });
   const authorization = createAdministratorAuthorizer({ credentials, sessions });
-  const f = { directory, keyFile, secret, credentials, vault, sessions, now, monotonicNow, calls: [], mode: 'ok', workers: [],
+  const f = { directory, keyFile, secret, credentials, vault, sessions, authorization, now, monotonicNow, calls: [], mode: 'ok', workers: [],
     advance(seconds) { time += seconds; mono += seconds; },
     login() { const input = { ...sessions.start({ administratorSecret: secret, origin, encrypted: false }), origin, encrypted: false };
       return { input, capability: sessions.createAuthorization(input), logout: () => sessions.logout(input) }; },
@@ -154,6 +193,69 @@ try {
   maintenance.configurationChanged(changed); oldHeld.release(); await maintenance.start();
   equal(maintenance.status().state, 'verified'); equal(concurrent.vault.getVerifiedProfile().grant.libraryIds, ['2']); equal(timers.size, 1);
 
+  const lineup = await fixture(); useLineupProvider(lineup);
+  const staging = createLineupStaging({ administratorAuthorization: lineup.authorization,
+    validate: createLineupDraftValidator({ catalog, providerKind: 'plex' }),
+    now: () => lineup.now() * 1000, monotonicNow: () => lineup.monotonicNow() * 1000 });
+  const consent = createPlexLineupConsent({ ...lineup, clientId: 'client-fixture', staging, administratorAuthorization: lineup.authorization });
+  lineup.workers.push(consent);
+  const ownerLineup = lineup.login(), foreign = lineup.login(), capability = ownerLineup.capability;
+  let staged = staging.begin(capability)(stageBody);
+  const startLineup = async (allowLanHttp = false) => (await consent.start(staged.draftId, capability, allowLanHttp)).requestId;
+  const pollLineup = async id => { lineup.advance(5); equal((await consent.poll(id, capability)).state, 'proof_ready'); };
+  lineup.advance(15);
+  const lineupId = await startLineup();
+  equal(consent.resume(capability).expiresIn, 285);
+  equal(consent.resume(foreign.capability), { state: 'idle' });
+  await rejects(() => consent.poll(lineupId, foreign.capability), ['lineup_consent_invalidated']);
+  await rejects(() => consent.verify(lineupId, capability), ['provider_proof_required']);
+  await pollLineup(lineupId);
+  for (const [mode, code] of Object.entries({ 'missing-source': 'provider_access_denied', 'duplicate-source': 'provider_unavailable',
+    'wrong-identity': 'provider_access_denied', 'no-identity': 'provider_access_denied', 'missing-library': 'provider_access_denied',
+    'duplicate-library': 'provider_unavailable', 'http-only': 'lan_http_confirmation_required' })) {
+    lineup.mode = mode; lineup.calls.length = 0;
+    await rejects(() => consent.verify(lineupId, capability), [code]);
+    await rejects(() => consent.getVerified(lineupId, capability), ['provider_proof_required']);
+    if (['wrong-identity', 'no-identity', 'missing-source', 'duplicate-source'].includes(mode)) {
+      equal(lineup.calls.some(c => c.url === secondRoute + '/library/sections'), false);
+    }
+    equal(lineup.calls.some(c => c.url.startsWith('https://extra.example.test') || c.url.startsWith('http:')), false);
+  }
+  lineup.mode = 'try-other-route';
+  equal(await consent.verify(lineupId, capability), { state: 'verified', sources: 2, expiresIn: 280 });
+  const verified = consent.getVerified(lineupId, capability);
+  equal(verified.draft, draft);
+  equal(verified.sources.map(({ grant }) => grant), draft.sources.map(source => ({ providerKind: 'plex', principalId: 'principal-fixture', ...source })));
+  equal(verified.sources.map(({ serverUrl }) => serverUrl), [secondRoute, firstRoute]);
+  equal(lineup.vault.readForRevalidation(), null);
+  equal(consent.cancel(lineupId, capability), { state: 'cancelled' });
+
+  const lanId = await startLineup(true); await pollLineup(lanId);
+  lineup.mode = 'http-only'; await consent.verify(lanId, capability);
+  equal(consent.getVerified(lanId, capability).sources.map(source => source.allowLanHttp), [true, false]);
+  lineup.mode = 'tls-error'; lineup.calls.length = 0;
+  await rejects(() => consent.verify(lanId, capability), ['provider_access_denied']);
+  equal(lineup.calls.some(call => call.url.startsWith('http:')), false);
+  await rejects(() => consent.getVerified(lanId, capability), ['provider_proof_required']);
+  consent.cancel(lanId, capability);
+  lineup.mode = 'ok';
+
+  for (const change of ['cancel', 'replace', 'expiry', 'logout']) {
+    staged = staging.begin(lineup.sessions.createAuthorization(ownerLineup.input))(stageBody);
+    const id = await startLineup(); await pollLineup(id);
+    const entered = gate(), release = gate();
+    lineup.hook = async url => { if (url === secondRoute + '/library/sections') { entered.release(); await release.wait; } };
+    const result = outcome(consent.verify(id, capability)); await entered.wait;
+    if (change === 'cancel') consent.cancel(id, capability);
+    if (change === 'replace') staging.begin(capability)(stageBody);
+    if (change === 'expiry') { lineup.advance(290); lineup.sessions.createAuthorization(ownerLineup.input); lineup.advance(5); }
+    if (change === 'logout') ownerLineup.logout();
+    release.release(); lineup.hook = undefined;
+    equal((await result).error.code, 'lineup_consent_invalidated');
+    await rejects(() => consent.getVerified(id, capability), [change === 'logout' ? 'admin_required' : 'lineup_consent_invalidated']);
+  }
+  staging.close();
+
   // Mount the actual runtime and complete one full API flow. Only the existing
   // five-second native PIN poll interval uses real time; no provider account.
   const web = await fixture(); await web.setup.close(); web.sessions.close(); await web.vault.close(); await web.credentials.close();
@@ -214,6 +316,40 @@ try {
   await runtime.close(); runtime = undefined;
   const saved = await openProviderVault({ dataDirectory: web.directory, keyFile: web.keyFile });
   equal(saved.getVerifiedProfile(), null); equal(saved.readForRevalidation().grant.libraryIds, ['2']); await saved.close();
+
+  const consentWeb = await fixture(); useLineupProvider(consentWeb);
+  await consentWeb.setup.close(); consentWeb.sessions.close(); await consentWeb.vault.close(); await consentWeb.credentials.close();
+  runtime = await createServerRuntime({ env: { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
+    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin]), NOSTALGEX_PROVIDER_MODE: 'on',
+    NOSTALGEX_PROVIDER_KEY_FILE: consentWeb.keyFile }, fetch: consentWeb.fetch });
+  runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
+  async function webLogin() {
+    const result = await ask('/api/v1/admin/session', {}, { administratorSecret: consentWeb.secret });
+    equal(result.status, 201);
+    return { Cookie: result.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': result.body.csrfToken };
+  }
+  const consentHeaders = await webLogin(), foreignHeaders = await webLogin(), consentPath = '/api/v1/admin/lineup/consent/';
+  const webDraft = await ask('/api/v1/admin/lineup/stage', consentHeaders, stageBody);
+  const draftId = webDraft.body.draftId;
+  equal(webDraft.status, 201);
+  equal((await ask(consentPath + 'start', foreignHeaders, { draftId, allowLanHttp: false })).status, 410);
+  equal((await ask(consentPath + 'start', consentHeaders, { draftId, allowLanHttp: false, serverUrl: firstRoute })).status, 400);
+  const began = await ask(consentPath + 'start', consentHeaders, { draftId, allowLanHttp: false });
+  equal(began.status, 201); equal(new URL(began.body.authorizationUrl).origin, 'https://app.plex.tv');
+  const requestBody = { requestId: began.body.requestId };
+  equal((await ask(consentPath + 'resume', foreignHeaders)).body, { state: 'idle' });
+  equal((await ask(consentPath + 'resume', consentHeaders)).body.draftId, draftId);
+  equal((await ask(consentPath + 'verify', consentHeaders, { ...requestBody, confirm: true, grants: [] })).status, 400);
+  await delay(5100);
+  equal((await ask(consentPath + 'poll', consentHeaders, requestBody)).body.state, 'proof_ready');
+  const webVerified = await ask(consentPath + 'verify', consentHeaders, { ...requestBody, confirm: true });
+  equal(webVerified.status, 200); equal(webVerified.body.state, 'verified'); equal(webVerified.body.sources, 2);
+  equal(Object.keys(webVerified.body).sort(), ['expiresIn', 'sources', 'state']);
+  equal((await ask(consentPath + 'resume', consentHeaders)).body.state, 'verified');
+  equal((await ask('/api/v1/admin/lineup/cancel', consentHeaders, { draftId })).status, 200);
+  equal((await ask(consentPath + 'resume', consentHeaders)).body, { state: 'idle' });
+  equal((await ask('/api/v1/admin/provider/status', consentHeaders, undefined, 'GET')).body.state, 'not_configured');
+  await runtime.close(); runtime = undefined;
   console.log(`server-provider-setup smoke: ${checks} checks passed (independent consent, registered choices, real runtime API, fixture Plex)`);
 } finally {
   for (const g of gates) g.release(); await runtime?.close();

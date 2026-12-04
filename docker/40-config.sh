@@ -89,6 +89,12 @@ location ^~ /api/v1/admin/provider/setup/ {
     include /tmp/nostalgex/server-proxy.inc;
     proxy_read_timeout 35s;
 }
+location ^~ /api/v1/admin/lineup/consent/ {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 35s;
+}
 location = /admin { return 308 /admin/; }
 location ^~ /admin/ {
     access_log off;
