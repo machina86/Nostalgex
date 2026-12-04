@@ -21,7 +21,7 @@ const draft = { providerKind: 'plex', lineup: { catalogVersion: catalog.version,
 const item = (server, library, key, genre, contentRating = 'PG') => ({ providerServerId: server, libraryId: library,
   ratingKey: key, type: 'movie', title: 'Fixture ' + genre + server + library, genres: [genre], duration: 80, contentRating });
 const items = [item('first', '1', '1', 'Comedy'), item('first', '2', '1', 'Comedy'), item('second', '1', '1', 'Comedy'),
-  item('first', '1', '8', 'Drama'), item('first', '1', '9', 'Drama', 'R')];
+  { ...item('first', '1', '8', 'Drama'), title: 'Distant Horizon' }, item('first', '1', '9', 'Drama', 'R')];
 let checks = 0, schedule, generation = randomUUID(), verified = true, scanCount = 0, pause;
 const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
 const canonical = { base: () => base, getVerifiedLineup: () => verified ? { ...base, draft } : null };
@@ -35,7 +35,7 @@ try {
   equal(schedule.status(), { state: 'pending' });
   await schedule.update();
   equal(schedule.status(), { state: 'prepared', channels: 2, limitations: { timeRestrictedChannels: 1,
-    conservativeWatershed: true, selectedCollections: 0, enabledFranchises: 0 } });
+    conservativeWatershed: true, unavailableCollections: 0, dynamicConflicts: 0, dynamicOverCap: 0 } });
   const before = await readFile(target, 'utf8'), manifest = JSON.parse(before);
   equal(manifest.until - manifest.from, 23 * 3600000);
   equal(manifest.channels.map(channel => channel.id), [3, 70000]);
@@ -59,6 +59,27 @@ try {
   equal(schedule.status(), { state: 'pending' });
   await schedule.update(); equal(schedule.status().state, 'prepared');
   equal(JSON.parse(await readFile(target, 'utf8')).indexGeneration, generation);
+  draft.lineup.collections = [{ providerServerId: 'first', collectionId: '70' }, { providerServerId: 'first', collectionId: '71' }];
+  draft.lineup.enabledBundleIds = ['franchises'];
+  draft.lineup.enabledFranchiseIds = ['dict:JOHN WICK'];
+  items.push(...['1', '2', '3'].map((part, i) => ({ ...item('first', '2', String(i + 80), 'Action'), title: `John Wick ${part}` })));
+  items.push({ ...item('first', '1', '10', 'Drama'), title: 'Autumn Letters' },
+    { ...item('first', '1', '11', 'Drama'), title: 'Midnight Bicycle' }, item('second', '1', '99', 'Drama'));
+  items.push({ recordType: 'collection', providerServerId: 'first', libraryId: '1', collectionId: '70', title: 'Fixture Picks', childKeys: ['8', '10'] },
+    { recordType: 'collection', providerServerId: 'first', libraryId: '1', collectionId: '70', title: 'Fixture Picks', childKeys: ['11', '99'] });
+  generation = randomUUID();
+  await schedule.update();
+  const dynamic = JSON.parse(await readFile(target, 'utf8'));
+  equal(dynamic.limitations.unavailableCollections, 1);
+  const picks = dynamic.channels.find(channel => channel.name === 'FIXTURE PICKS');
+  const wick = dynamic.channels.find(channel => channel.name === 'JOHN WICK');
+  equal(picks?.number, 400); equal(wick?.number, 310);
+  const pickBlocks = JSON.parse(dynamic.manifests[`plex90_manifest_canonical_${picks.id}_2025-03-09`]).blocks;
+  const pickKeys = [...new Set(pickBlocks.map(block => JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2]))];
+  equal(pickKeys.sort(), ['10', '11', '8']); // The same native key on a different server cannot become a member.
+  draft.lineup.enabledFranchiseIds = []; draft.lineup.disabledFranchiseIds = ['dict:JOHN WICK'];
+  generation = randomUUID(); await schedule.update();
+  equal(JSON.parse(await readFile(target, 'utf8')).channels.some(channel => channel.name === 'JOHN WICK'), false);
   console.log(`server channel schedule smoke: ${checks} checks passed (shared rules, scoped IDs, DST, restart and stale index)`);
 } finally {
   await schedule?.close(); await rm(dataDirectory, { recursive: true, force: true });

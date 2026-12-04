@@ -13,12 +13,13 @@ let checks = 0, index, verified = true, mode = 'ok', hold, time = 1000000;
 const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
 const scope = () => ({ configRevision: randomUUID(), scopeEpoch: randomUUID() });
 let base = scope();
+const draft = { lineup: { collections: [] } };
 const serverUrl = 'https://fixture.example.test';
 const grant = { providerKind: 'plex', providerServerId: 'fixture-server', principalId: 'fixture-owner', libraryIds: ['1', '2'] };
 const canonical = {
   base: () => base,
   isVerifiedLineup: expected => verified && expected.configRevision === base.configRevision && expected.scopeEpoch === base.scopeEpoch,
-  getVerifiedLineup: () => verified ? { ...base, consent: { accountToken: 'fixture-account-token', sources: [{ grant, serverUrl }] } } : null,
+  getVerifiedLineup: () => verified ? { ...base, draft, consent: { accountToken: 'fixture-account-token', sources: [{ grant, serverUrl }] } } : null,
 };
 const requests = [];
 let accessFailures = 0;
@@ -44,7 +45,14 @@ async function fetch(url, options) {
   if (mode === 'denied') return json({}, 403);
   const start = Number(query.get('X-Plex-Container-Start')), size = Number(query.get('X-Plex-Container-Size'));
   assert.ok(size > 0 && size <= 50);
-  const rows = path.includes('/sections/1/') ? movies : query.get('type') === '2' ? shows
+  let rows;
+  if (path.endsWith('/collections')) rows = path.includes('/sections/1/') ? [
+    { ratingKey: '700', title: 'Fixture Collection', type: 'collection' }, { ratingKey: '701', title: 'Unselected', type: 'collection' },
+  ] : [];
+  else if (path.endsWith('/collections/700/children')) rows = [
+    ...movies.map(movie => ({ ratingKey: movie.ratingKey, librarySectionID: 1 })), { ratingKey: '888', librarySectionID: 3 },
+  ];
+  else rows = path.includes('/sections/1/') ? movies : query.get('type') === '2' ? shows
     : mode === 'fallback' && query.get('type') === '4' ? shows : episodes;
   const windowStart = mode === 'duplicate' ? 0 : start;
   return json({ MediaContainer: { offset: start, totalSize: rows.length, Metadata: rows.slice(windowStart, windowStart + size) } });
@@ -106,6 +114,16 @@ try {
   equal(requests.some(r => r.path === '/library/metadata/500/allLeaves'), true);
   equal((await read()).at(-1).title, 'Fixture Show');
   equal(index.status().items, 57);
+  base = scope(); mode = 'ok';
+  draft.lineup.collections.push({ providerServerId: grant.providerServerId, collectionId: '700' });
+  await index.update();
+  equal(index.status().items, 57); equal((await read()).length, 57);
+  const membership = [];
+  for await (const row of index.readItems(base, { includeCollections: true })) if (row.recordType === 'collection') membership.push(row);
+  equal(membership.length, 2);
+  equal(membership.flatMap(row => row.childKeys), movies.map(movie => movie.ratingKey));
+  equal(membership.every(row => row.libraryId === '1' && row.providerServerId === grant.providerServerId && row.collectionId === '700'), true);
+  equal(requests.some(r => r.path.includes('/collections/701/') || r.path.includes('/sections/3/')), false);
   const replacement = await readFile(file, 'utf8');
   await index.close(); base = scope();
   index = await openLibraryIndex({ dataDirectory, canonical, async scan(_, { append }) {

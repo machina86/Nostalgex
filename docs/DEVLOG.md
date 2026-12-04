@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Collections and franchises in private schedules)
+
+**Changed.** The verified Plex index reads memberships for selected collections in authorized libraries. The private schedule uses the same collection and franchise rules as the web tuner and resolves each collection member within its own Plex server and library. The scheduler supports packaged franchise dictionary matches and honors the franchise package and individual switches.
+
+**Half-done.** Time-of-day rules, timed watershed transitions, enrichment-based franchise discovery and shared guide delivery remain pending. Server Mode still reports setup required.
+
+**Validation.** Full `npm test` passed on Node 22.23.5, including 46 index checks, 19 private schedule checks and 280 provider setup checks. Both local images built, 94 Docker proxy checks passed, and the packaged worker prepared a fixture collection and franchise. Live Plex scheduling and Roku remain untested.
+
+**Next.** Apply channel time and rating policies to the authoritative schedule before exposing a bounded guide.
+
 ## 2026-12-03 (Private Server Mode schedules)
 
 **Changed.** Server Mode prepares daily schedules for eligible stock and custom channels from the verified index. It reuses the web tuner's channel filter and daily scheduler, runs in the lineup timezone, and stores adjacent days with the input revision and index generation. A replaced or unauthorized index withholds the schedule.

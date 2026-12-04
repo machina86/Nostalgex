@@ -46,7 +46,7 @@ function program(row, library, source, show) {
 
 export function createPlexLibraryScan({ clientId, fetch }) {
   const request = createPlexJsonClient({ clientId, fetch });
-  return async function scan({ consent }, { check, append, signal }) {
+  return async function scan({ consent, draft }, { check, append, signal }) {
     let requests = 0;
     const reader = createPlexSelectionReader({ async json(url, token) {
       await check();
@@ -58,9 +58,12 @@ export function createPlexLibraryScan({ clientId, fetch }) {
 
     for (const source of await reader.indexSources(consent)) {
       const { libraries, getPage } = await source.open();
+      const selectedCollections = new Set((draft?.lineup.collections ?? [])
+        .filter(collection => collection.providerServerId === source.grant.providerServerId).map(collection => collection.collectionId));
+      const foundCollections = new Set();
       for (const library of libraries) {
         if (!plexId(library.id)) fail('index_invalid_page');
-        async function pages(path, onPage) {
+        async function pages(path, onPage, allowMixedChildren = false) {
           return fetchPlexPaged(async (endpoint, win) => {
             const result = await getPage(plexWindowPath(endpoint, win));
             const page = result?.MediaContainer;
@@ -68,11 +71,27 @@ export function createPlexLibraryScan({ clientId, fetch }) {
                 (page.offset !== undefined && page.offset !== win.start) ||
                 (!Array.isArray(page.Metadata) && !(page.Metadata == null && page.size === 0)) ||
                 (page.Metadata?.length ?? 0) > win.size || page.Metadata?.some(row => !plexId(row?.ratingKey) ||
-                  (row.librarySectionID !== undefined && String(row.librarySectionID) !== library.id))) fail('index_invalid_page');
+                  (!allowMixedChildren && row.librarySectionID !== undefined && String(row.librarySectionID) !== library.id))) fail('index_invalid_page');
             return result;
           }, path, 'Metadata', pageSize, { requireComplete: true, maxPages: 2001, onPage });
         }
         const root = `/library/sections/${library.id}/all?includeGuids=1`;
+        if (selectedCollections.size) {
+          await pages(`/library/sections/${library.id}/collections`, async rows => {
+            for (const collection of rows) {
+              const collectionId = String(collection.ratingKey);
+              if (!selectedCollections.has(collectionId)) continue;
+              if (foundCollections.has(collectionId) || collection.type !== 'collection') fail('index_invalid_page');
+              foundCollections.add(collectionId);
+              await pages(`/library/collections/${collectionId}/children`, children => append([{
+                recordType: 'collection', collectionId, title: text(collection.title, 256),
+                providerKind: source.grant.providerKind, providerServerId: source.grant.providerServerId, libraryId: library.id,
+                childKeys: children.filter(child => child.librarySectionID === undefined || String(child.librarySectionID) === library.id)
+                  .map(child => String(child.ratingKey)),
+              }]), true);
+            }
+          });
+        }
         if (library.type === 'movie') {
           await pages(root + '&type=1', rows => {
             if (rows.some(row => row.type !== 'movie')) fail('index_invalid_page');

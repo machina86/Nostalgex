@@ -231,24 +231,28 @@ must reverify the lineup before reading the saved index.
 state and, when ready, item count and indexing time in Unix milliseconds. Scope
 changes and disablement block access to the previous index. Within the current
 verified scope, a failed scan keeps the last complete index. The backend limits
-a scan to 100,000 playable items and 128 MiB of index data. The current index
-covers movie and episode metadata. Shared guides and device pairing remain
-pending.
+a scan to 100,000 playable items and 128 MiB of index data. The index covers
+movie and episode metadata and the membership of selected Plex collections.
+Collection listings are read only from selected libraries, and member keys
+are resolved against the same verified server and library. Shared guides and
+device pairing remain pending.
 
 ### Private schedule preview
 
-The backend also prepares a private daily schedule for eligible stock and
-custom channels from the completed, verified index. It reuses the tuner's
-channel rules, catalog membership, episode ordering and daily schedule engine.
+The backend also prepares a private daily schedule from the completed, verified
+index. It reuses the tuner's channel rules, catalog membership, collection and
+franchise materialization, episode ordering and daily schedule engine.
 An isolated worker runs in the lineup's configured timezone and retains adjacent
 days for midnight carryover. A replacement index or lineup invalidates the
 prior output.
 
 `POST /api/v1/admin/lineup/schedule-status` accepts an empty body and returns
 preparation state and, when prepared, channel count and limits. This preview
-defers dynamic collections, franchises and channels with their own time rules.
-With watershed enabled it holds restricted ratings throughout the preview day,
-pending support for scheduled rating transitions. Schedule rows remain private.
+supports eligible stock and custom channels, selected Plex collections, and
+franchises matched by the packaged dictionary. Enrichment-based franchise
+discovery and channels with their own time rules are pending. With watershed
+enabled it holds restricted ratings throughout the preview day, pending support
+for scheduled rating transitions. Schedule rows remain private.
 
 ## Operational failure diagnostics
 

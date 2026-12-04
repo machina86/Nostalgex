@@ -4,7 +4,8 @@ WORKDIR /app
 COPY server/ ./server/
 COPY scripts/nostalgex-server-resolve.js ./scripts/nostalgex-server-resolve.js
 COPY scripts/nostalgex-collections.js scripts/nostalgex-channel-filter.cjs scripts/nostalgex-daily-manifest.js ./scripts/
-COPY channels.json channels-memberships.json ./
+COPY scripts/nostalgex-franchise-builder.js scripts/nostalgex-franchise-lineup.js ./scripts/
+COPY channels.json channels-memberships.json franchises.json ./
 COPY LICENSE ./LICENSE
 RUN mkdir -p /data && chown node:node /data
 USER node

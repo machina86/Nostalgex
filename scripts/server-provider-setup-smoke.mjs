@@ -39,7 +39,8 @@ function useLineupProvider(f) {
   f.fetch = async (url, options) => {
     const { origin, pathname } = new URL(url);
     const libraryItems = /^\/library\/sections\/\d+\/all$/.test(pathname);
-    if (!libraryItems && !['/api/v2/resources', '/identity', '/library/sections'].includes(pathname)) return originalFetch(url, options);
+    const collections = pathname === '/library/sections/1/collections' || pathname === '/library/collections/400/children';
+    if (!libraryItems && !collections && !['/api/v2/resources', '/identity', '/library/sections'].includes(pathname)) return originalFetch(url, options);
     f.calls.push({ url, options }); if (f.hook) await f.hook(url, options);
     if (pathname === '/api/v2/resources') {
       const resource = (clientIdentifier, accessToken, connections) => ({ clientIdentifier, provides: 'server', accessToken, connections });
@@ -59,9 +60,14 @@ function useLineupProvider(f) {
       return response({ MediaContainer: { machineIdentifier: id } });
     }
     equal(options.headers['X-Plex-Token'], isFirst ? 'fixture-first-resource' : 'fixture-second-resource');
+    const fixtureMovies = ['Distant Horizon', 'Autumn Letters', 'Midnight Bicycle'].map((title, index) => ({
+      ratingKey: String(100 + index), title, type: 'movie', duration: 90000,
+    }));
+    if (collections) return response({ MediaContainer: { librarySectionID: '1', Metadata: pathname.endsWith('/collections')
+      ? [{ ratingKey: '400', type: 'collection', title: 'Fixture Picks' }] : fixtureMovies } });
     if (libraryItems) {
       const section = pathname.split('/')[3], type = new URL(url).searchParams.get('type');
-      const rows = type === '1' ? [{ ratingKey: '100', type: 'movie', duration: 90000 }] : type === '2'
+      const rows = type === '1' ? (isFirst ? fixtureMovies.slice(0, 1) : fixtureMovies) : type === '2'
         ? [{ ratingKey: '200', type: 'show' }] : [{ ratingKey: '201', type: 'episode', duration: 90000, grandparentRatingKey: '200' }];
       return response({ MediaContainer: { librarySectionID: section, Metadata: rows, totalSize: rows.length } });
     }
@@ -361,7 +367,9 @@ try {
   equal((await ask(currentPath)).status, 401);
   equal((await ask(indexPath)).status, 401);
   equal((await ask(currentPath, consentHeaders)).body.configRevision, null);
-  const webDraft = await ask('/api/v1/admin/lineup/stage', consentHeaders, stageBody);
+  const collectionDraft = structuredClone(stageBody);
+  collectionDraft.draft.lineup.collections.push({ providerServerId: 'second-source', collectionId: '400' });
+  const webDraft = await ask('/api/v1/admin/lineup/stage', consentHeaders, collectionDraft);
   const draftId = webDraft.body.draftId;
   equal(webDraft.status, 201);
   equal((await ask(consentPath + 'start', foreignHeaders, { draftId, allowLanHttp: false })).status, 410);
@@ -394,14 +402,14 @@ try {
     if (indexed.state === 'ready') break;
     await delay(25);
   }
-  equal(indexed.state, 'ready'); equal(indexed.items, 3);
+  equal(indexed.state, 'ready'); equal(indexed.items, 5);
   let scheduled;
   for (let i = 0; i < 8; i++) {
     scheduled = (await ask(schedulePath, consentHeaders)).body;
     if (scheduled.state === 'prepared') break;
     await delay(75);
   }
-  equal(scheduled.state, 'prepared');
+  equal(scheduled.state, 'prepared'); equal(scheduled.channels, 1);
   await runtime.close(); runtime = undefined;
   const startupCalls = consentWeb.calls.length;
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });

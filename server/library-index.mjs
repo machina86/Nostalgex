@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const maxBytes = 128 * 1024 * 1024;
 const maxItems = 100000;
+const maxCollectionRecords = 6000, maxChildKeys = 100000;
 const maxAge = 24 * 60 * 60_000;
 const sameScope = (a, b) => a?.scopeEpoch === b?.scopeEpoch && a?.configRevision === b?.configRevision;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -31,11 +32,13 @@ async function readManifest(path) {
     const header = JSON.parse(first.toString('utf8').split('\n')[0]);
     const end = last.toString('utf8').split('\n');
     const footer = JSON.parse(end.at(-2));
-    if (end.at(-1) !== '' || header.version !== 1 || !uuid.test(header.generation) || !uuid.test(header.configRevision) ||
+    if (end.at(-1) !== '' || header.version !== 2 || !uuid.test(header.generation) || !uuid.test(header.configRevision) ||
         !uuid.test(header.scopeEpoch) || footer.generation !== header.generation || !Number.isSafeInteger(footer.items) ||
-        footer.items < 0 || footer.items > maxItems || !Number.isSafeInteger(footer.completedAt) || footer.completedAt < 0) fail('index_storage_unavailable');
+        footer.items < 0 || footer.items > maxItems || !Number.isSafeInteger(footer.collectionRecords) ||
+        footer.collectionRecords < 0 || footer.collectionRecords > maxCollectionRecords ||
+        !Number.isSafeInteger(footer.completedAt) || footer.completedAt < 0) fail('index_storage_unavailable');
     return { version: header.version, configRevision: header.configRevision, scopeEpoch: header.scopeEpoch, generation: header.generation,
-      items: footer.items, completedAt: footer.completedAt };
+      items: footer.items, collectionRecords: footer.collectionRecords, completedAt: footer.completedAt };
   } finally { await file.close(); }
 }
 
@@ -49,9 +52,9 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
 
   async function build(verified) {
     const scope = { configRevision: verified.configRevision, scopeEpoch: verified.scopeEpoch };
-    const header = { version: 1, ...scope, generation: randomUUID() };
+    const header = { version: 2, ...scope, generation: randomUUID() };
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(30 * 60_000)]);
-    let items = 0, bytes = 0, file, installed = false;
+    let items = 0, collectionRecords = 0, childKeys = 0, bytes = 0, file, installed = false;
     async function check() {
       const deadline = performance.now() + 30000;
       while (true) {
@@ -77,11 +80,14 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
       await write([header]);
       await scan(verified, { check, signal, async append(rows) {
         await check();
-        items += rows.length;
-        if (items > maxItems) fail('index_capacity');
+        for (const row of rows) {
+          if (row.recordType === 'collection') { collectionRecords++; childKeys += row.childKeys.length; }
+          else items++;
+        }
+        if (items > maxItems || collectionRecords > maxCollectionRecords || childKeys > maxChildKeys) fail('index_capacity');
         await write(rows);
       } });
-      const footer = { generation: header.generation, items, completedAt: now() };
+      const footer = { generation: header.generation, items, collectionRecords, completedAt: now() };
       await write([footer]);
       await file.sync();
       await file.close(); file = undefined;
@@ -136,7 +142,7 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
       return { state: sameScope(failedScope, base) || failedScope === null ? 'index_failed' : 'pending' };
     },
     // A scheduler must consume the full stream before it publishes derived output.
-    async *readItems(scope) {
+    async *readItems(scope, { includeCollections = false } = {}) {
       const generation = manifest?.generation;
       const check = () => {
         if (closed || storageFailed || !manifest || manifest.generation !== generation || !sameScope(manifest, scope) ||
@@ -145,10 +151,11 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
       check();
       const verified = canonical.getVerifiedLineup();
       const grants = new Map(verified.consent.sources.map(({ grant }) => [grant.providerServerId, grant]));
+      const collections = new Set((verified.draft?.lineup.collections ?? []).map(row => JSON.stringify([row.providerServerId, row.collectionId])));
       const { file } = await openIndexFile(path);
       const input = file.createReadStream({ autoClose: false });
       const lines = createInterface({ input, crlfDelay: Infinity });
-      let rowIndex = 0, items = 0, complete = false;
+      let rowIndex = 0, items = 0, collectionRecords = 0, childKeys = 0, complete = false;
       try {
         for await (const line of lines) {
           check();
@@ -157,12 +164,19 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
           if (rowIndex++ === 0) {
             if (row.generation !== generation || !sameScope(row, scope)) fail('index_scope_changed');
           } else if (Object.hasOwn(row, 'completedAt')) {
-            if (row.generation !== generation || row.items !== items || row.items !== manifest.items) fail('index_storage_unavailable');
+            if (row.generation !== generation || row.items !== items || row.items !== manifest.items ||
+                row.collectionRecords !== collectionRecords || row.collectionRecords !== manifest.collectionRecords) fail('index_storage_unavailable');
             complete = true;
           } else {
             const grant = grants.get(row.providerServerId);
             if (!grant || row.providerKind !== grant.providerKind || !grant.libraryIds.includes(row.libraryId)) fail('index_scope_unavailable');
-            if (++items > maxItems) fail('index_storage_unavailable');
+            if (row.recordType === 'collection') {
+              if (!collections.has(JSON.stringify([row.providerServerId, row.collectionId])) || !Array.isArray(row.childKeys) ||
+                  row.childKeys.length > 50 || row.childKeys.some(key => typeof key !== 'string' || !/^\d{1,24}$/.test(key))) fail('index_scope_unavailable');
+              childKeys += row.childKeys.length;
+              if (++collectionRecords > maxCollectionRecords || childKeys > maxChildKeys) fail('index_storage_unavailable');
+              if (!includeCollections) continue;
+            } else if (++items > maxItems) fail('index_storage_unavailable');
             yield row;
           }
         }
