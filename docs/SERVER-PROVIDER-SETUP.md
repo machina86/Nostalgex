@@ -180,7 +180,8 @@ The Settings consent flow and shared guides are pending.
 
 `POST /api/v1/admin/lineup/current` accepts an empty body and returns the
 publication state, opaque `configRevision` and `scopeEpoch`, and whether provider
-verification is required. The initial revision and epoch are `null`.
+verification is required. A published lineup includes its current
+`verificationState`. The initial revision and epoch are `null`.
 
 `POST /api/v1/admin/lineup/publish` takes `{ "requestId": "...", "confirm": true }`
 after successful verification. It rechecks the initiating session, draft,
@@ -199,9 +200,40 @@ Publication pins the channel catalog version and submitted effective channel
 rows. Missing stock rows inside enabled packages are recorded as exclusions
 from that snapshot. Stock rows outside enabled packages remain package-filtered.
 After a catalog version change, the protected status reports `catalog_mismatch`
-so a fresh draft can be prepared. Live multi-source revalidation, indexing and
-shared guides remain pending, and the public status continues to report setup
-required.
+so a fresh draft can be prepared.
+
+### Revalidation and disabling consent
+
+The server checks a saved lineup at startup and refreshes it without a browser
+session. It resolves registered routes again, checks the same Plex account and
+every selected source and library, and withholds verified scope while checking.
+An unchanged refresh retains the revision and scope epoch. A temporary outage
+keeps the saved consent and retries with backoff. A confirmed principal change,
+denied credentials or missing previously authorized scope removes the saved
+consent and changes the epoch. `current` then reports `authorization_required`.
+
+`POST /api/v1/admin/lineup/revalidate` accepts an empty body and queues a check
+subject to the existing retry cooldown. `POST /api/v1/admin/lineup/disable`
+accepts `{ "configRevision": "...", "scopeEpoch": "...", "confirm": true }`.
+Disabling preserves the configuration, retires the stored consent and changes
+the epoch. A later publication requires fresh provider proof.
+
+### Headless library index
+
+After verifying a published lineup, the backend automatically reads the selected
+Plex movie and TV libraries. It requests metadata in pages and writes a private,
+credential-free index. The server joins episodes to their show metadata and uses
+the Plex rating keys as internal item identifiers. A completed file is reused for
+up to 24 hours before the server attempts a refresh. After restart the backend
+must reverify the lineup before reading the saved index.
+
+`POST /api/v1/admin/lineup/index-status` accepts an empty body and returns only
+state and, when ready, item count and indexing time in Unix milliseconds. Scope
+changes and disablement block access to the previous index. Within the current
+verified scope, a failed scan keeps the last complete index. The backend limits
+a scan to 100,000 playable items and 128 MiB of index data. The current index
+covers movie and episode metadata. Shared guides and device pairing remain
+pending.
 
 ## Operational failure diagnostics
 
@@ -209,5 +241,8 @@ Backend warnings contain fixed failure stages/reasons and numeric upstream statu
 only. They distinguish transport/format failures from resource, interface and
 library validation limits. They do not include request URLs, headers, tokens,
 response bodies, provider identities, names or media addresses. Public error codes
-remain unchanged. A failed native request does not permit stale scope or bypass
-identity/library verification.
+remain fixed. The setup API reports `provider_dns_unavailable` when the backend
+cannot resolve a hostname and `provider_tls_hostname_mismatch` when the TLS
+certificate does not match it. For `plex.direct`, check whether the LAN resolver
+allows private IP answers for that domain. A failed native request does not
+permit stale scope or bypass identity/library verification.

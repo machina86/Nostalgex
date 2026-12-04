@@ -12,6 +12,7 @@ const consentFields = new Map([['start', ['allowLanHttp', 'draftId']], ['resume'
 const errors = new Map([
   ['slow_down', 429], ['signin_rate_limited', 429], ['signin_capacity', 429], ['provider_auth_failed', 409],
   ['provider_access_denied', 409], ['provider_unavailable', 502], ['provider_proof_required', 409],
+  ['provider_dns_unavailable', 502], ['provider_tls_hostname_mismatch', 502],
   ['signin_invalidated', 410], ['indexer_setup_invalidated', 410], ['admin_required', 401],
   ['indexer_setup_in_progress', 409], ['signin_in_progress', 409], ['provider_selection_required', 409],
   ['invalid_provider_selection', 400], ['lan_http_confirmation_required', 400], ['provider_authorization_changed', 409],

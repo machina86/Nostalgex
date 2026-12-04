@@ -19,6 +19,8 @@ const messages = {
   provider_authorization_changed: 'Access changed while saving. Check the saved connection before trying again.',
   provider_setup_unavailable: 'Setup could not finish. Check the connection status before trying to save again.',
   provider_unavailable: 'The media service could not be reached. Try again when it is available.',
+  provider_dns_unavailable: 'The server could not resolve this Plex hostname. Check DNS on the Docker host. For a plex.direct address, check whether your DNS resolver allows it to return a private IP.',
+  provider_tls_hostname_mismatch: 'The Plex certificate does not match this address. Choose a registered HTTPS hostname, or explicitly allow a listed private HTTP connection.',
   server_unavailable: 'The server is unavailable. Reload when it is running again.',
 };
 function say(text, error = false) { $('message').textContent = text; $('message').dataset.error = String(error); }

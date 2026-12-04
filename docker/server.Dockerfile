@@ -3,6 +3,7 @@ FROM node:22-alpine
 WORKDIR /app
 COPY server/ ./server/
 COPY scripts/nostalgex-server-resolve.js ./scripts/nostalgex-server-resolve.js
+COPY scripts/nostalgex-collections.js scripts/nostalgex-channel-filter.cjs scripts/nostalgex-daily-manifest.js ./scripts/
 COPY channels.json ./channels.json
 COPY LICENSE ./LICENSE
 RUN mkdir -p /data && chown node:node /data

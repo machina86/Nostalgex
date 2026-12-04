@@ -3,6 +3,34 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-03 (Headless Plex movie and episode index)
+
+**Changed.** Server Mode indexes selected Plex libraries after verifying the canonical lineup. It streams paged movie and episode metadata into a private file and replaces the prior generation only after a complete scan and a final authorization check. A restart reuses the completed index after revalidating the same lineup. The administrator status route reports progress and item count.
+
+**Half-done.** The index is in the `feature/server-sync` worktree. Collection membership, enrichment, server schedules, device access and the Settings enablement flow are pending.
+
+**Validation.** Full `npm test` passed on Node 22.23.5, including 40 index checks and 274 provider setup checks. Both local Docker images built and the disposable proxy suite passed 93 checks. Real Plex indexing performance and physical Roku remain untested.
+
+**Next.** Build channel pools and schedules from a complete verified index generation, with collection and franchise inputs scoped to the same lineup.
+
+## 2026-12-03 (Plex connection diagnostics)
+
+**Changed.** The administrator harness distinguishes DNS lookup failures from TLS hostname mismatches when loading Plex libraries. During a live Docker trial, the configured resolver returned no answer for the registered Plex hostname. A credential-free HTTPS identity request returned 200 when supplied the LAN IP for the diagnostic and verified the certificate against the registered name.
+
+**Validation.** The Plex setup, access and administrator UI suites passed 260, 97 and 31 checks. Fixtures exercised the new error responses and confirmed that the backend did not contact the library endpoint after a DNS or TLS failure.
+
+**Next.** Retry the live library save and restart after the Docker host can resolve the registered hostname.
+
+## 2026-12-03 (Durable Plex lineup revalidation)
+
+**Changed.** Published Plex lineups now reverify saved provider access at startup and on a timer. An unchanged scope keeps its revision and epoch. Temporary provider failures withhold verified access for retry. Confirmed permission loss or administrator disablement clears durable consent and rotates the authorization epoch while retaining the lineup configuration.
+
+**Half-done.** Canonical publication is committed locally as `f51b2fd5`. Revalidation and retirement are in the `feature/server-sync` worktree. The `/admin/` harness can test a live single-profile connection through restart. The canonical multi-source path still needs a live test, and indexing, shared guides and device pairing remain pending.
+
+**Validation.** Full `npm test` passed on Node 22.23.5, including 309 provider-runtime and 249 provider-setup checks. Both local images built and the disposable Docker proxy suite passed 92 checks. No physical Roku validation in this increment.
+
+**Next.** Build the bounded index from a current verified lineup and recheck its revision and scope at index publication.
+
 ## 2026-12-03 (Canonical lineup publication)
 
 **Changed.** A current administrator can publish a verified Plex lineup through the protected API. The server stores the configuration and complete consent in one encrypted file and replaces it atomically after checking the original session, proof, revision and scope epoch. The previous publication remains available when the proof is invalidated before replacement. Restart reloads the published configuration and requires provider revalidation.

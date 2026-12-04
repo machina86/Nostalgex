@@ -8,7 +8,7 @@ import { openCredentialStore } from './credentials.mjs';
 import { createAdminSessions } from './admin-sessions.mjs';
 import { createAdminSessionHandler } from './admin-session-http.mjs';
 import { openProviderVault } from './provider-vault.mjs';
-import { createPlexProfileRevalidator } from './plex-profile.mjs';
+import { createPlexProfileRevalidator, createPlexCanonicalRevalidator } from './plex-profile.mjs';
 import { createProviderMaintenance } from './provider-maintenance.mjs';
 import { createProviderMaintenanceHandler } from './provider-http.mjs';
 import { createPlexIndexerSetup } from './plex-indexer.mjs';
@@ -21,9 +21,12 @@ import { createLineupDraftHandler } from './lineup-draft-http.mjs';
 import { createLineupStaging } from './lineup-staging.mjs';
 import { createPlexLineupConsent } from './plex-lineup-consent.mjs';
 import { openCanonicalLineup } from './canonical-lineup.mjs';
+import { openLibraryIndex } from './library-index.mjs';
+import { createPlexLibraryScan } from './plex-library-scan.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
-const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup, consent: createPlexLineupConsent } });
+const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup,
+  consent: createPlexLineupConsent, lineupRevalidator: createPlexCanonicalRevalidator, libraryScan: createPlexLibraryScan } });
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -64,11 +67,12 @@ export function readRuntimeConfiguration(env = process.env) {
 
 export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
   const config = readRuntimeConfiguration(env);
-  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, server, closePromise, closing = false;
+  let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, lineupMaintenance, libraryIndex, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
-    for (const close of [() => canonical?.close(), () => lineupConsent?.close(), () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
+    for (const close of [() => libraryIndex?.close(), () => lineupMaintenance?.close(), () => canonical?.close(), () => lineupConsent?.close(),
+      () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
       try { await close(); } catch (error) { results.push(error); }
     }
     if (results.length) throw new Error('Provider storage cleanup required');
@@ -103,7 +107,13 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         const provider = providerFactories[config.provider.kind];
         setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
         lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
-        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging, canonical, lineupConsent });
+        libraryIndex = await openLibraryIndex({ dataDirectory: config.dataDirectory, canonical, scan: provider.libraryScan({ clientId, fetch }),
+          onAccessFailure: () => lineupMaintenance.configurationInvalidated() });
+        const lineupRevalidator = provider.lineupRevalidator({ credentials, canonical, clientId, fetch, onVerified: () => { void libraryIndex.update(); } });
+        lineupMaintenance = createProviderMaintenance({ vault: canonical.verificationStorage, revalidator: lineupRevalidator });
+        void lineupMaintenance.start();
+        lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging, canonical, lineupConsent,
+          maintenance: lineupMaintenance, libraryIndex });
         setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance, lineupConsent });
       }
       handler = (request, response) => {
@@ -132,7 +142,8 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
           closing = true;
           sessions?.close(); // Invalidate before draining login bodies.
           staging?.close();
-          canonical?.close();
+          libraryIndex?.close().catch(() => {});
+          lineupMaintenance?.close().catch(() => {});
           lineupConsent?.close().catch(() => {});
           // Stop timers/provider decisions before waiting for HTTP bodies.
           const providerStop = maintenance?.close();

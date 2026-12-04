@@ -224,6 +224,8 @@ try {
   equal((await probe(providerHeaders, '/api/v1/admin/lineup/consent/resume', 'POST')).body, { state: 'idle' });
   equal((await probe(providerHeaders, '/api/v1/admin/lineup/current', 'POST')).body,
     { state: 'not_configured', configRevision: null, scopeEpoch: null, verificationRequired: true });
+  equal((await probe(providerHeaders, '/api/v1/admin/lineup/revalidate', 'POST')).status, 409);
+  equal((await probe(providerHeaders, '/api/v1/admin/lineup/index-status', 'POST')).body, { state: 'verification_required' });
   // Reject unauthenticated or malformed setup before any native Plex call.
   const setupPath = '/api/v1/admin/provider/setup/start';
   equal((await probe(fixtureHeaders, setupPath, 'POST')).status, 401);

@@ -82,6 +82,18 @@ export function createProviderMaintenance({ vault, revalidator, now = () => Math
       verifiedGeneration = generation; phase = 'verified'; started = true;
       schedule(Math.max(15, Math.min(120, verifiedUntil - now() - 30)), true);
     },
+    // Canonical publication may require a fresh provider check. Drop the old
+    // attempt's authority and give its network calls time to drain.
+    configurationInvalidated() {
+      if (stopped) return;
+      const changed = ++revision;
+      clearTimer(timer); timer = undefined; nextAttempt = null; failures = 0;
+      phase = 'verification_required'; verifiedGeneration = undefined;
+      started = true;
+      const restart = () => { if (!stopped && changed === revision) void attempt(); };
+      if (operation) void operation.then(restart, restart);
+      else restart();
+    },
     refresh() {
       if (stopped || !Number.isFinite(tick()) || !vault.isAvailable()) throw new ProviderMaintenanceError(503, 'provider_unavailable');
       if (operation) throw new ProviderMaintenanceError(409, 'provider_verifying');

@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openLibraryIndex } from '../server/library-index.mjs';
+import { createPlexLibraryScan } from '../server/plex-library-scan.mjs';
+
+const dataDirectory = await mkdtemp(join(tmpdir(), 'nx-index-'));
+const file = join(dataDirectory, 'library-index.ndjson');
+let checks = 0, index, verified = true, mode = 'ok', hold, time = 1000000;
+const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
+const scope = () => ({ configRevision: randomUUID(), scopeEpoch: randomUUID() });
+let base = scope();
+const serverUrl = 'https://fixture.example.test';
+const grant = { providerKind: 'plex', providerServerId: 'fixture-server', principalId: 'fixture-owner', libraryIds: ['1', '2'] };
+const canonical = {
+  base: () => base,
+  isVerifiedLineup: expected => verified && expected.configRevision === base.configRevision && expected.scopeEpoch === base.scopeEpoch,
+  getVerifiedLineup: () => verified ? { ...base, consent: { accountToken: 'fixture-account-token', sources: [{ grant, serverUrl }] } } : null,
+};
+const requests = [];
+let accessFailures = 0;
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+const movies = Array.from({ length: 56 }, (_, i) => ({ ratingKey: String(i + 1), type: 'movie', title: 'Fixture Film', year: 2001,
+  duration: 9012345, Guid: [{ id: 'tmdb://42' }], Media: [{ Part: [{ key: '/fixture-private-media-path' }] }], token: 'fixture-raw-token' }));
+const shows = [{ ratingKey: '500', type: 'show', title: 'Fixture Show', Genre: [{ tag: 'Comedy' }], Guid: [{ id: 'tmdb://999' }] }];
+const episodes = [{ ratingKey: '501', type: 'episode', grandparentRatingKey: '500', parentIndex: 1, index: 2,
+  duration: 1234567, title: 'Fixture Episode' }];
+async function fetch(url, options) {
+  const parsed = new URL(url), path = parsed.pathname, query = parsed.searchParams;
+  requests.push({ path, query, token: options.headers['X-Plex-Token'], redirect: options.redirect });
+  if (path === '/api/v2/user') return json({ uuid: 'fixture-owner' });
+  if (path === '/api/v2/resources') return json([{ clientIdentifier: grant.providerServerId, provides: 'server',
+    accessToken: 'fixture-resource-token', connections: [{ uri: serverUrl }] }]);
+  if (path === '/identity') return json({ MediaContainer: { machineIdentifier: mode === 'wrong-identity' ? 'different' : grant.providerServerId } });
+  if (path === '/library/sections') return json({ MediaContainer: { Directory: [
+    { key: '1', type: 'movie', title: 'Movies' }, { key: '2', type: 'show', title: 'TV' }, { key: '3', type: 'movie', title: 'Unselected' },
+  ] } });
+  if (hold) await hold();
+  if (mode === 'malformed') return json({ MediaContainer: { totalSize: 55 } });
+  if (mode === 'outage') return json({}, 503);
+  if (mode === 'denied') return json({}, 403);
+  const start = Number(query.get('X-Plex-Container-Start')), size = Number(query.get('X-Plex-Container-Size'));
+  assert.ok(size > 0 && size <= 50);
+  const rows = path.includes('/sections/1/') ? movies : query.get('type') === '2' ? shows
+    : mode === 'fallback' && query.get('type') === '4' ? shows : episodes;
+  const windowStart = mode === 'duplicate' ? 0 : start;
+  return json({ MediaContainer: { offset: start, totalSize: rows.length, Metadata: rows.slice(windowStart, windowStart + size) } });
+}
+const scan = createPlexLibraryScan({ clientId: 'fixture-index', fetch });
+const open = () => openLibraryIndex({ dataDirectory, canonical, scan, onAccessFailure: () => { accessFailures++; }, now: () => time });
+const read = async (scope = base) => { const rows = []; for await (const row of index.readItems(scope)) rows.push(row); return rows; };
+try {
+  index = await open();
+  verified = false;
+  await index.update(); equal(requests.length, 0); equal(index.status().state, 'verification_required');
+  verified = true;
+  await index.update();
+  equal(index.status(), { state: 'ready', items: 57, indexedAt: time });
+  equal(requests.filter(r => r.path === '/library/sections/1/all').map(r => r.query.get('X-Plex-Container-Start')), ['0', '50']);
+  equal(requests.some(r => r.path.includes('/sections/3/')), false);
+  equal(requests.findIndex(r => r.path === '/identity') < requests.findIndex(r => r.token === 'fixture-resource-token'), true);
+  equal(requests.find(r => r.path === '/identity').token, undefined);
+  equal(requests.every(r => r.redirect === 'error'), true);
+  const rows = await read();
+  equal(rows[0].duration, 150); equal(rows[0].exactDurationSeconds, 9012.345); equal(rows[0].tmdbID, 42);
+  equal(rows.at(-1).seTag, 'S01E02'); equal(rows.at(-1).title, 'Fixture Show'); equal(rows.at(-1).tmdbID, 999);
+  equal(rows.at(-1).genres, ['Comedy']);
+  const original = await readFile(file, 'utf8');
+  for (const hidden of ['fixture-account-token', 'fixture-resource-token', 'fixture-raw-token', 'fixture-private-media-path', serverUrl]) {
+    equal(original.includes(hidden), false);
+  }
+  await index.close(); index = await open();
+  const callsBeforeReuse = requests.length;
+  await index.update(); equal(requests.length, callsBeforeReuse); equal((await read()).length, 57);
+  verified = false;
+  await assert.rejects(read(), { code: 'index_scope_unavailable' }); checks++;
+  verified = true;
+  time += 24 * 60 * 60_000;
+  mode = 'outage'; await index.update();
+  equal(await readFile(file, 'utf8'), original); equal((await read()).length, 57);
+
+  for (const failure of ['malformed', 'duplicate']) {
+    base = scope(); mode = failure;
+    await index.update(); equal(index.status().state, 'index_failed'); equal(await readFile(file, 'utf8'), original);
+  }
+  base = scope(); mode = 'wrong-identity';
+  const beforeIdentity = requests.length;
+  await index.update(); equal(accessFailures, 1);
+  equal(requests.slice(beforeIdentity).some(r => r.token === 'fixture-resource-token'), false);
+  base = scope(); mode = 'denied';
+  await index.update(); equal(accessFailures, 2); equal(await readFile(file, 'utf8'), original);
+  base = scope(); mode = 'ok';
+  let arrived, resume;
+  const entered = new Promise(done => { arrived = done; }), paused = new Promise(done => { resume = done; });
+  hold = () => { arrived(); return paused; };
+  const stale = index.update(); await entered;
+  base = scope(); verified = false; resume(); hold = undefined;
+  await stale;
+  equal(await readFile(file, 'utf8'), original);
+  equal(index.status().state, 'verification_required');
+
+  verified = true; mode = 'fallback'; await index.update();
+  equal(requests.some(r => r.path === '/library/metadata/500/allLeaves'), true);
+  equal((await read()).at(-1).title, 'Fixture Show');
+  equal(index.status().items, 57);
+  const replacement = await readFile(file, 'utf8');
+  await index.close(); base = scope();
+  index = await openLibraryIndex({ dataDirectory, canonical, async scan(_, { append }) {
+    await append(Array(100001).fill({ type: 'movie' }));
+  } });
+  await index.update(); equal(index.status().state, 'index_failed'); equal(await readFile(file, 'utf8'), replacement);
+  console.log(`server library index smoke: ${checks} checks passed (scope, Plex pages, atomic persistence, restart and failure)`);
+} finally {
+  await index?.close();
+  await rm(dataDirectory, { recursive: true, force: true });
+}

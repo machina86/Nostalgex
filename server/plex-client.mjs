@@ -51,8 +51,15 @@ export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fet
     } catch (error) {
       // Fixed stages/reasons and numeric status only. Never log URL, headers,
       // body, IDs, token, exception message or media-server address.
+      const nativeCode = error?.cause?.code;
+      const hostnameMismatch = nativeCode === 'ERR_TLS_CERT_ALTNAME_INVALID';
+      const dnsUnavailable = nativeCode === 'ENOTFOUND' || nativeCode === 'EAI_AGAIN';
+      if (hostnameMismatch) failure = 'tls_hostname';
+      if (dnsUnavailable) failure = 'dns';
       const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : failure;
       if (!signal?.aborted) console.warn(`Plex request failed: stage=${stage} reason=${reason} status=${response?.status ?? 0}`);
+      if (hostnameMismatch) fail('provider_tls_hostname_mismatch');
+      if (dnsUnavailable) fail('provider_dns_unavailable');
       if (error instanceof PlexAccessError) throw error;
       fail('provider_unavailable');
     } finally {

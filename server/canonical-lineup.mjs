@@ -35,7 +35,8 @@ function consentSnapshot(draft, input) {
   return { accountToken: input.accountToken, sources };
 }
 
-export async function openCanonicalLineup({ storage, validate, catalog, now = () => Math.floor(Date.now() / 1000) }) {
+export async function openCanonicalLineup({ storage, validate, catalog, now = () => Math.floor(Date.now() / 1000),
+  monotonicNow = () => performance.now() / 1000 }) {
   let state, catalogMismatch = false;
   try {
     state = await storage.read();
@@ -45,22 +46,50 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
           !state.omittedPackagedStockIds.every(id => Number.isSafeInteger(id) && id > 0)) throw unavailable();
       try { state.draft = validate(state.draft); }
       catch (error) { if (error.code !== 'lineup_catalog_mismatch') throw error; catalogMismatch = true; }
-      state.consent = consentSnapshot(state.draft, state.consent);
+      if (state.consent === null) {
+        if (!['disabled', 'authorization_required'].includes(state.retirement)) throw unavailable();
+      } else {
+        if (state.retirement !== undefined) throw unavailable();
+        state.consent = consentSnapshot(state.draft, state.consent);
+      }
     }
   } catch { throw unavailable(); }
-  let failed = false, closing = false, tail = Promise.resolve();
+  let failed = false, closing = false, writing = false, replacing = false, confirmed, tail = Promise.resolve();
+  const isAvailable = () => !failed && !closing;
   const available = () => { if (failed || closing) throw unavailable(); };
+  const isGeneration = generation => isAvailable() && !replacing && !!state?.consent && !catalogMismatch && state.scopeEpoch === generation;
+  function currentVerification() {
+    return !writing && confirmed && isGeneration(confirmed.generation) && now() >= confirmed.verifiedAt &&
+      now() < confirmed.verifiedUntil && monotonicNow() >= confirmed.verifiedMono && monotonicNow() < confirmed.expiresMono;
+  }
   function base() {
     available();
     return { configRevision: state?.configRevision ?? null, scopeEpoch: state?.scopeEpoch ?? null };
   }
   function status() {
-    return { state: state === null ? 'not_configured' : catalogMismatch ? 'catalog_mismatch' : 'published',
-      ...base(), verificationRequired: true };
+    return { state: state === null ? 'not_configured' : state.retirement ?? (catalogMismatch ? 'catalog_mismatch' : 'published'),
+      ...base(), verificationRequired: !currentVerification() };
   }
 
+  function enqueue(mutate) {
+    const operation = tail.then(mutate);
+    tail = operation.catch(() => {});
+    return operation;
+  }
+  async function commit(next, authorize) {
+    let renamed = false;
+    writing = true;
+    try {
+      await storage.write(next, () => { available(); authorize(); }, () => { renamed = replacing = true; confirmed = undefined; });
+      state = next;
+    } catch (error) {
+      if (renamed) { failed = true; throw unavailable(); }
+      if (error instanceof LineupDraftError || ['lineup_consent_invalidated', 'admin_required', 'provider_proof_required'].includes(error?.code)) throw error;
+      throw unavailable();
+    } finally { writing = replacing = false; }
+  }
   function publish(readVerified) {
-    const operation = tail.then(async () => {
+    return enqueue(async () => {
       const current = base();
       const verified = readVerified();
       if (verified.expectedRevision !== current.configRevision || verified.expectedScopeEpoch !== current.scopeEpoch) {
@@ -76,28 +105,67 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
         .flatMap(bundle => bundle.channelIDs))].filter(id => !submitted.has(id)).sort((a, b) => a - b);
       const next = { schemaVersion: 1, configRevision: isDeepStrictEqual(state?.draft, draft) ? current.configRevision : randomUUID(),
         scopeEpoch: randomUUID(), consentId: verified.verificationId, draft, omittedPackagedStockIds, consent };
-      let renamed = false;
-      try {
-        await storage.write(next, () => {
-          available();
-          const fresh = readVerified();
-          if (fresh.verificationId !== verified.verificationId || fresh.proof.expiresAt <= now()) {
-            throw new LineupDraftError('lineup_consent_invalidated', 410);
-          }
-        }, () => { renamed = true; });
-      } catch (error) {
-        if (renamed) { failed = true; throw unavailable(); }
-        if (error instanceof LineupDraftError || ['lineup_consent_invalidated', 'admin_required', 'provider_proof_required'].includes(error?.code)) throw error;
-        throw unavailable();
-      }
-      state = next;
+      await commit(next, () => {
+        const fresh = readVerified();
+        if (fresh.verificationId !== verified.verificationId || fresh.proof.expiresAt <= now()) {
+          throw new LineupDraftError('lineup_consent_invalidated', 410);
+        }
+      });
       catalogMismatch = false;
       // Shutdown may already be draining accepted publications. Return the commit result.
       return { state: 'published', configRevision: next.configRevision, scopeEpoch: next.scopeEpoch, verificationRequired: true };
     });
-    tail = operation.catch(() => {});
-    return operation;
   }
 
-  return { base, status, publish, close() { closing = true; return tail; } };
+  function retire(expected, reason, authorize) {
+    return enqueue(async () => {
+      const check = () => {
+        if (!isDeepStrictEqual(base(), expected)) throw new LineupDraftError('lineup_revision_conflict', 409);
+        authorize();
+      };
+      check();
+      if (!state) throw new LineupDraftError('lineup_not_configured', 409);
+      if (state.retirement === reason) return status();
+      if (reason === 'authorization_required' && !state.consent) return status();
+      const next = { ...state, consent: null, retirement: reason, scopeEpoch: randomUUID() };
+      try { await commit(next, check); }
+      catch (error) {
+        // An observed revocation cannot be undone by a successful timer retry.
+        if (reason === 'authorization_required' && error.code === 'canonical_lineup_unavailable') failed = true;
+        throw error;
+      }
+      return { state: reason, configRevision: next.configRevision, scopeEpoch: next.scopeEpoch, verificationRequired: true };
+    });
+  }
+  const verificationStorage = {
+    isAvailable, isGeneration,
+    status: () => ({ available: isAvailable(), configured: !!state?.consent && !catalogMismatch, verificationRequired: !currentVerification() }),
+    readForRevalidation() {
+      if (!state?.consent || writing || !isGeneration(state.scopeEpoch)) return null;
+      return structuredClone({ ...base(), generation: state.scopeEpoch, consent: state.consent, sources: state.draft.sources });
+    },
+    invalidateVerification(generation) { if (confirmed?.generation === generation) confirmed = undefined; },
+  };
+  return { base, status, publish, verificationStorage,
+    confirmVerification(previous, sources) {
+      if (writing || !isGeneration(previous.generation) || !isDeepStrictEqual(base(), previous.base)) {
+        throw new LineupDraftError('lineup_revision_conflict', 409);
+      }
+      const consent = consentSnapshot(state.draft, { accountToken: state.consent.accountToken, sources });
+      if (consent.sources[0].grant.principalId !== state.consent.sources[0].grant.principalId) throw invalid();
+      const verifiedAt = now(), verifiedMono = monotonicNow();
+      confirmed = { generation: previous.generation, verifiedAt, verifiedMono, verifiedUntil: verifiedAt + 300,
+        expiresMono: verifiedMono + 300, consent };
+      return { generation: confirmed.generation, verifiedUntil: confirmed.verifiedUntil };
+    },
+    // Trusted indexer access only. The validated routes and credentials stay on the backend.
+    getVerifiedLineup() { return currentVerification() ? structuredClone({ ...base(), draft: state.draft, ...confirmed }) : null; },
+    isVerifiedLineup(expected, sources) {
+      return !!currentVerification() && state.configRevision === expected.configRevision && state.scopeEpoch === expected.scopeEpoch &&
+        (sources === undefined || confirmed.consent.sources.every((source, index) => source.serverUrl === sources[index]?.serverUrl));
+    },
+    revoke(expected, authorize) { return retire(expected, 'authorization_required', authorize); },
+    disable(expected, authorize) { return retire(expected, 'disabled', authorize); },
+    close() { closing = true; confirmed = undefined; return tail; },
+  };
 }

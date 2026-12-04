@@ -38,7 +38,8 @@ function useLineupProvider(f) {
   const originalFetch = f.fetch;
   f.fetch = async (url, options) => {
     const { origin, pathname } = new URL(url);
-    if (!['/api/v2/resources', '/identity', '/library/sections'].includes(pathname)) return originalFetch(url, options);
+    const libraryItems = /^\/library\/sections\/\d+\/all$/.test(pathname);
+    if (!libraryItems && !['/api/v2/resources', '/identity', '/library/sections'].includes(pathname)) return originalFetch(url, options);
     f.calls.push({ url, options }); if (f.hook) await f.hook(url, options);
     if (pathname === '/api/v2/resources') {
       const resource = (clientIdentifier, accessToken, connections) => ({ clientIdentifier, provides: 'server', accessToken, connections });
@@ -58,6 +59,12 @@ function useLineupProvider(f) {
       return response({ MediaContainer: { machineIdentifier: id } });
     }
     equal(options.headers['X-Plex-Token'], isFirst ? 'fixture-first-resource' : 'fixture-second-resource');
+    if (libraryItems) {
+      const section = pathname.split('/')[3], type = new URL(url).searchParams.get('type');
+      const rows = type === '1' ? [{ ratingKey: '100', type: 'movie', duration: 90000 }] : type === '2'
+        ? [{ ratingKey: '200', type: 'show' }] : [{ ratingKey: '201', type: 'episode', duration: 90000, grandparentRatingKey: '200' }];
+      return response({ MediaContainer: { librarySectionID: section, Metadata: rows, totalSize: rows.length } });
+    }
     const rows = [{ key: '1', type: 'movie' }, { key: '2', type: 'show' }, { key: '99', type: 'show' }];
     return response({ MediaContainer: { Directory: f.mode === 'missing-library' && !isFirst ? rows.slice(1)
       : f.mode === 'duplicate-library' && !isFirst ? [rows[0], rows[0]] : rows } });
@@ -144,6 +151,17 @@ try {
   const http = choices.connections.find((c) => c.requiresLanHttp), https = choices.connections.find((c) => !c.requiresLanHttp);
   const beforeHttp = f.calls.length;
   await rejects(() => f.setup.libraries(id, http.id, false, owner.capability), ['lan_http_confirmation_required']); equal(f.calls.length, beforeHttp);
+  for (const [code, expected] of [['ERR_TLS_CERT_ALTNAME_INVALID', 'provider_tls_hostname_mismatch'],
+    ['ENOTFOUND', 'provider_dns_unavailable'], ['EAI_AGAIN', 'provider_dns_unavailable']]) {
+    const beforeFailure = f.calls.length;
+    f.hook = url => {
+      if (url === media + '/identity') throw new TypeError('fetch failed', { cause: { code } });
+    };
+    await rejects(() => f.setup.libraries(id, https.id, true, owner.capability), [expected]);
+    equal(f.calls.slice(beforeFailure).filter(c => c.url.endsWith('/identity')).map(c => c.url), [media + '/identity']);
+    equal(f.calls.slice(beforeFailure).some(c => c.url.endsWith('/library/sections')), false);
+  }
+  f.hook = undefined;
   equal((await f.setup.libraries(id, http.id, true, owner.capability)).libraries.length, 2); // Routed private HTTP works with explicit opt-in.
   await rejects(() => f.setup.libraries(id, 'https://attacker.example.test', true, owner.capability), ['invalid_provider_selection']);
   await rejects(() => f.setup.complete(id, owner.capability, ['1']), ['provider_selection_required']);
@@ -291,7 +309,14 @@ try {
   await delay(5100);
   equal((await ask(base + 'poll', headers, { requestId })).body.state, 'proof_ready');
   const servers = await ask(base + 'resources', headers, { requestId }); equal(servers.status, 200);
-  equal((await ask(base + 'libraries', headers, { requestId, connectionId: servers.body.connections.find((c) => !c.requiresLanHttp).id, allowLanHttp: false })).status, 200);
+  const selectConnection = { requestId, connectionId: servers.body.connections.find((c) => !c.requiresLanHttp).id, allowLanHttp: false };
+  web.hook = url => {
+    if (url === media + '/identity') throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } });
+  };
+  const dnsFailure = await ask(base + 'libraries', headers, selectConnection);
+  equal(dnsFailure.status, 502); equal(dnsFailure.body, { error: { code: 'provider_dns_unavailable' } });
+  web.hook = undefined;
+  equal((await ask(base + 'libraries', headers, selectConnection)).status, 200);
   equal((await ask(base + 'complete', headers, { requestId, libraryIds: ['2'], confirm: false })).status, 400);
   equal((await ask(base + 'complete', headers, { requestId, libraryIds: ['2'], confirm: true, accountToken: 'client-must-not-supply' })).status, 400);
   const committed = await ask(base + 'complete', headers, { requestId, libraryIds: ['2'], confirm: true }); equal(committed.status, 200); equal(committed.body.state, 'configured');
@@ -331,7 +356,9 @@ try {
   }
   const consentHeaders = await webLogin(), foreignHeaders = await webLogin(), consentPath = '/api/v1/admin/lineup/consent/';
   const currentPath = '/api/v1/admin/lineup/current', publishPath = '/api/v1/admin/lineup/publish';
+  const indexPath = '/api/v1/admin/lineup/index-status';
   equal((await ask(currentPath)).status, 401);
+  equal((await ask(indexPath)).status, 401);
   equal((await ask(currentPath, consentHeaders)).body.configRevision, null);
   const webDraft = await ask('/api/v1/admin/lineup/stage', consentHeaders, stageBody);
   const draftId = webDraft.body.draftId;
@@ -360,13 +387,40 @@ try {
   equal((await ask('/api/v1/admin/lineup/cancel', consentHeaders, { draftId })).status, 200);
   equal((await ask(consentPath + 'resume', consentHeaders)).body, { state: 'idle' });
   equal((await ask('/api/v1/admin/provider/status', consentHeaders, undefined, 'GET')).body.state, 'not_configured');
+  let indexed;
+  for (let i = 0; i < 6; i++) {
+    indexed = (await ask(indexPath, consentHeaders)).body;
+    if (indexed.state === 'ready') break;
+    await delay(25);
+  }
+  equal(indexed.state, 'ready'); equal(indexed.items, 3);
   await runtime.close(); runtime = undefined;
+  const startupCalls = consentWeb.calls.length;
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
   runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
   const afterRestart = await webLogin();
-  equal((await ask(currentPath, afterRestart)).body, published.body);
+  let afterVerification;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    afterVerification = (await ask(currentPath, afterRestart)).body;
+    if (afterVerification.verificationState === 'verified') break;
+    await delay(25);
+  }
+  equal(afterVerification, { ...published.body, verificationRequired: false, verificationState: 'verified' });
+  equal(consentWeb.calls.slice(startupCalls).filter(c => new URL(c.url).pathname === '/library/sections').length, 2);
+  equal((await ask(indexPath, afterRestart)).body, indexed);
+  equal(consentWeb.calls.slice(startupCalls).some(c => new URL(c.url).pathname.endsWith('/all')), false);
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, stageBody)).status, 409);
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, { ...stageBody, expectedRevision: published.body.configRevision })).status, 201);
+  equal((await ask('/api/v1/admin/lineup/revalidate', afterRestart)).status, 429);
+  const disablePath = '/api/v1/admin/lineup/disable';
+  const disable = { configRevision: published.body.configRevision, scopeEpoch: published.body.scopeEpoch, confirm: true };
+  equal((await ask(disablePath, { Cookie: afterRestart.Cookie }, disable)).status, 403);
+  const disabled = await ask(disablePath, afterRestart, disable);
+  equal(disabled.status, 200); equal(disabled.body.state, 'disabled'); equal(disabled.body.scopeEpoch === disable.scopeEpoch, false);
+  equal((await ask(disablePath, afterRestart, disable)).status, 409);
+  equal((await ask(currentPath, afterRestart)).body, disabled.body);
+  equal((await ask(indexPath, afterRestart)).body, { state: 'verification_required' });
+  equal((await ask('/api/v1/admin/lineup/revalidate', afterRestart)).status, 409);
   equal((await ask('/api/v1/status', {}, undefined, 'GET')).body.pairing.available, false);
   await runtime.close(); runtime = undefined;
   console.log(`server-provider-setup smoke: ${checks} checks passed (independent consent, registered choices, real runtime API, fixture Plex)`);

@@ -704,13 +704,15 @@
    * the MediaContainer ('Metadata' for items, 'Directory' for library sections). The walk ends at
    * `totalSize`, or at the first short page when the server sends no total. A failed page
    * throws, so a caller never holds half a list.
+   * An onPage callback receives each deduplicated window instead of accumulating a list.
    */
-  async function fetchPlexPaged(getJSON, path, listKey, pageSize = PLEX_PAGE_SIZE, { requireComplete = false } = {}) {
+  async function fetchPlexPaged(getJSON, path, listKey, pageSize = PLEX_PAGE_SIZE,
+    { requireComplete = false, onPage, maxPages = PLEX_MAX_PAGES } = {}) {
     const all = [];
     const earlier = new Set();
     let start = 0;
     let expectedTotal;
-    for (let n = 0; n < PLEX_MAX_PAGES; n++) {
+    for (let n = 0; n < maxPages; n++) {
       const data = await getJSON(path, { start, size: pageSize });
       const container = (data && data.MediaContainer) || {};
       const page = Array.isArray(container[listKey]) ? container[listKey] : [];
@@ -740,7 +742,8 @@
         }
         if (page.length === 0 && expectedTotal > start) throw new Error('Incomplete Plex listing');
       }
-      all.push(...fresh);
+      if (onPage) await onPage(fresh, start);
+      else all.push(...fresh);
       if (page.length === 0 || fresh.length === 0) return all;
       const target = requireComplete ? expectedTotal : total;
       if (typeof target === 'number') {

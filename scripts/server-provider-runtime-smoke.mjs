@@ -10,7 +10,7 @@ import { request } from 'node:http';
 import { PassThrough } from 'node:stream';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
 import { initializeProviderVault, openProviderVault } from '../server/provider-vault.mjs';
-import { createPlexProfileRevalidator } from '../server/plex-profile.mjs';
+import { createPlexCanonicalRevalidator, createPlexProfileRevalidator } from '../server/plex-profile.mjs';
 import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
 import { createServerRuntime, readRuntimeConfiguration } from '../server/runtime.mjs';
 import { createLineupDraftValidator, LineupDraftError } from '../server/lineup-draft.mjs';
@@ -312,6 +312,83 @@ try {
   durableVault = await openProviderVault({ dataDirectory: durable.directory, keyFile: durable.keyFile });
   await rejects(() => openCanonicalLineup({ storage: durableVault.openLineupStorage(), validate, catalog }), ['canonical_lineup_unavailable']);
   await durableVault.close();
+
+  const lifecycle = await fixture(false);
+  const lineupStorage = lifecycle.vault.openLineupStorage();
+  const managed = await openCanonicalLineup({ storage: lineupStorage, validate, catalog,
+    now: lifecycle.now, monotonicNow: lifecycle.monotonicNow });
+  // Each publication callback must return the same verification receipt from the proof broker.
+  function publishFresh() {
+    const receipt = { ...accepted, verificationId: randomUUID(), proof: { ...accepted.proof, expiresAt: lifecycle.now() + 90 },
+      expectedRevision: managed.base().configRevision, expectedScopeEpoch: managed.base().scopeEpoch };
+    return managed.publish(() => receipt);
+  }
+  const refresh = createPlexCanonicalRevalidator({ credentials: lifecycle.credentials, canonical: managed, clientId: 'lineup-test',
+    async fetch(url, options) {
+      const { hostname, pathname } = new URL(url);
+      if (lifecycle.hook) await lifecycle.hook(pathname);
+      const providerServerId = hostname.split('.')[0];
+      if (pathname === '/api/v2/user') {
+        if (lifecycle.mode === 'invalid-token') return response({}, 401);
+        if (lifecycle.mode === 'malformed-account') return response({});
+        return response({ uuid: lifecycle.mode === 'other-principal' ? 'other' : 'fixture-canonical-principal' });
+      }
+      if (pathname === '/api/v2/resources') return response(draft.sources.map(source => ({ clientIdentifier: source.providerServerId,
+        provides: 'server', accessToken: 'fixture-resource', connections: [{ uri: `https://${source.providerServerId}.new.example.test` }] })));
+      if (pathname === '/identity') {
+        equal(options.headers['X-Plex-Token'], undefined);
+        if (lifecycle.mode === 'outage') return response({}, 503);
+        return response({ MediaContainer: { machineIdentifier: providerServerId } });
+      }
+      equal(pathname, '/library/sections'); equal(options.headers['X-Plex-Token'], 'fixture-resource');
+      const libraryIds = draft.sources.find(source => source.providerServerId === providerServerId).libraryIds;
+      return response({ MediaContainer: { Directory: (lifecycle.mode === 'library-removed' ? [] : libraryIds).map(key => ({ key, type: 'movie' })) } });
+    } });
+  const existing = await publishFresh();
+  equal(managed.getVerifiedLineup(), null);
+  const verifiedExisting = await refresh.revalidate();
+  equal(verifiedExisting.generation, existing.scopeEpoch);
+  equal(managed.getVerifiedLineup().consent.sources[0].serverUrl, 'https://fixture-b.new.example.test');
+  equal(managed.status().verificationRequired, false);
+  lifecycle.advance(301);
+  equal(managed.getVerifiedLineup(), null);
+  lifecycle.mode = 'outage';
+  await rejects(() => refresh.revalidate(), ['provider_unavailable']);
+  equal(managed.status(), { ...existing, verificationRequired: true });
+  lifecycle.mode = 'malformed-account';
+  await rejects(() => refresh.revalidate(), ['provider_unavailable']);
+  equal(managed.status(), { ...existing, verificationRequired: true });
+  lifecycle.mode = 'ok';
+  equal((await refresh.revalidate()).generation, existing.scopeEpoch);
+
+  const inFlight = gate(), finishCheck = gate();
+  lifecycle.hook = async path => { if (path === '/library/sections') { inFlight.release(); await finishCheck.wait; } };
+  const staleCheck = refresh.revalidate();
+  const staleCheckResult = staleCheck.catch(error => error);
+  await inFlight.wait;
+  equal(managed.getVerifiedLineup(), null);
+  const disabled = await managed.disable(managed.base(), () => {});
+  finishCheck.release(); lifecycle.hook = undefined;
+  equal((await staleCheckResult).code, 'provider_generation_changed');
+  equal(disabled.state, 'disabled'); equal(disabled.scopeEpoch !== existing.scopeEpoch, true);
+  equal(disabled.configRevision, existing.configRevision);
+  equal((await lineupStorage.read()).consent, null); equal((await lineupStorage.read()).draft, draft);
+  await rejects(() => refresh.revalidate(), ['provider_not_configured']);
+  for (const mode of ['other-principal', 'invalid-token', 'library-removed']) {
+    const fresh = await publishFresh();
+    lifecycle.mode = mode;
+    await rejects(() => refresh.revalidate(), ['provider_auth_failed', 'provider_access_denied']);
+    equal(managed.status().state, 'authorization_required');
+    equal(managed.status().scopeEpoch !== fresh.scopeEpoch, true);
+    equal(managed.status().configRevision, fresh.configRevision);
+    equal((await lineupStorage.read()).consent, null);
+    equal(managed.getVerifiedLineup(), null);
+  }
+  await refresh.close(); await managed.close();
+  const retiredAfterRestart = await openCanonicalLineup({ storage: lineupStorage, validate, catalog });
+  equal(retiredAfterRestart.status().state, 'authorization_required');
+  equal(retiredAfterRestart.verificationStorage.readForRevalidation(), null);
+  await retiredAfterRestart.close();
 
   const empty = await fixture(false), emptyWorker = maintenance(empty);
   equal(await emptyWorker.start(), { state: 'not_configured', verificationRequired: true, retryIn: null });
