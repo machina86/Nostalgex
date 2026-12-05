@@ -29,6 +29,7 @@
     "test:server-plex-access": "node scripts/server-plex-access-smoke.mjs",
     "test:server-pairing-service": "node scripts/server-pairing-service-smoke.mjs",
     "test:server-pairing-http": "node scripts/server-pairing-http-smoke.mjs",
+    "test:pairing-settings:browser": "node scripts/nostalgex-pairing-settings-browser-smoke.mjs",
     "changelog:render": "node scripts/render-changelog.mjs",
     "blog:render": "node scripts/build-blog.mjs",
     "bundles:render": "node scripts/build-bundles.mjs",

@@ -23,6 +23,7 @@
 <script src="scripts/nostalgex-program-row-layout.js"></script>
 <script src="scripts/nostalgex-storage.js"></script>
 <script src="scripts/nostalgex-server-settings.js"></script>
+<script src="scripts/nostalgex-pairing-settings.js"></script>
 <script src="scripts/nostalgex-library-load.js"></script>
 <script src="scripts/nostalgex-load-stall.js"></script>
 <script src="scripts/nostalgex-utf8-repair.js"></script>
@@ -3520,6 +3521,17 @@
   .cfg-row-state.on { color: var(--cyan); }
   .cfg-row-title { font-size: var(--fs-body); color: rgba(255,255,255,0.85); font-weight: 500; }
   .cfg-row-desc { font-size: var(--fs-desc); color: rgba(255,255,255,0.55); margin-top: 4px; }
+  #cfg-device-pairing input {
+    max-width: 100%;
+    min-width: 0;
+    border: 1px solid rgba(255,255,255,0.35);
+    border-radius: 4px;
+    background: rgba(0,0,0,0.25);
+    color: inherit;
+    font: inherit;
+    padding: 8px;
+  }
+  [data-pair-label] { overflow-wrap: anywhere; }
 
   .sleep-chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .sleep-chip, .nx-btn, .nx-close {
@@ -4620,6 +4632,34 @@
         <div class="cfg-row-title" id="cfg-server-name">Not connected</div>
         <button class="plex-btn" id="cfg-plex-btn" style="font-size: var(--fs-cap); padding: 12px 22px;" onclick="if(plexConnected){signOut()}else{startPlexAuth()}">CONNECT WITH PLEX</button>
       </div>
+      <section id="cfg-device-pairing" style="margin-top: 28px;" hidden>
+        <div class="cfg-row">
+          <div class="cfg-row-title">Pair a device</div>
+          <button class="plex-btn" type="button" data-pair-open aria-controls="cfg-pairing-controls" aria-expanded="false">OPEN</button>
+        </div>
+        <div id="cfg-pairing-controls" data-pair-controls hidden>
+          <p class="cfg-row-desc" data-pair-message role="status"></p>
+          <form data-pair-login hidden>
+            <div class="cfg-row cfg-row--wrap">
+              <label class="cfg-row-title" for="cfg-pair-secret">Server administrator key</label>
+              <input id="cfg-pair-secret" type="password" autocomplete="off" required maxlength="52">
+              <button class="plex-btn" type="submit">SIGN IN</button>
+            </div>
+          </form>
+          <form data-pair-review hidden>
+            <div class="cfg-row cfg-row--wrap">
+              <label class="cfg-row-title" for="cfg-pair-code">Code shown on the TV</label>
+              <input id="cfg-pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" required>
+              <button class="plex-btn" type="submit">REVIEW</button>
+            </div>
+          </form>
+          <div class="cfg-row cfg-row--wrap" data-pair-decision hidden>
+            <div class="cfg-row-title" data-pair-label></div>
+            <button class="plex-btn" type="button" data-pair-deny>DENY</button>
+            <button class="plex-btn" type="button" data-pair-approve>APPROVE</button>
+          </div>
+        </div>
+      </section>
     </div>
 
     <div id="config-tab-channels">
@@ -10457,6 +10497,9 @@
     const main = document.getElementById('config-main');
     if (main) main.scrollTop = 0;
     if (tab === 'bundles') { showChannelsPage('list'); }
+    if (tab === 'server' && plexConnected && !isDemoMode && mediaBackend === 'plex') {
+      globalThis.NostalgexPairingSettings?.show();
+    } else globalThis.NostalgexPairingSettings?.hide();
     if (opts && opts.enter) enterConfigContent();
   }
 
@@ -11068,6 +11111,7 @@
 
   function hideConfig() {
     configVisible = false;
+    globalThis.NostalgexPairingSettings?.hide();
     appState = currentChannel ? 'player' : 'connect';
     document.getElementById('config-overlay').classList.remove('open');
     renderActiveGuide(); // refresh guide with updated channels
@@ -11831,6 +11875,7 @@
     // Close modal first so user sees immediate feedback
     document.getElementById('config-overlay').classList.remove('open');
     configVisible = false;
+    globalThis.NostalgexPairingSettings?.hide();
     sleepTimer.cancel();
     closePlaybackInfo();
     supersedeLibraryLoads();   // a read still running for the account that left must not save or build

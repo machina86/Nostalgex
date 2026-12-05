@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Device approval in web Settings)
+
+**Changed.** A signed-in Plex tuner on a self-hosted HTTPS deployment can review a TV code under **Servers & Accounts** when the pairing API is available. Settings restores the current administrator session or accepts the server administrator key there. Review shows the TV label and enables approval after the device supplies verified Plex proof.
+
+**Half-done.** Roku still needs to initiate enrollment. Protected Plex proof delivery for LAN HTTP and the normal Settings **Allow sync** flow are pending. Public Server Mode readiness stays at setup required.
+
+**Validation.** `npm test` passed. The browser fixture passed 31 checks each in Chromium and Firefox. The Settings code was present in the Docker build and the Docker smoke suite passed 94 checks. Live Plex and physical Roku remain unverified.
+
+**Next.** Connect the HTTPS device-code flow to Roku's saved or fresh Plex sign-in, then wire normal Settings consent and validate the LAN HTTP path.
+
 ## 2026-12-04 (HTTPS device enrollment)
 
 **Changed.** The provider runtime serves pairing requests over trusted HTTPS. The TV can supply proof from its existing Plex sign-in and an administrator can review and approve its code through the existing browser session. If the TV loses its token reply, the original device code can retire that credential even after the server restarts.

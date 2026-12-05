@@ -5,7 +5,7 @@ Explicit
 [administration opt-in](SERVER-RUNTIME-ADMIN.md) adds browser session operations
 after local bootstrap. Separate [provider opt-in](SERVER-PROVIDER-SETUP.md)
 mounts HTTPS enrollment, renewal and the protected guide. Client onboarding
-and normal web Settings integration remain pending.
+on Roku and normal web Settings enablement remain pending.
 
 ## Protected guide read
 
@@ -120,6 +120,12 @@ reply can use its original device code to retire the credential, even after
 restart. Recovery is repeatable within the original deadline. Keep the device
 code private until the client has saved the bearer or completed recovery.
 
+On the self-hosted HTTPS web tuner, a signed-in Plex user can review a TV code
+under **Settings → Servers & Accounts → Pair a device**. That panel restores
+the same-origin administrator session or prompts for the existing server
+administrator key. Approval appears after review and becomes available when
+the device's Plex proof is verified.
+
 ## Provider and library authorization
 
 The scope shape validated by `validateAccessGrant` is:
@@ -167,7 +173,7 @@ guide responses, URLs and logs.
 ## Remaining integration
 
 Wire Roku enrollment and renewal into its existing Plex sign-in and the
-pre-scan sync path. Add administrator approval to normal web Settings.
+pre-scan sync path. Connect canonical lineup enablement to normal web Settings.
 Provide protected Plex proof delivery for LAN HTTP deployments and verify
 real Plex, routed networks and physical Roku before enabling public readiness.
 
