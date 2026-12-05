@@ -75,7 +75,7 @@ sub launchLoad()
     end if
     ' With a server or library pick still owed, nothing loads yet: the sign-in's
     ' "ready" shows the server picker, or asks for the libraries (onSignInState).
-    if NxLaunchReadsLibrary(reg, kind, NxPlexLoadToken()) then startLibrary(true)
+    if NxLaunchReadsLibrary(reg, kind, NxPlexLoadToken()) and NxPairingPreviewOrigin() = "" then startLibrary(true)
     startSignIn()
 end sub
 
@@ -257,6 +257,7 @@ end sub
 ' load: with nothing listed, or one section, the scan starts as before.
 sub afterSignIn()
     if m.sectionsTask <> invalid or m.libPicker <> invalid then return
+    if m.pairingPreviewDialog <> invalid or offerPairingPreview() then return
     m.prompt.text = "Finding your libraries…"
     m.sectionsTask = CreateObject("roSGNode", "LibraryTask")
     m.sectionsTask.mode = "sections"
@@ -752,6 +753,9 @@ sub signOut()
     end if
     closePicker()
     closeLibPicker()
+    closePairingPreview()
+    m.pairingPreviewOffered = false
+    m.pairingPreviewFinished = false
     dropGuide()
     closeConnect()
     NxPlexClearAuth()

@@ -55,6 +55,7 @@ case "${NOSTALGEX_SERVER_MODE:-off}" in
   on)
     cat > /tmp/nostalgex/server-proxy.inc <<'PROXY'
     resolver 127.0.0.11 valid=10s ipv6=off;
+    resolver_timeout 1s;
     set $nostalgex_api http://nostalgex-server:8090;
     proxy_pass $nostalgex_api;
     proxy_http_version 1.1;
@@ -102,6 +103,18 @@ location = /api/v1/device/renew {
     proxy_read_timeout 30s;
 }
 location = /api/v1/pairing/proof {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 30s;
+}
+location = /api/v1/pairing/proof-authorization {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 30s;
+}
+location = /api/v1/device/renew-authorization {
     access_log off;
     error_log /dev/null;
     include /tmp/nostalgex/server-proxy.inc;

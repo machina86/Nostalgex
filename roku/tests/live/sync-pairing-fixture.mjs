@@ -2,11 +2,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PairingError } from '../../../server/pairing.mjs';
 import { createPairingService } from '../../../server/pairing-service.mjs';
+import { PlexAccessError } from '../../../server/plex-access.mjs';
 
 export function createSyntheticPairing({ fixtureDeviceCode, fixtureAuthorizationProof, onObservation }) {
   const now = () => Math.floor(Date.now() / 1000);
   const pending = new Map(), issued = new Map();
-  const active = new Set();
+  const active = new Map();
   const admin = Object.freeze({ id: randomUUID(), role: 'admin', isCurrent: () => true });
   const grant = { providerKind: 'plex', providerServerId: 'fixture-plex', principalId: 'fixture-account', libraryIds: ['1'] };
   const scope = Object.freeze({ providerServerId: grant.providerServerId, scopeEpoch: randomUUID() });
@@ -14,12 +15,17 @@ export function createSyntheticPairing({ fixtureDeviceCode, fixtureAuthorization
     isAvailable: () => true,
     isAdministratorId: id => id === admin.id,
     authenticate: token => active.has(token),
+    getScopedDevice(token, { forRenewal = false } = {}) {
+      const record = active.get(token);
+      return record?.expiresAt > now() && (forRenewal || record.validUntil > now()) ? record : null;
+    },
     async issueVerifiedDevice({ deviceCode, pairingExpiresAt, authorize }) {
       if (!authorize()) throw new PairingError('authorization_changed');
       const token = 'nx_device_' + randomBytes(32).toString('base64url');
       issued.set(deviceCode, { token, pairingExpiresAt });
-      active.add(token);
-      return { token, deviceId: randomUUID(), expiresAt: now() + 300 };
+      const device = { id: randomUUID(), expiresAt: now() + 300, validUntil: now() - 1 };
+      active.set(token, device);
+      return { token, deviceId: device.id, expiresAt: device.expiresAt };
     },
     async discardIssuedDevice({ token }) { active.delete(token); },
     async recoverScopedPairing(code) {
@@ -68,5 +74,11 @@ export function createSyntheticPairing({ fixtureDeviceCode, fixtureAuthorization
       return result;
     },
   };
-  return { pairing, credentials };
+  return { pairing, credentials, async renew(token, proof) {
+    const device = credentials.getScopedDevice(token, { forRenewal: true });
+    if (!device) throw new PlexAccessError('device_authentication_required');
+    if (proof !== fixtureAuthorizationProof) throw new PlexAccessError('provider_auth_failed');
+    device.validUntil = device.expiresAt;
+    return { validUntil: device.validUntil };
+  } };
 }

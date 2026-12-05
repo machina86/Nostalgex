@@ -6,6 +6,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createIngressPolicy } from '../../../server/ingress.mjs';
+import { createDeviceRenewalHandler } from '../../../server/device-renewal-http.mjs';
 import { createPairingHandler } from '../../../server/pairing-http.mjs';
 import { createSyntheticPairing } from './sync-pairing-fixture.mjs';
 
@@ -16,6 +17,7 @@ const fixtureAuthorizationProof = 'nx-transfer-fixture-authorization-proof';
 const fixtureDeviceCode = 'a'.repeat(43);
 const fixtureProofHeader = `Bearer ${fixtureDeviceCode}.${fixtureAuthorizationProof}`;
 const pairingPath = /^\/api\/v1\/pairing\/(requests|(?:proof|poll|token|cancel|recover)-authorization)$/;
+const renewalPath = '/api/v1/device/renew-authorization';
 const probePath = /^\/probe\/(same|cross|down)-(307|308)$/;
 const sinkPath = /^\/sink\/(same|cross|down)-(307|308)$/;
 const authorizationPath = /^\/auth\/(probe|hop|sink)\/((?:via-)?(same|cross|down|hostname))-(301|302|303|307|308)$/;
@@ -26,7 +28,7 @@ export async function openTransferFixture({ key, cert, host = 'localhost', alter
   if (!allowedHost.test(host) || !allowedHost.test(alternateHost)) throw new Error('Invalid fixture hostname');
   const origins = Object.create(null);
   const endpoints = Object.create(null);
-  let handlePairing, closePairing;
+  let handlePairing, handleRenew, closePairing;
 
   const send = (response, status, body, extra = {}) => {
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close', ...extra });
@@ -38,6 +40,11 @@ export async function openTransferFixture({ key, cert, host = 'localhost', alter
       if (operation && handlePairing && (listener === 'same' || listener === 'down')) {
         await handlePairing(request, response);
         onObservation({ probe: 'pairing-' + operation[1], status: response.statusCode, method: request.method === 'POST' ? 'POST' : 'other' });
+        return;
+      }
+      if (request.url?.split('?')[0] === renewalPath && handleRenew && (listener === 'same' || listener === 'down')) {
+        await handleRenew(request, response);
+        onObservation({ probe: 'renewal-authorization', status: response.statusCode, method: request.method === 'POST' ? 'POST' : 'other' });
         return;
       }
       const redirect = listener === 'same' && probePath.exec(request.url);
@@ -123,12 +130,14 @@ export async function openTransferFixture({ key, cert, host = 'localhost', alter
     if (alternateHost.toLowerCase() !== host.toLowerCase()) {
       origins.hostname = `https://${alternateHost}:${endpoints.same.address().port}`;
     }
-    const { credentials, pairing } = createSyntheticPairing({ fixtureDeviceCode, fixtureAuthorizationProof, onObservation });
+    const { credentials, pairing, renew } = createSyntheticPairing({ fixtureDeviceCode, fixtureAuthorizationProof, onObservation });
     closePairing = pairing.close;
+    const ingress = createIngressPolicy({ origins: [origins.same, origins.down], allowLanHttp: true });
     handlePairing = createPairingHandler({
-      ingress: createIngressPolicy({ origins: [origins.same, origins.down], allowLanHttp: true }),
+      ingress,
       enableAuthorizationPairing: true, credentials, pairing,
     });
+    handleRenew = createDeviceRenewalHandler({ ingress, credentials, renew, enableAuthorizationRenewal: true });
     return { origins, close };
   } catch (error) {
     await close();

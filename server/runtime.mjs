@@ -53,15 +53,17 @@ export function readRuntimeConfiguration(env = process.env) {
   if (typeof name !== 'string' || !name.trim() || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)
       || typeof dataDirectory !== 'string') throw new Error('Invalid runtime configuration');
   let ingress = null;
+  let hasHttpsOrigin = false;
   if (flag(env.NOSTALGEX_ADMIN_MODE)) {
     const origins = list(env.NOSTALGEX_SERVER_ORIGINS);
     const trustedProxyAddresses = list(env.NOSTALGEX_TRUSTED_PROXY_ADDRESSES || '[]');
     const allowLanHttp = flag(env.NOSTALGEX_ALLOW_LAN_HTTP);
     ingress = createIngressPolicy({ origins, trustedProxyAddresses, allowLanHttp });
+    hasHttpsOrigin = origins.some((value) => value.toLowerCase().startsWith('https:'));
     // This process serves HTTP only. HTTPS must be attested by an explicitly
     // trusted TLS terminator, never an arbitrary forwarded header or downgrade.
     if (origins.some((value) => value.startsWith('http:')) && !allowLanHttp) throw new Error('LAN HTTP opt-in required');
-    if (origins.some((value) => value.startsWith('https:')) && !trustedProxyAddresses.length) throw new Error('TLS ingress required');
+    if (hasHttpsOrigin && !trustedProxyAddresses.length) throw new Error('TLS ingress required');
   }
   let provider = null;
   if (flag(env.NOSTALGEX_PROVIDER_MODE)) {
@@ -70,7 +72,9 @@ export function readRuntimeConfiguration(env = process.env) {
         || keyFile.length > 4096 || /[\x00-\x1f\x7f]/.test(keyFile)) throw new Error('Invalid provider runtime configuration');
     provider = { kind, keyFile };
   }
-  return { dataDirectory, name, ingress, provider };
+  const rokuPairingPreview = flag(env.NOSTALGEX_ROKU_PAIRING_PREVIEW);
+  if (rokuPairingPreview && (!provider || !hasHttpsOrigin)) throw new Error('Roku pairing preview requires Plex and HTTPS ingress');
+  return { dataDirectory, name, ingress, provider, rokuPairingPreview };
 }
 
 export async function createServerRuntime({ env = process.env, fetch = createPlexFetch() } = {}) {
@@ -115,8 +119,10 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         const clientId = 'nostalgex-server-' + await loadIdentity(config.dataDirectory);
         const provider = providerFactories[config.provider.kind];
         devicePairing = provider.pairing({ credentials, canonical, plex: { clientId }, fetch, administratorAuthorization });
-        renewalHandler = createDeviceRenewalHandler({ ingress: config.ingress, credentials, renew: devicePairing.renew });
-        pairingHandler = createPairingHandler({ ingress: config.ingress, sessions, pairing: devicePairing.pairing, credentials });
+        renewalHandler = createDeviceRenewalHandler({ ingress: config.ingress, credentials, renew: devicePairing.renew,
+          enableAuthorizationRenewal: config.rokuPairingPreview });
+        pairingHandler = createPairingHandler({ ingress: config.ingress, sessions, pairing: devicePairing.pairing, credentials,
+          enableAuthorizationPairing: config.rokuPairingPreview });
         setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
         lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
         libraryIndex = await openLibraryIndex({ dataDirectory: config.dataDirectory, canonical, scan: provider.libraryScan({ clientId, fetch }),

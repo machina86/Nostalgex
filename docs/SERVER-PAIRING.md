@@ -355,5 +355,49 @@ proof, one-time token issuance, recovery and cancellation. A poll after
 cancellation returned 404. This run used fixture approval and an in-memory
 credential store.
 
+#### Test HTTPS renewal
+
+The diagnostic exposes an opt-in `POST /api/v1/device/renew-authorization`
+prototype. It carries the scoped device token and Plex proof together in
+Authorization and requires an empty JSON object. Device authentication and
+TLS checks still apply. The normal server does not enable this prototype.
+
+The fixture issues a synthetic device with an expired proof. The Roku tests
+rejection of a wrong proof, refresh with valid proof, and a retry using the
+same device token. After pairing recovery revokes that token, another
+renewal must be rejected. Capture the `RENEWAL` lines through
+`RENEWAL FIXTURE DONE`. The fixture uses an in-memory device and simulated
+proof. The separate server integration suite exercises the same HTTP
+handler against the real scoped-grant update and mocked Plex responses.
+
+A physical Roku completed the renewal fixture. The listener confirmed
+403 for the incorrect proof, 200 for refresh and retry, and 401 for the
+recovered device token. The retry returned the same proof expiry. The same
+run also completed synthetic enrollment, recovery and cancellation.
+
+#### Preview with the existing Roku Plex sign-in
+
+On a provisioned Plex Server Mode deployment with a trusted HTTPS origin,
+set `NOSTALGEX_ROKU_PAIRING_PREVIEW=on` and restart the backend. The preview
+routes require HTTPS at ingress. The public status still reports setup
+required while the managed guide client is under development.
+
+From the repository root, build a test-data sideload using the exact
+Nostalgex HTTPS origin reachable from the TV:
+
+```bash
+mkdir -p roku/out
+bash roku/tests/live/stage-pairing-preview.sh "$NOSTALGEX_HTTPS_ORIGIN" roku/out/nostalgex-pairing-preview.zip
+```
+
+Sign in to Plex through the normal Roku flow and select one Plex server.
+The preview appears before the local library scan. Choose **Test Pairing**
+and approve the TV code in the web tuner's **Server Sync** settings. The
+preview verifies the existing Plex sign-in, pairs the device, renews the
+grant and removes its test credential. **Continue Standalone** resumes the
+usual library setup. This sideload tests connection and authorization while
+the managed guide client is still pending. Use an origin you administer and
+whose certificate the Roku already trusts.
+
 References: [Roku TLS certificates](https://developer.roku.com/dev/docs/ifhttpagent)
 and [OWASP REST security](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).

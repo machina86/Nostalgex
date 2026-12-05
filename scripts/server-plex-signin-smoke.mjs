@@ -241,17 +241,24 @@ if (process.platform === 'linux') {
     accountId = 'principal-fixture';
 
     let renewHandler;
-    renewalServer = createServer((request, response) => void renewHandler(request, response));
+    renewalServer = createServer(async (request, response) => {
+      if (!await renewHandler(request, response)) response.writeHead(404).end();
+    });
     renewalServer.listen(0, '127.0.0.1');
     await once(renewalServer, 'listening');
     const host = '127.0.0.1:' + renewalServer.address().port;
     const ingress = createIngressPolicy({ origins: ['https://' + host, 'http://' + host],
       allowLanHttp: true, trustedProxyAddresses: ['127.0.0.1'] });
     renewHandler = createDeviceRenewalHandler({ ingress, credentials: store, renew: adapters.renew });
-    const url = 'http://' + host + '/api/v1/device/renew';
-    const send = (token, { protocol = 'https', suffix = '', body = { accountToken: 'fixture-device-account' } } = {}) =>
-      fetch(url + suffix, { method: 'POST', headers: { 'X-Forwarded-For': '192.168.1.5',
-        'X-Forwarded-Proto': protocol, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body) });
+    const url = 'http://' + host + '/api/v1/device/';
+    const send = (token, { protocol = 'https', path = 'renew', suffix = '', body = { accountToken: 'fixture-device-account' }, extraHeaders = {} } = {}) =>
+      fetch(url + path + suffix, { method: 'POST', headers: { 'X-Forwarded-For': '192.168.1.5',
+        'X-Forwarded-Proto': protocol, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...extraHeaders },
+      body: JSON.stringify(body) });
+    const authorization = { path: 'renew-authorization', body: {} };
+    const proof = device.token + '.fixture-device-account';
+    equal((await send(proof, authorization)).status, 404);
+    renewHandler = createDeviceRenewalHandler({ ingress, credentials: store, renew: adapters.renew, enableAuthorizationRenewal: true });
     const beforeDenied = calls.length;
     const unsecured = await send(device.token, { protocol: 'http' });
     equal(unsecured.status, 403);
@@ -259,12 +266,23 @@ if (process.platform === 'linux') {
     equal((await send(device.token, { suffix: '?token=ignored' })).status, 400);
     equal((await send(device.token, { body: { accountToken: 'fixture-device-account', scopeEpoch: scope.scopeEpoch } })).status, 400);
     equal((await send(issued.token)).status, 401);
+    equal((await send(proof, { ...authorization, protocol: 'http' })).status, 403);
+    equal((await send(device.token, authorization)).status, 401);
+    equal((await send(issued.token + '.fixture-device-account', authorization)).status, 401);
+    equal((await send(proof, { ...authorization, body: { accountToken: 'fixture-device-account' } })).status, 400);
+    equal((await send(proof, { ...authorization, extraHeaders: { 'X-Plex-Token': 'fixture-device-account' } })).status, 400);
+    equal((await send(proof, { ...authorization, extraHeaders: { Cookie: 'fixture=session' } })).status, 400);
     equal(calls.length, beforeDenied);
-    const renewed = await send(device.token);
+    accountId = 'restricted-principal';
+    equal((await send(proof, authorization)).status, 403);
+    equal(store.getScopedDevice(device.token), null);
+    accountId = 'principal-fixture';
+    const renewed = await send(proof, authorization);
     equal(renewed.status, 200);
     equal(renewed.headers.get('cache-control'), 'no-store');
     equal(await renewed.json(), { validUntil: time + 300 });
-    equal(await (await send(device.token)).json(), { validUntil: time + 300 }); // Retry after a lost response.
+    equal(await (await send(proof, authorization)).json(), { validUntil: time + 300 }); // Retry after a lost response.
+    equal(await (await send(device.token)).json(), { validUntil: time + 300 });
     equal(store.getScopedDevice(device.token).id, device.deviceId);
     equal(store.getScopedDevice(device.token).scopeEpoch, scope.scopeEpoch);
     equal((await readFile(join(directory, 'credentials.json'), 'utf8')).includes('fixture-device-account'), false);

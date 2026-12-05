@@ -442,7 +442,8 @@ try {
   }
 
   for (const extra of [{ NOSTALGEX_ADMIN_MODE: 'off' }, { NOSTALGEX_PROVIDER_MODE: 'yes' }, { NOSTALGEX_PROVIDER_KIND: 'jellyfin' },
-    { NOSTALGEX_PROVIDER_KEY_FILE: 'relative.key' }, { NOSTALGEX_PROVIDER_KEY_FILE: undefined }]) {
+    { NOSTALGEX_PROVIDER_KEY_FILE: 'relative.key' }, { NOSTALGEX_PROVIDER_KEY_FILE: undefined },
+    { NOSTALGEX_ROKU_PAIRING_PREVIEW: 'on' }, { NOSTALGEX_ROKU_PAIRING_PREVIEW: 'yes' }]) {
     assert.throws(() => readRuntimeConfiguration({ ...f.env, ...extra })); checks++;
   }
   const missing = await fixture(false); await missing.vault.close(); await missing.credentials.close();
@@ -475,6 +476,25 @@ try {
   equal((await ask(draftPath, { ...options, body: JSON.stringify({ ...draft, padding: 'a'.repeat(16385) }) })).status, 413);
   equal((await ask(path, { headers })).body, { state: 'not_configured', verificationRequired: true, retryIn: null });
   equal(unconfigured.calls.length, 0);
+  const previewRoutes = ['/api/v1/pairing/proof-authorization', '/api/v1/pairing/poll-authorization',
+    '/api/v1/device/renew-authorization'];
+  for (const previewPath of previewRoutes) equal((await ask(previewPath)).status, 404);
+  await runtime.close(); runtime = undefined;
+
+  const preview = await fixture(false);
+  const previewOrigin = 'https://nostalgex.example.test:8080';
+  Object.assign(preview.env, {
+    NOSTALGEX_ROKU_PAIRING_PREVIEW: 'on', NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, previewOrigin]),
+    NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.1"]',
+  });
+  await runtimeFor(preview);
+  for (const previewPath of previewRoutes) {
+    const forwarding = { 'X-Forwarded-For': '192.0.2.7', 'X-Forwarded-Proto': 'http' };
+    equal((await ask(previewPath, { method: 'POST', headers: forwarding })).status, 403);
+    const tlsHeaders = { ...forwarding, 'X-Forwarded-Proto': 'https', Origin: previewOrigin };
+    equal((await ask(previewPath, { method: 'POST', headers: tlsHeaders })).status, 401);
+  }
+  equal((await ask('/api/v1/status')).body.readiness, { state: 'setup_required', ready: false });
   await runtime.close(); runtime = undefined;
 
   const stageFixture = await fixture(false); await runtimeFor(stageFixture);

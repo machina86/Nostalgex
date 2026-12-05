@@ -88,12 +88,40 @@ sub NxTransferFixturePairing(origin as String, certificates as String)
     end if
     print "PAIRING ISSUE PASSED"
 
+    token = NxToStr(issued.json.token)
+    rejected = NxFixtureRenewalRequest(origin, token + ".fixture-rejected-proof", certificates)
+    if rejected.code <> 403 then
+        print "RENEWAL WRONG PROOF FAILED "; rejected.code
+        return
+    end if
+    print "RENEWAL WRONG PROOF PASSED"
+    renewalCredential = token + ".nx-transfer-fixture-authorization-proof"
+    renewed = NxFixtureRenewalRequest(origin, renewalCredential, certificates)
+    if renewed.code <> 200 or type(renewed.json) <> "roAssociativeArray" or renewed.json["validUntil"] = invalid then
+        print "RENEWAL REFRESH FAILED "; renewed.code
+        return
+    end if
+    retry = NxFixtureRenewalRequest(origin, renewalCredential, certificates)
+    if retry.code <> 200 or type(retry.json) <> "roAssociativeArray" or retry.json["validUntil"] <> renewed.json["validUntil"] then
+        print "RENEWAL RETRY FAILED "; retry.code
+        return
+    end if
+    print "RENEWAL REFRESH PASSED"
+    print "RENEWAL RETRY PASSED"
+
     recovered = NxFixturePairingRequest(origin, "recover-authorization", code, certificates)
     if not NxFixturePairingState(recovered, "recovered", 200) then
         print "PAIRING RECOVERY FAILED "; recovered.code
         return
     end if
     print "PAIRING RECOVERY PASSED"
+    revoked = NxFixtureRenewalRequest(origin, renewalCredential, certificates)
+    if revoked.code <> 401 then
+        print "RENEWAL REVOKED TOKEN FAILED "; revoked.code
+        return
+    end if
+    print "RENEWAL REVOKED TOKEN PASSED"
+    print "RENEWAL FIXTURE DONE"
 
     second = NxFixturePairingRequest(origin, "requests", "", certificates, startBody)
     if second.code <> 201 or type(second.json) <> "roAssociativeArray" then
@@ -114,6 +142,11 @@ sub NxTransferFixturePairing(origin as String, certificates as String)
     print "PAIRING CANCEL PASSED"
     print "PAIRING FIXTURE DONE"
 end sub
+
+function NxFixtureRenewalRequest(origin as String, credential as String, certificates as String) as Object
+    headers = { "Content-Type": "application/json", "Authorization": "Bearer " + credential }
+    return NxServerRequest("POST", origin + "/api/v1/device/renew-authorization", headers, "{}", 5000, false, certificates)
+end function
 
 function NxFixturePairingRequest(origin as String, operation as String, credential as String, certificates as String, body = "{}" as String) as Object
     headers = { "Content-Type": "application/json" }

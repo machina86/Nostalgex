@@ -3,6 +3,24 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Roku pairing preview in normal setup)
+
+**Changed.** An explicitly configured test-data sideload offers a Server Sync preview after the existing Plex sign-in and before the library scan. The Roku displays a code for approval in web Settings, tests HTTPS pairing and renewal, and removes its temporary device credential. The backend requires a separate preview opt-in and trusted HTTPS ingress. Managed readiness stays gated.
+
+**Validation.** Full `npm test` and 94 Docker checks passed. The Docker smoke passed after bounding nginx's internal DNS lookup for a stopped backend. The Roku interpreter exercised successful pairing, rejected proof, recovery after a lost issuance reply and HTTP rejection. A live run needs a Roku-reachable HTTPS deployment with a configured Plex lineup.
+
+## 2026-12-05 (Physical Roku renewal result)
+
+**Validation.** The Roku completed synthetic enrollment and renewal over HTTPS. The listener confirmed wrong-proof rejection, successful refresh and retry, and rejection after recovery revoked the token.
+
+**Next.** Wire protected enrollment and renewal into the Roku setup flow and verify real Plex access before advertising managed readiness.
+
+## 2026-12-05 (Roku HTTPS renewal prototype)
+
+**Changed.** The isolated Roku fixture tests a renewal route that carries the device token and Plex proof in Authorization and requires an empty JSON object. It covers an expired proof, rejected proof, successful refresh, retry and rejection after recovery revokes the token. Normal Server Mode leaves the route disabled.
+
+**Validation.** The Plex sign-in and renewal integration suite passed 207 checks with a mocked Plex server and the real credential store. Host HTTPS checks passed against the Windows listener. The physical renewal run is pending.
+
 ## 2026-12-05 (Physical Roku pairing lifecycle)
 
 **Validation.** The Roku and fixture agreed on all seven synthetic pairing stages. The listener issued and recovered a disposable device token, then accepted cancellation of a second request and rejected a later poll.
