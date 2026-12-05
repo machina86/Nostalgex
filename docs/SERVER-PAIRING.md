@@ -10,12 +10,16 @@ remains pending.
 ## Configure the sync lineup in web Settings
 
 Sign in to Plex and select servers and libraries in the normal web tuner.
-Open **Settings → Servers & Accounts → Server sync** and restore or start the
-existing server administrator session. **Allow sync** stages those selections
-and opens Plex consent in the same tab. After returning, check Plex approval and
-choose **Verify and save**. The server verifies the selected Plex sources
-before publishing and indexing them. **Check status** shows progress and
-**Disable sync** retires the shared lineup.
+Open **Settings → Servers & Accounts → Server Sync**. The section restores your
+server administrator session and shows the sign-in form if it has expired.
+**Allow sync** stages your selections and opens Plex consent in the same tab.
+The existing tuner sign-in serves playback. Plex consent gives the server
+access to build the shared guide when the tuner is closed. Plex may ask you to
+sign in if its own site lacks an active session.
+
+After returning, check Plex approval and choose **Verify and save**. The
+server verifies the selected Plex sources before publishing and indexing them.
+**Check status** shows progress and **Disable sync** retires the shared lineup.
 
 On an opted-in LAN HTTP deployment, acknowledge the unencrypted administrator
 connection before entering the server key. Plex consent takes place on
@@ -214,6 +218,30 @@ scoped issuance, replay rejection and recovery after a restart.
 Run `node scripts/server-pairing-http-smoke.mjs --tls` on Linux with OpenSSL
 to exercise certificate-verified TLS enrollment and an opted-in HTTP guide
 listener against the same fixture credential store.
+
+### Check redirects on Roku
+
+Use the isolated fixture before sending Plex account credentials from Roku.
+It compares a direct HTTPS POST with 307 and 308 redirects to the same HTTPS
+origin, a second HTTPS origin and an HTTP listener. Every request uses fake
+markers, and the fixture reports which markers reached the destination.
+
+With a certificate the Roku trusts and a bind address reachable from the test
+TV, run the fixture on a development host. The optional alternate hostname
+must also match the certificate. Without that argument, the second HTTPS
+origin uses the same hostname on another port.
+
+```bash
+node roku/tests/live/sync-transfer-fixture.mjs "$TLS_HOST" "$BIND_IP" "$TLS_CERT" "$TLS_KEY"
+bash roku/tests/live/stage-sync-transfer.sh "$PROBE_ORIGIN" /tmp/nostalgex-transfer-check.zip
+```
+
+Use the HTTPS probe origin printed by the listener as `PROBE_ORIGIN`. The
+packaging command builds a test-data ZIP locally. Installing it replaces the
+Roku's developer sideload, so use a device designated for testing. Inspect the
+fixture output and device console. A failed direct control leaves the run
+inconclusive. Record the Roku OS version and which markers arrived for each
+redirect. No Plex login is needed.
 
 References: [Roku TLS certificates](https://developer.roku.com/dev/docs/ifhttpagent)
 and [OWASP REST security](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).

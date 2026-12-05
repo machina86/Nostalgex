@@ -8,14 +8,14 @@
 
     const encrypted = global.location.protocol === 'https:';
     const $ = name => panel.querySelector(`[data-pair-${name}]`);
-    const open = $('open'), controls = $('controls'), login = $('login'), review = $('review');
+    const login = $('login'), review = $('review');
     const secret = login.querySelector('input'), code = review.querySelector('input');
     const decision = $('decision'), approve = $('approve'), deny = $('deny'), message = $('message'), label = $('label');
-    const lineupPanel = $('lineup'), lineupState = $('lineup-state'), mediaHttp = $('media-http');
+    const lineupPanel = $('lineup'), lineupState = $('lineup-state'), mediaHttp = $('media-http'), consentHint = $('consent-hint');
     const start = $('start'), check = $('check'), publish = $('publish'), cancel = $('cancel'), disable = $('disable');
     const status = $('status');
     const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
-    let visit, probe, available = false, expanded = false, busy = false, csrf, reviewed, lineup, pending, captureDraft;
+    let visit, available = false, restoring = false, busy = false, csrf, reviewed, lineup, pending, captureDraft;
 
     async function api(path, signal, body) {
       const response = await global.fetch('/api/v1/admin/' + path, { method: 'POST', mode: 'same-origin', credentials: 'same-origin',
@@ -33,24 +33,22 @@
 
     function render() {
       panel.hidden = !visit || !available;
-      controls.hidden = !expanded;
-      open.setAttribute('aria-expanded', String(expanded));
-      open.textContent = expanded ? 'CLOSE' : 'OPEN';
-      login.hidden = !expanded || Boolean(csrf);
+      login.hidden = restoring || Boolean(csrf);
       localHttp.hidden = encrypted;
-      review.hidden = !expanded || !csrf;
+      review.hidden = restoring || !csrf;
       decision.hidden = review.hidden || !reviewed;
       label.textContent = reviewed?.label ?? '';
-      lineupPanel.hidden = !expanded || !csrf || !lineup;
+      lineupPanel.hidden = restoring || !csrf || !lineup;
       const saved = lineup?.state === 'published';
       lineupState.textContent = pending ? 'Plex approval for the selected libraries' : saved ? 'Sync lineup saved' : 'Share this Plex lineup';
       start.textContent = saved ? 'UPDATE SYNC LINEUP' : 'ALLOW SYNC';
       start.hidden = mediaHttp.hidden = Boolean(pending);
+      consentHint.hidden = Boolean(pending);
       check.hidden = pending?.state !== 'pending';
       publish.hidden = !['proof_ready', 'verified'].includes(pending?.state);
       cancel.hidden = !pending;
       disable.hidden = status.hidden = !saved || Boolean(pending);
-      for (const element of [open, secret, allowHttp, code, login.querySelector('button'), review.querySelector('button'),
+      for (const element of [secret, allowHttp, code, login.querySelector('button'), review.querySelector('button'),
         approve, deny, start, check, publish, cancel, status, disable]) {
         element.disabled = busy;
       }
@@ -73,8 +71,8 @@
       if (!signal.aborted) pending = consent.state === 'idle' ? undefined : consent;
     }
 
-    async function run(task) {
-      if (busy || !visit || !expanded) return;
+    async function run(task, moveFocus = true) {
+      if (busy || !visit || !available) return;
       const current = visit;
       busy = true;
       message.textContent = '';
@@ -107,31 +105,11 @@
         if (current === visit) {
           busy = false;
           render();
-          focus?.focus();
+          if (moveFocus) focus?.focus();
         }
       }
     }
 
-    open.addEventListener('click', () => {
-      expanded = !expanded;
-      if (!expanded) {
-        reviewed = undefined;
-        code.value = secret.value = message.textContent = '';
-        render();
-        return;
-      }
-      void run(async signal => {
-        if (!csrf) {
-          const view = await api('session/restore', signal);
-          if (signal.aborted) return;
-          session(view);
-        }
-        if (!signal.aborted) {
-          await loadLineup(signal);
-          return pending ? pending.state === 'pending' ? check : publish : start;
-        }
-      });
-    });
     login.addEventListener('submit', event => {
       event.preventDefault();
       if (!encrypted && !allowHttp.checked) return;
@@ -261,32 +239,36 @@
     }
 
     return {
-      show(capture) {
+      async show(capture) {
         captureDraft = capture;
-        if (visit) return probe;
+        if (visit) return;
         visit = new AbortController();
-        if (available) { render(); return; }
         const current = visit;
         // The authenticated route rejects an empty probe before parsing a body.
         // The normal status response stays independent of administrator access.
-        probe = api('lineup/current', current.signal).catch(error => {
-          if (current === visit && ['admin_authentication_required', 'csrf_required'].includes(error.code)) {
-            available = true;
-            render();
+        if (!available) {
+          try { await api('lineup/current', current.signal); }
+          catch (error) {
+            if (current === visit && ['admin_authentication_required', 'csrf_required'].includes(error.code)) available = true;
           }
-        });
-        return probe;
-      },
-      async resume() {
-        const current = visit;
-        await probe;
-        if (current === visit && available && !expanded) open.click();
+        }
+        if (current !== visit || !available) return;
+        restoring = true;
+        await run(async signal => {
+          const view = await api('session/restore', signal);
+          if (signal.aborted) return;
+          session(view);
+          await loadLineup(signal);
+        }, false);
+        if (current !== visit) return;
+        restoring = false;
+        render();
       },
       hide() {
         if (!visit) return;
         visit.abort();
-        visit = probe = csrf = reviewed = lineup = pending = undefined;
-        expanded = busy = false;
+        visit = csrf = reviewed = lineup = pending = undefined;
+        restoring = busy = false;
         allowHttp.checked = mediaHttp.querySelector('input').checked = false;
         secret.value = code.value = message.textContent = '';
         render();
@@ -306,7 +288,6 @@
       global.history.replaceState(global.history.state, '', global.location.pathname + global.location.search);
       return true;
     },
-    resume() { return settings?.resume(); },
     hide() { settings?.hide(); },
   });
 })(globalThis);

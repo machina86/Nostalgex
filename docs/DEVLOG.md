@@ -3,6 +3,22 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Server Sync Settings layout)
+
+**Changed.** Server Sync uses the standard Settings section label and shows its controls directly. The administrator session restores on entry. Next to **Allow sync**, the tuner explains why Plex asks for permission to build guides while the tuner is closed.
+
+**Validation.** `npm test` passed. Chromium and Firefox each passed 40 Settings checks, and the Docker integration suite passed 94.
+
+## 2026-12-04 (Roku transfer diagnostic)
+
+**Changed.** An isolated Roku test package uses the app's request wrapper to send synthetic credential markers. The local fixture checks whether HTTP 307 and 308 preserve each marker across same-origin HTTPS, a second HTTPS origin or a downgrade to HTTP.
+
+**Half-done.** Local fixture and packaging checks pass. Physical Roku redirect behavior is still unverified. Managed pairing remains gated.
+
+**Validation.** `npm test` passed. The host fixture passed 45 local TLS checks, and the BrightScript diagnostic ran with simulated replies. The staged ZIP uses the test-data namespace.
+
+**Next.** Run the diagnostic on a test Roku and use the actual redirect result to choose a protected Plex proof transport.
+
 ## 2026-12-04 (Canonical Plex lineup from web Settings)
 
 **Changed.** Normal web Settings stages the current Plex server and library choices, opens same-window Plex consent, and publishes the verified lineup after return. The same pane can check indexing and schedule status or disable sharing. An opted-in LAN HTTP deployment uses the existing administrator warning and server-to-Plex consent.

@@ -110,14 +110,15 @@ try {
   const { context, page, paths, errors, providerReady, expireSession } = await fixture();
   const panel = page.locator('#cfg-device-pairing');
   await panel.waitFor(); checks++;
-  equal(await page.locator('#cfg-device-pairing form:visible').count(), 0);
-  await panel.locator('[data-pair-open]').click();
+  equal(await panel.locator('.config-section-label').textContent(), 'Server Sync');
+  equal(await panel.locator('[aria-expanded]').count(), 0);
   const keyInput = panel.getByLabel('Server administrator key');
   await keyInput.waitFor();
   await keyInput.fill(fixtureKey);
   await keyInput.press('Enter');
   const input = panel.getByLabel('Code shown on the TV');
   await input.waitFor();
+  equal(await panel.getByText(/while this browser is closed/).isVisible(), true);
   equal(await keyInput.inputValue(), '');
   const openCode = 'abcd-3456';
   await input.fill('wrong');
@@ -155,7 +156,6 @@ try {
 
   const restored = await fixture({ existingSession: true });
   const pair = restored.page.locator('#cfg-device-pairing');
-  await pair.locator('[data-pair-open]').click();
   const restoredCode = pair.getByLabel('Code shown on the TV');
   await restoredCode.fill(openCode);
   await restoredCode.press('Enter');
@@ -188,7 +188,6 @@ try {
   const draft = { schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture-plex', libraryIds: ['1'] }] };
   const local = await fixture({ origin: 'http://tuner-fixture.example', draft });
   const localPanel = local.page.locator('#cfg-device-pairing');
-  await localPanel.locator('[data-pair-open]').click();
   await localPanel.getByLabel('Server administrator key').fill(fixtureKey);
   const signIn = localPanel.getByRole('button', { name: 'SIGN IN' });
   equal(await signIn.isDisabled(), true);
