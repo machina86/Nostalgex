@@ -27,6 +27,7 @@ import { openChannelSchedule } from './channel-schedule.mjs';
 import { createGuideReader } from './guide-reader.mjs';
 import { createGuideHandler } from './guide-http.mjs';
 import { createPlexPairingAdapters } from './plex-pairing.mjs';
+import { createDeviceRenewalHandler } from './device-renewal-http.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup,
@@ -95,7 +96,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
       sessions = createAdminSessions({ credentials });
       const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
       const uiHandler = await createAdminUiHandler({ ingress: config.ingress });
-      let providerHandler, setupHandler, lineupHandler, guideHandler;
+      let providerHandler, setupHandler, lineupHandler, guideHandler, renewalHandler;
       if (config.provider) {
         const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
         const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
@@ -112,6 +113,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         const clientId = 'nostalgex-server-' + await loadIdentity(config.dataDirectory);
         const provider = providerFactories[config.provider.kind];
         devicePairing = provider.pairing({ credentials, canonical, plex: { clientId }, fetch, administratorAuthorization });
+        renewalHandler = createDeviceRenewalHandler({ ingress: config.ingress, credentials, renew: devicePairing.renew });
         setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
         lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
         libraryIndex = await openLibraryIndex({ dataDirectory: config.dataDirectory, canonical, scan: provider.libraryScan({ clientId, fetch }),
@@ -138,6 +140,7 @@ export async function createServerRuntime({ env = process.env, fetch = globalThi
         const operation = (async () => {
           if (uiHandler(request, response)) return true;
           if (guideHandler && await guideHandler(request, response)) return true;
+          if (renewalHandler && await renewalHandler(request, response)) return true;
           if (lineupHandler && await lineupHandler(request, response)) return true;
           if (setupHandler && await setupHandler(request, response)) return true;
           if (providerHandler?.(request, response)) return true;

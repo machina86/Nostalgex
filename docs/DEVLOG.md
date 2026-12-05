@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Device proof renewal)
+
+**Changed.** A scoped device can renew expired Plex proof through trusted HTTPS using its existing device credential and Plex sign-in. The server checks the current lineup and Plex library access before updating the persisted deadline. Retrying a lost renewal reply keeps the same device identity and grant.
+
+**Half-done.** Network enrollment, proof delivery for LAN HTTP clients, and normal web Settings are pending on `feature/server-sync`. Public status still reports setup required.
+
+**Validation.** `npm test` passed. The expanded Plex suite passed 197 checks locally and inside the backend image. The Docker integration suite passed 94 checks. Live Plex and physical Roku remain unverified.
+
+**Next.** Connect pairing to the browser administrator session and Roku's existing Plex sign-in, including protected proof transport for LAN HTTP deployments.
+
 ## 2026-12-04 (Scoped device proof and protected guide access)
 
 **Changed.** The existing pairing coordinator binds a device request to the current lineup. The Plex adapter checks the device's account and library access independently before administrator approval. It retains the derived grant and expiry. A scope change during verification or durable issuance blocks credential delivery. The provider-enabled runtime serves bounded guide pages through protected device ingress.

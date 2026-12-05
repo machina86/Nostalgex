@@ -7,6 +7,7 @@ import { constants } from 'node:fs';
 import { open, mkdir, realpath, rename, link, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { once } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import { loadIdentity } from './identity.mjs';
 import { validateAccessGrant, allowsLibraryRead } from './access-policy.mjs';
 
@@ -143,10 +144,9 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     const record = snapshot.devices.find((d) => d.expiresAt > now() && matches(secret, d.tokenHash, 'device'));
     return record ? { role: 'device', id: record.id, expiresAt: record.expiresAt } : null;
   }
-  function verifiedDevice(secret) {
+  function deviceRecord(secret) {
     const actor = available() && identify(secret);
-    const device = actor?.role === 'device' && state.devices.find((d) => d.id === actor.id);
-    return device && device.grantValidUntil > now() ? device : null;
+    return actor?.role === 'device' ? state.devices.find((d) => d.id === actor.id) : null;
   }
   function requireAdmin(secret, snapshot) { if (identify(secret, snapshot)?.role !== 'admin') fail('admin_required'); }
   const authorized = (check) => { try { return check === undefined || (typeof check === 'function' && check() === true); } catch { return false; } };
@@ -174,13 +174,13 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     isAdministratorId(id) { return available() && state.administrator.id === id; },
     authenticate(secret) { return available() ? identify(secret) : null; },
     authorizeLibrary(secret, resource) {
-      const device = verifiedDevice(secret);
-      return !!device && allowsLibraryRead(device.grant, resource);
+      const device = deviceRecord(secret);
+      return !!device && device.grantValidUntil > now() && allowsLibraryRead(device.grant, resource);
     },
     // Trusted read adapter. Existing unbound credentials cannot read a canonical guide.
-    getScopedDevice(secret) {
-      const device = verifiedDevice(secret);
-      if (!device?.scopeEpoch) return null;
+    getScopedDevice(secret, { forRenewal = false } = {}) {
+      const device = deviceRecord(secret);
+      if (!device?.scopeEpoch || (!forRenewal && device.grantValidUntil <= now())) return null;
       const { id, scopeEpoch, grant, grantValidUntil } = device;
       return { id, scopeEpoch, grant: snapshotGrant(grant), grantValidUntil };
     },
@@ -217,6 +217,26 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
         for (const key of ['providerKind', 'providerServerId', 'principalId']) if (scope[key] !== device.grant[key]) fail('grant_identity_changed');
         device.grant = scope; device.grantValidUntil = grantValidUntil;
       });
+    },
+    // Renewal carries independently verified provider evidence and keeps the
+    // original grant. The serialized check prevents a concurrent grant edit
+    // from inheriting a renewal based on an older snapshot.
+    renewScopedGrant(secret, expected, verifiedGrant, verifiedUntil, authorize) {
+      const verified = snapshotGrant(verifiedGrant);
+      return mutate(draft => {
+        const actor = identify(secret, draft);
+        const device = actor?.role === 'device' && draft.devices.find(d => d.id === expected.id && d.id === actor.id);
+        if (!device || !device.scopeEpoch || device.scopeEpoch !== expected.scopeEpoch ||
+            !isDeepStrictEqual(device.grant, expected.grant)) fail('grant_identity_changed');
+        if (!stamp(verifiedUntil)) fail('invalid_access_proof');
+        const validUntil = Math.min(verifiedUntil, device.expiresAt);
+        proof(verified, validUntil, now(), device.expiresAt);
+        if (!device.grant.libraryIds.every(libraryId => allowsLibraryRead(verified, { ...device.grant, libraryId }))) {
+          fail('grant_identity_changed');
+        }
+        device.grantValidUntil = Math.max(device.grantValidUntil, validUntil);
+        return { validUntil: device.grantValidUntil };
+      }, authorize);
     },
     listDevices(adminSecret) {
       if (!available()) fail('credential_store_unavailable');

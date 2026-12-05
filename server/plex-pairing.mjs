@@ -4,6 +4,8 @@ import { createPairingService } from './pairing-service.mjs';
 import { createPlexAccessVerifier, PlexAccessError } from './plex-access.mjs';
 import { createPlexSignIn } from './plex-signin.mjs';
 import { createAdministratorAuthorizer } from './admin-authorization.mjs';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 export function createPlexPairingAdapters({ credentials, plex, canonical, administratorAuthorization = createAdministratorAuthorizer({ credentials }), fetch = globalThis.fetch,
   now = () => Math.floor(Date.now() / 1000), monotonicNow = () => performance.now() / 1000 }) {
@@ -16,23 +18,59 @@ export function createPlexPairingAdapters({ credentials, plex, canonical, admini
       },
       isCurrent: scope => canonical.isVerifiedLineup(scope),
     };
-    const pairing = createPairingService({ credentials, administratorAuthorization, now, monotonicNow, scopeAuthority,
-      async verifyDeviceAccess({ requestId, scope }, { accountToken }, isCurrent) {
-        const source = canonical.getVerifiedLineup()?.consent.sources.find(({ grant }) => grant.providerServerId === scope.providerServerId);
-        if (!source || !isCurrent()) throw new PlexAccessError('provider_proof_required');
-        const { grant, serverUrl, allowLanHttp } = source;
-        const proof = { requestId, accountToken, expiresAt: now() + 300 };
-        const verify = createPlexAccessVerifier({ serverUrl, allowLanHttp, providerServerId: grant.providerServerId,
-          indexerPrincipalId: grant.principalId, libraryIds: grant.libraryIds, clientId: plex.clientId, now,
-          getProof: () => isCurrent() ? proof : null,
-          fetch: (...args) => {
-            if (!isCurrent()) throw new PlexAccessError('provider_proof_required');
-            return fetch(...args);
-          } });
-        return verify({ requestId });
+    async function verifyDeviceAccess({ requestId, scope }, { accountToken }, isCurrent) {
+      const source = canonical.getVerifiedLineup()?.consent.sources.find(({ grant }) => grant.providerServerId === scope.providerServerId);
+      if (!source || !isCurrent()) throw new PlexAccessError('provider_proof_required');
+      const { grant, serverUrl, allowLanHttp } = source;
+      const proof = { requestId, accountToken, expiresAt: now() + 300 };
+      const verify = createPlexAccessVerifier({ serverUrl, allowLanHttp, providerServerId: grant.providerServerId,
+        indexerPrincipalId: grant.principalId, libraryIds: grant.libraryIds, clientId: plex.clientId, now,
+        getProof: () => isCurrent() ? proof : null,
+        fetch: (...args) => {
+          if (!isCurrent()) throw new PlexAccessError('provider_proof_required');
+          return fetch(...args);
+        } });
+      return verify({ requestId });
+    }
+    const pairing = createPairingService({ credentials, administratorAuthorization, now, monotonicNow, scopeAuthority, verifyDeviceAccess });
+    const renewals = new Map();
+    let closed = false;
+    let closing;
+    return { pairing,
+      async renew(secret, accountToken) {
+        const expected = credentials.getScopedDevice(secret, { forRenewal: true });
+        if (!expected) throw new PlexAccessError('device_authentication_required');
+        const scope = scopeAuthority.capture(expected.grant);
+        if (closed || !scope || scope.scopeEpoch !== expected.scopeEpoch) throw new PlexAccessError('device_scope_changed');
+        if (renewals.has(expected.id) || renewals.size >= 8) throw new PlexAccessError('device_renewal_busy');
+        const current = () => {
+          const device = credentials.getScopedDevice(secret, { forRenewal: true });
+          return !closed && scopeAuthority.isCurrent(scope) && device?.id === expected.id &&
+            device.scopeEpoch === expected.scopeEpoch && isDeepStrictEqual(device.grant, expected.grant);
+        };
+        const operation = (async () => {
+          const verified = await verifyDeviceAccess({ requestId: randomUUID(), scope }, { accountToken }, current).catch(error => {
+            if (!current()) throw new PlexAccessError('device_scope_changed');
+            throw error;
+          });
+          if (!current()) throw new PlexAccessError('device_scope_changed');
+          const result = await credentials.renewScopedGrant(secret, expected, verified.grant, verified.verifiedUntil, current).catch(error => {
+            if (!current()) throw new PlexAccessError('device_scope_changed');
+            throw error;
+          });
+          if (!current() || result.validUntil <= now()) throw new PlexAccessError('device_scope_changed');
+          return result;
+        })();
+        renewals.set(expected.id, operation);
+        try { return await operation; }
+        finally { renewals.delete(expected.id); }
       },
-    });
-    return { pairing, close: pairing.close };
+      close() {
+        closed = true;
+        closing ??= Promise.all([pairing.close(), Promise.allSettled(renewals.values())]).then(() => undefined);
+        return closing;
+      },
+    };
   }
 
   let signIn;

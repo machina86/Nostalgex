@@ -95,6 +95,12 @@ location ^~ /api/v1/admin/lineup/consent/ {
     include /tmp/nostalgex/server-proxy.inc;
     proxy_read_timeout 35s;
 }
+location = /api/v1/device/renew {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    proxy_read_timeout 30s;
+}
 location = /admin { return 308 /admin/; }
 location ^~ /admin/ {
     access_log off;

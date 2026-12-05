@@ -2,12 +2,16 @@
 // Fixture provider calls only; temporary local credentials, no real accounts.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPlexSignIn } from '../server/plex-signin.mjs';
 import { createPlexPairingAdapters } from '../server/plex-pairing.mjs';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
+import { createDeviceRenewalHandler } from '../server/device-renewal-http.mjs';
+import { createIngressPolicy } from '../server/ingress.mjs';
 
 let checks = 0;
 const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
@@ -140,7 +144,7 @@ capacity.advance(60); await capacity.signIn.start(capacity.add('after-window'), 
 
 if (process.platform === 'linux') {
   const temporary = await mkdtemp(join(tmpdir(), 'nx-plex-signin-'));
-  let store, adapters;
+  let store, adapters, renewalServer;
   try {
     let time = 1800000000, mono = 0, accountId = 'principal-fixture', heldSections;
     const now = () => time, directory = join(temporary, 'data'), key = join(temporary, 'admin.key');
@@ -226,8 +230,68 @@ if (process.platform === 'linux') {
     await managed.cancel(pending.deviceCode);
     heldSections.release();
     equal((await proving).error.code, 'authorization_changed');
+
+    time += 301; mono += 301; heldSections = undefined;
+    equal(store.getScopedDevice(device.token), null);
+    equal(store.getScopedDevice(device.token, { forRenewal: true }).id, device.deviceId);
+    await rejects(() => adapters.renew(issued.token, 'fixture-device-account'), 'device_authentication_required');
+    accountId = 'restricted-principal';
+    await rejects(() => adapters.renew(device.token, 'fixture-device-account'), 'provider_access_denied');
+    equal(store.getScopedDevice(device.token), null);
+    accountId = 'principal-fixture';
+
+    let renewHandler;
+    renewalServer = createServer((request, response) => void renewHandler(request, response));
+    renewalServer.listen(0, '127.0.0.1');
+    await once(renewalServer, 'listening');
+    const host = '127.0.0.1:' + renewalServer.address().port;
+    const ingress = createIngressPolicy({ origins: ['https://' + host, 'http://' + host],
+      allowLanHttp: true, trustedProxyAddresses: ['127.0.0.1'] });
+    renewHandler = createDeviceRenewalHandler({ ingress, credentials: store, renew: adapters.renew });
+    const url = 'http://' + host + '/api/v1/device/renew';
+    const send = (token, { protocol = 'https', suffix = '', body = { accountToken: 'fixture-device-account' } } = {}) =>
+      fetch(url + suffix, { method: 'POST', headers: { 'X-Forwarded-For': '192.168.1.5',
+        'X-Forwarded-Proto': protocol, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body) });
+    const beforeDenied = calls.length;
+    const unsecured = await send(device.token, { protocol: 'http' });
+    equal(unsecured.status, 403);
+    equal(await unsecured.json(), { error: { code: 'provider_proof_requires_https' } });
+    equal((await send(device.token, { suffix: '?token=ignored' })).status, 400);
+    equal((await send(device.token, { body: { accountToken: 'fixture-device-account', scopeEpoch: scope.scopeEpoch } })).status, 400);
+    equal((await send(issued.token)).status, 401);
+    equal(calls.length, beforeDenied);
+    const renewed = await send(device.token);
+    equal(renewed.status, 200);
+    equal(renewed.headers.get('cache-control'), 'no-store');
+    equal(await renewed.json(), { validUntil: time + 300 });
+    equal(await (await send(device.token)).json(), { validUntil: time + 300 }); // Retry after a lost response.
+    equal(store.getScopedDevice(device.token).id, device.deviceId);
+    equal(store.getScopedDevice(device.token).scopeEpoch, scope.scopeEpoch);
+    equal((await readFile(join(directory, 'credentials.json'), 'utf8')).includes('fixture-device-account'), false);
+    await new Promise(resolve => renewalServer.close(resolve)); renewalServer = undefined;
+    await adapters.close();
+    await store.close();
+    store = await openCredentialStore({ dataDirectory: directory, now });
+    equal(store.getScopedDevice(device.token).grantValidUntil, time + 300);
+    adapters = createPlexPairingAdapters({ ...options, credentials: store, plex: { clientId: options.plex.clientId }, canonical });
+
+    heldSections = gate();
+    const beforeRevoke = calls.filter(call => new URL(call.url).pathname === '/library/sections').length;
+    const renewing = outcome(adapters.renew(device.token, 'fixture-device-account'));
+    for (let i = 0; i < 50 && calls.filter(call => new URL(call.url).pathname === '/library/sections').length === beforeRevoke; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    equal(calls.filter(call => new URL(call.url).pathname === '/library/sections').length, beforeRevoke + 1);
+    await rejects(() => adapters.renew(device.token, 'fixture-device-account'), 'device_renewal_busy');
+    try { equal(await store.revokeDevice(admin, device.deviceId), true); }
+    finally { heldSections.release(); }
+    equal((await renewing).error.code, 'device_scope_changed');
+    await rejects(() => adapters.renew(device.token, 'fixture-device-account'), 'device_authentication_required');
     verified = false;
-    await rejects(() => managed.begin({ label: 'Unverified lineup', providerServerId: 'server-fixture' }), 'pairing_unavailable');
-  } finally { await adapters?.close(); await store?.close(); await rm(temporary, { recursive: true, force: true }); }
+    await rejects(() => adapters.pairing.begin({ label: 'Unverified lineup', providerServerId: 'server-fixture' }), 'pairing_unavailable');
+  } finally {
+    if (renewalServer) await new Promise(resolve => renewalServer.close(resolve));
+    await adapters?.close(); await store?.close(); await rm(temporary, { recursive: true, force: true });
+  }
 } else console.log('Plex pairing persistence checks: NOT RUN (Linux required)');
 console.log(`server Plex sign-in smoke: ${checks} checks passed (fixture PIN, isolation, cancellation, bounds and durable issuance)`);

@@ -22,8 +22,22 @@ server clock and an expiry.
 The server verifies the device's Plex access before approving a scoped
 credential and rechecks the lineup scope through credential delivery. The
 existing sign-in proof is consumed by an internal adapter and only the
-derived grant and deadline are retained. Pairing proof, submission and
-renewal still need a client transport. Public readiness stays at setup required.
+derived grant and deadline are retained. Public readiness stays at setup required.
+
+### Renew device proof over HTTPS
+
+`POST /api/v1/device/renew` takes the existing scoped device bearer and a
+JSON body containing only `accountToken` from the device's existing Plex
+sign-in. The endpoint requires HTTPS as established by the trusted ingress.
+The bearer can renew after its Plex proof expires as long as the device
+credential and lineup scope are still current. A successful reply contains
+`validUntil` in UTC seconds. The same credential remains usable and retrying
+after a lost reply does not issue a new one.
+
+The backend verifies the Plex account and configured library access again.
+Renewal extends the existing grant's deadline without expanding its scope.
+Provisioning the device credential and delivering proof for LAN HTTP clients
+remain pending.
 
 ## Transport decision
 
