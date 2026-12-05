@@ -75,7 +75,7 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
         return reply(200, { state: consentState });
       }
       if (path === 'lineup/consent/verify') {
-        if (++verificationAttempts === 1) return reply(502, fail('provider_unavailable'));
+        if (++verificationAttempts === 1) return reply(502, fail('provider_dns_unavailable'));
         consentState = 'verified';
         return reply(200, { state: consentState });
       }
@@ -239,7 +239,7 @@ try {
   equal(await localPanel.getByRole('button', { name: /check plex approval|verify and save|check status/i }).count(), 0);
   const retry = localPanel.getByRole('button', { name: 'RETRY' });
   await retry.waitFor({ timeout: 15000 });
-  equal(await localPanel.getByText('Could not complete this server sync request. Try again.').isVisible(), true);
+  equal(await localPanel.getByText('The Nostalgex server could not resolve any address Plex provided. Retry to check again.').isVisible(), true);
   equal(await localPanel.locator('[data-pair-spinner]').isHidden(), true);
   equal(local.paths.some(row => row.path === 'lineup/publish'), false);
   await retry.click();

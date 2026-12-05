@@ -3,6 +3,20 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Plex LAN HTTPS in Docker)
+
+**Changed.** When Docker's DNS lookup fails for a Plex LAN HTTPS hostname, the backend can connect using the private IPv4 address encoded in that name. It keeps the Plex hostname and verifies the TLS certificate. The shared connection resolver still ranks the addresses Plex advertises, and the backend still checks server identity before using a resource token.
+
+**Validation.** Full `npm test` passed, along with 57 Chromium Settings checks and 94 Docker smoke checks. A disposable backend container reached a live Plex identity endpoint over verified HTTPS after the standard lookup failed. A local TLS fixture verified hostname mismatch and redirect rejection.
+
+**Half-done.** The fix is in the `feature/server-sync` worktree. Rebuild the test deployment and verify that live Settings authorization leads to a ready shared guide.
+
+## 2026-12-04 (Plex connection errors in Server Sync)
+
+**Changed.** The connection finder preserves a DNS or certificate hostname error when every candidate for the same Plex source fails that way. Settings displays the specific error during lineup verification. A working candidate still wins, and HTTPS verification remains in place.
+
+**Validation.** Full `npm test` passed, including 294 provider-setup checks. Chromium passed 57 Settings checks, and the Docker smoke suite passed 94 checks.
+
 ## 2026-12-04 (Automatic Server Sync progress)
 
 **Changed.** After Plex consent, Settings automatically checks the approval, verifies access, saves the shared lineup, and watches indexing and scheduling. The card shows progress and a terminal result. Cancel is available while waiting for approval, and Retry appears after a recoverable error. Published consent no longer resumes as pending when the Settings pane is reopened.

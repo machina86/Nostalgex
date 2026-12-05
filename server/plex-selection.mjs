@@ -146,12 +146,23 @@ export function createPlexSelectionReader({ json }) {
               seen.add(conn.uri); candidates.push(conn);
               if (candidates.length === 8) break;
             }
+            const probeErrors = [];
             const found = await resolver.resolve(candidates, async (connection, signal) => {
-              const identity = await json(connection.uri + '/identity', undefined, { signal });
-              return hasPlexIdentity(identity, source.providerServerId);
+              try {
+                const identity = await json(connection.uri + '/identity', undefined, { signal });
+                return hasPlexIdentity(identity, source.providerServerId);
+              } catch (error) {
+                if (!signal?.aborted && error instanceof PlexAccessError) probeErrors.push(error.code);
+                return false;
+              }
             }, { now: () => performance.now(), deadlineMs: 5000 });
             controller.signal.throwIfAborted();
-            if (!found) fail(expectedPrincipalId === undefined ? 'provider_access_denied' : 'provider_unavailable');
+            if (!found) {
+              const code = probeErrors[0];
+              if (['provider_dns_unavailable', 'provider_tls_hostname_mismatch'].includes(code) &&
+                  probeErrors.length === candidates.length && probeErrors.every(error => error === code)) fail(code);
+              fail(expectedPrincipalId === undefined ? 'provider_access_denied' : 'provider_unavailable');
+            }
             const serverUrl = found.conn.uri;
             const libraries = await listLibraries(serverUrl, server.accessToken);
             if (!source.libraryIds.every(id => libraries.has(id))) fail('provider_access_denied');

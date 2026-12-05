@@ -264,6 +264,7 @@ library validation limits. They do not include request URLs, headers, tokens,
 response bodies, provider identities, names or media addresses. Public error codes
 remain fixed. The setup API reports `provider_dns_unavailable` when the backend
 cannot resolve a hostname and `provider_tls_hostname_mismatch` when the TLS
-certificate does not match it. For `plex.direct`, check whether the LAN resolver
-allows private IP answers for that domain. A failed native request does not
-permit stale scope or bypass identity/library verification.
+certificate does not match it. If a Plex LAN HTTPS hostname cannot be resolved,
+the backend can use the private IPv4 address encoded in the hostname and still
+verify the certificate against the original name. A failed native request does
+not permit stale scope or bypass identity/library verification.

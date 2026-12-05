@@ -55,6 +55,10 @@ function useLineupProvider(f) {
     if (pathname === '/identity') {
       equal(options.headers['X-Plex-Token'], undefined);
       if (origin === firstRoute && f.mode === 'tls-error') throw new TypeError('fixture TLS error');
+      if (f.mode === 'no-dns' || f.mode === 'tls-hostname') {
+        const code = f.mode === 'no-dns' ? 'ENOTFOUND' : 'ERR_TLS_CERT_ALTNAME_INVALID';
+        throw new TypeError('fixture connection failure', { cause: { code } });
+      }
       const id = origin === 'https://mismatch.example.test' ? 'unexpected-source' : isFirst ? 'server-fixture'
         : f.mode === 'wrong-identity' ? 'wrong-source' : f.mode === 'no-identity' ? undefined : 'second-source';
       return response({ MediaContainer: { machineIdentifier: id } });
@@ -236,11 +240,12 @@ try {
   await pollLineup(lineupId);
   for (const [mode, code] of Object.entries({ 'missing-source': 'provider_access_denied', 'duplicate-source': 'provider_unavailable',
     'wrong-identity': 'provider_access_denied', 'no-identity': 'provider_access_denied', 'missing-library': 'provider_access_denied',
+    'no-dns': 'provider_dns_unavailable', 'tls-hostname': 'provider_tls_hostname_mismatch',
     'duplicate-library': 'provider_unavailable', 'http-only': 'lan_http_confirmation_required' })) {
     lineup.mode = mode; lineup.calls.length = 0;
     await rejects(() => consent.verify(lineupId, capability), [code]);
     await rejects(() => consent.getVerified(lineupId, capability), ['provider_proof_required']);
-    if (['wrong-identity', 'no-identity', 'missing-source', 'duplicate-source'].includes(mode)) {
+    if (['wrong-identity', 'no-identity', 'missing-source', 'duplicate-source', 'no-dns', 'tls-hostname'].includes(mode)) {
       equal(lineup.calls.some(c => c.url === secondRoute + '/library/sections'), false);
     }
     equal(lineup.calls.some(c => c.url.startsWith('https://extra.example.test') || c.url.startsWith('http:')), false);

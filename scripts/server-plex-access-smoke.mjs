@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Fixture fetch only: never contact Plex or load actual credentials.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { createPlexJsonClient } from '../server/plex-client.mjs';
+import { createPlexFetch } from '../server/plex-transport.mjs';
 import { createPlexSelectionReader } from '../server/plex-selection.mjs';
 import { createPlexAccessVerifier } from '../server/plex-access.mjs';
 
@@ -113,6 +116,55 @@ equal([...((await manyReader.choices('fixture-private-token')).choices.values())
 connectionRows.splice(0, connectionRows.length, ...Array.from({ length: 10 }, () => ({ uri: 'https://duplicate.example.test' })), { uri: 'https://second.example.test' });
 equal((await manyReader.choices('fixture-private-token')).choices.size, 2);
 
+// A failed DNS lookup can use the private address encoded in a Plex TLS hostname.
+const plexHostname = (label) => `${label}.${'a'.repeat(32)}.plex.direct`;
+const plexLan = `https://${plexHostname('192-168-44-10')}:32400`;
+const dnsFailure = new TypeError('fixture failure', { cause: { code: 'ENOTFOUND' } });
+const tlsFailure = new TypeError('fixture failure', { cause: { code: 'ERR_TLS_CERT_ALTNAME_INVALID' } });
+const failedDns = async () => { throw dnsFailure; };
+const connections = [];
+const requestHttps = (url, options, onResponse) => {
+  const req = new EventEmitter();
+  req.end = () => {
+    connections.push({ url, options });
+    onResponse(Object.assign(Readable.from([Buffer.from(JSON.stringify(identity()))]), {
+      statusCode: 200, headers: { 'content-type': 'application/json' },
+    }));
+  };
+  return req;
+};
+const fallback = createPlexFetch({ fetch: failedDns, requestHttps });
+const json = createPlexJsonClient({ clientId: 'client-fixture', fetch: fallback });
+equal(await json(plexLan + '/identity'), identity());
+const [connection] = connections;
+equal(connection.url.href, plexLan + '/identity');
+equal(connection.options.rejectUnauthorized, true);
+equal(connection.options.headers['Accept-Encoding'], 'identity');
+equal(connection.options.headers['X-Plex-Token'], undefined);
+equal(connection.options.signal instanceof AbortSignal, true);
+connection.options.lookup(connection.url.hostname, {}, (...args) => equal(args, [null, '192.168.44.10', 4]));
+connection.options.lookup(connection.url.hostname, { all: true }, (...args) => equal(args, [null, [{ address: '192.168.44.10', family: 4 }]]));
+for (const url of [
+  `http://${plexHostname('192-168-44-10')}`,
+  `https://${plexHostname('8-8-8-8')}`,
+  `https://${plexHostname('127-0-0-1')}`,
+  `https://${plexHostname('192-168-999-10')}`,
+  `${plexLan.replace(':32400', '')}.example.test`,
+  'https://clients.plex.tv',
+]) {
+  await assert.rejects(fallback(url, { method: 'GET' }), (error) => error === dnsFailure);
+  checks++;
+}
+await assert.rejects(fallback(plexLan, { method: 'POST' }), (error) => error === dnsFailure);
+checks++;
+await assert.rejects(fallback(plexLan, { method: 'GET', signal: AbortSignal.abort() }), (error) => error === dnsFailure);
+checks++;
+await assert.rejects(createPlexFetch({ fetch: async () => { throw tlsFailure; }, requestHttps })(plexLan, { method: 'GET' }),
+  (error) => error === tlsFailure);
+checks++;
+equal(await createPlexFetch({ fetch: async () => 'standard-response', requestHttps })(plexLan, { method: 'GET' }), 'standard-response');
+equal(connections.length, 1);
+
 // Diagnostics must expose only fixed stages/reasons/status, never input data.
 const diagnostics = [], originalWarn = console.warn;
 try {
@@ -131,4 +183,4 @@ try {
     'Plex selection failed: reason=connections_shape',
   ]);
 } finally { console.warn = originalWarn; }
-console.log(`server Plex access smoke: ${checks} checks passed (request-bound proof, indexer identity, resource/origin binding, sections, redaction and request bounds)`);
+console.log(`server Plex access smoke: ${checks} checks passed (request-bound proof, resource/origin binding, DNS fallback, redaction and request bounds)`);

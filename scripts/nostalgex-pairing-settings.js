@@ -110,6 +110,14 @@
           message.textContent = 'The Plex approval expired. Start again from Settings.';
         } else if (error.code === 'lan_http_confirmation_required') {
           message.textContent = 'This Plex source requires LAN HTTP permission. Cancel this request and enable that option to retry.';
+        } else if (error.code === 'provider_dns_unavailable') {
+          message.textContent = 'The Nostalgex server could not resolve any address Plex provided. Retry to check again.';
+        } else if (error.code === 'provider_tls_hostname_mismatch') {
+          message.textContent = 'The Plex certificate did not match the server hostname. Check the Plex HTTPS address, then retry.';
+        } else if (error.code === 'provider_access_denied') {
+          message.textContent = 'The server could not verify access to every selected Plex library. Check the Plex account and library permissions, then retry.';
+        } else if (error.code === 'provider_unavailable') {
+          message.textContent = 'The server could not reach Plex to verify your libraries. Check that Plex is running and reachable from Docker, then retry.';
         } else if (error.message === 'guide_preparation_failed') {
           message.textContent = 'The server could not prepare the shared guide. Check Plex access and server status, then retry.';
         } else if (error.message?.startsWith('plex_') || error.message === 'lineup_selection_changed') {

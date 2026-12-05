@@ -29,6 +29,7 @@ import { createGuideHandler } from './guide-http.mjs';
 import { createPlexPairingAdapters } from './plex-pairing.mjs';
 import { createDeviceRenewalHandler } from './device-renewal-http.mjs';
 import { createPairingHandler } from './pairing-http.mjs';
+import { createPlexFetch } from './plex-transport.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup,
@@ -72,7 +73,7 @@ export function readRuntimeConfiguration(env = process.env) {
   return { dataDirectory, name, ingress, provider };
 }
 
-export async function createServerRuntime({ env = process.env, fetch = globalThis.fetch } = {}) {
+export async function createServerRuntime({ env = process.env, fetch = createPlexFetch() } = {}) {
   const config = readRuntimeConfiguration(env);
   let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, lineupMaintenance, libraryIndex, channelSchedule;
   let devicePairing, server, closePromise, closing = false;
