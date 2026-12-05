@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
+import { createServer as createTlsServer, request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAdministratorAuthorizer } from '../server/admin-authorization.mjs';
 import { createAdminSessions } from '../server/admin-sessions.mjs';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
 import { createIngressPolicy } from '../server/ingress.mjs';
+import { createGuideHandler } from '../server/guide-http.mjs';
 import { createPairingHandler } from '../server/pairing-http.mjs';
 import { createPairingService } from '../server/pairing-service.mjs';
 
@@ -24,7 +27,7 @@ const options = { dataDirectory, now: () => time };
 const grant = { providerKind: 'plex', providerServerId: 'fixture-plex', principalId: 'fixture-account', libraryIds: ['1'] };
 let scope = Object.freeze({ scopeEpoch: randomUUID(), configRevision: randomUUID(), providerServerId: grant.providerServerId });
 const scopeAuthority = { capture: input => input.providerServerId === scope.providerServerId ? scope : null, isCurrent: expected => scope === expected };
-let store, pairing, sessions, server, address, adminHeaders, proofs = 0, checks = 0;
+let store, pairing, sessions, server, tlsServer, address, browserOrigin, tls, adminHeaders, lanAdminHeaders, proofs = 0, checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 async function start(admin) {
   store = await openCredentialStore(options);
@@ -41,28 +44,71 @@ async function start(admin) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   address = '127.0.0.1:' + server.address().port;
-  const browserOrigin = 'https://' + address;
-  const ingress = createIngressPolicy({ origins: [browserOrigin, 'http://' + address], allowLanHttp: true, trustedProxyAddresses: ['127.0.0.1'] });
-  handle = createPairingHandler({ ingress, sessions, pairing, credentials: store });
+  if (tls) {
+    tlsServer = createTlsServer(tls, (request, response) => void handle(request, response));
+    tlsServer.listen(0, '127.0.0.1');
+    await once(tlsServer, 'listening');
+  }
+  browserOrigin = 'https://127.0.0.1:' + (tlsServer ?? server).address().port;
+  const ingress = createIngressPolicy({ origins: [browserOrigin, 'http://' + address], allowLanHttp: true,
+    trustedProxyAddresses: tls ? [] : ['127.0.0.1'] });
+  const pair = createPairingHandler({ ingress, sessions, pairing, credentials: store });
+  const guide = createGuideHandler({ ingress, credentials: store, async readGuide() { return { airings: [] }; } });
+  handle = async (request, response) => {
+    if (await pair(request, response) || await guide(request, response)) return;
+    response.writeHead(404).end();
+  };
   const session = sessions.start({ administratorSecret: admin, origin: browserOrigin, encrypted: true });
   adminHeaders = { Origin: browserOrigin, Cookie: '__Host-nostalgex_admin=' + session.sessionToken, 'X-Nostalgex-CSRF': session.csrfToken };
+  const lanOrigin = 'http://' + address;
+  const lanSession = sessions.start({ administratorSecret: admin, origin: lanOrigin, encrypted: false });
+  lanAdminHeaders = { Origin: lanOrigin, Cookie: 'nostalgex_admin=' + lanSession.sessionToken, 'X-Nostalgex-CSRF': lanSession.csrfToken };
 }
 async function close() {
   if (server) await new Promise(resolve => server.close(resolve));
+  if (tlsServer) await new Promise(resolve => tlsServer.close(resolve));
   sessions?.close();
   await pairing?.close();
   await store?.close();
-  server = sessions = pairing = store = undefined;
+  server = tlsServer = sessions = pairing = store = undefined;
 }
 async function send(action, body, { browser = false, headers, protocol = 'https', method = 'POST' } = {}) {
   const base = browser ? '/api/v1/admin/pairing/' : '/api/v1/pairing/';
-  const reply = await fetch('http://' + address + base + action, { method,
+  const path = action.startsWith('/') ? action : base + action;
+  const administratorHeaders = protocol === 'https' ? adminHeaders : lanAdminHeaders;
+  if (tls) {
+    const protectedRequest = protocol === 'https';
+    const url = (protectedRequest ? browserOrigin : 'http://' + address) + path;
+    const request = protectedRequest ? httpsRequest : httpRequest;
+    return new Promise((resolve, reject) => {
+      const outgoing = request(url, { method, ...(protectedRequest && { ca: tls.cert }),
+        headers: { 'Content-Type': 'application/json', ...(browser && administratorHeaders), ...headers },
+      }, response => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => { text += chunk; });
+        response.on('end', () => {
+          equal(response.headers['cache-control'], 'no-store');
+          resolve({ status: response.statusCode, body: JSON.parse(text) });
+        });
+      });
+      outgoing.on('error', reject);
+      outgoing.end(method === 'POST' ? JSON.stringify(body) : undefined);
+    });
+  }
+  const reply = await fetch('http://' + address + path, { method,
     headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '192.168.1.7', 'X-Forwarded-Proto': protocol,
-      ...(browser && adminHeaders), ...headers }, body: method === 'POST' ? JSON.stringify(body) : undefined });
+      ...(browser && administratorHeaders), ...headers }, body: method === 'POST' ? JSON.stringify(body) : undefined });
   equal(reply.headers.get('cache-control'), 'no-store');
   return { status: reply.status, body: await reply.json() };
 }
 try {
+  if (process.argv.includes('--tls')) {
+    const key = join(root, 'fixture-tls.key'), cert = join(root, 'fixture-tls.pem');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+    tls = { key: await readFile(key), cert: await readFile(cert) };
+  }
   await bootstrapAdministrator({ ...options, tokenFile });
   const admin = (await readFile(tokenFile, 'utf8')).trim();
   await start(admin);
@@ -90,10 +136,18 @@ try {
   equal(await send('review', { userCode }, { browser: true }), {
     status: 200, body: { label: 'Living Room TV', expiresAt: time + 300, state: 'provider_verified' },
   });
-  equal(await send('approve', { userCode }, { browser: true }), { status: 200, body: { state: 'approved' } });
+  equal(await send('approve', { userCode }, { browser: true, protocol: tls ? 'http' : 'https' }), {
+    status: 200, body: { state: 'approved' },
+  });
   const issued = await send('token', { deviceCode });
   equal(issued.status, 201);
   equal(store.getScopedDevice(issued.body.token).scopeEpoch, scope.scopeEpoch);
+  if (tls) {
+    const window = { fromSec: time, toSec: time + 60, channelIds: [1] };
+    equal(await send('/api/v1/guide', window, { protocol: 'http', headers: { Authorization: 'Bearer ' + issued.body.token } }),
+      { status: 200, body: { airings: [] } });
+    equal((await send('/api/v1/guide', window, { protocol: 'http' })).status, 401);
+  }
   equal((await send('token', { deviceCode })).status, 404);
   equal((await readFile(join(dataDirectory, 'credentials.json'), 'utf8')).includes('fixture-plex-proof'), false);
   await close();
@@ -113,7 +167,7 @@ try {
   scope = Object.freeze({ ...scope, scopeEpoch: randomUUID() });
   equal((await send('proof', { deviceCode: previous.deviceCode, accountToken: 'fixture-plex-proof' })).status, 409);
   equal((await send('cancel', { deviceCode: previous.deviceCode })).body, { state: 'cancelled' });
-  console.log(`server pairing HTTP smoke: ${checks} checks passed (trusted transport, browser approval, scoped issuance and durable lost-reply recovery)`);
+  console.log(`server pairing HTTP smoke: ${checks} checks passed (${tls ? 'native TLS with LAN HTTP guide reads' : 'trusted proxy transport'}, browser approval, scoped issuance and durable lost-reply recovery)`);
 } finally {
   await close();
   await rm(root, { recursive: true, force: true });

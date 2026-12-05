@@ -54,7 +54,9 @@ export function createPairingHandler({ ingress, sessions, pairing, credentials }
     try {
       const { context, authorization } = browser ? authorizeAdmin(request) : { context: ingress.authorize(request) };
       if (request.method !== 'POST') throw new IngressError(405, 'method_not_allowed');
-      if (!context.encrypted) throw new IngressError(403, 'pairing_requires_https');
+      // Browser decisions carry a human code and use the existing opt-in
+      // administrator session. Device proof and bearer delivery require TLS.
+      if (!browser && !context.encrypted) throw new IngressError(403, 'pairing_requires_https');
       if (!browser && (request.headers.cookie !== undefined || request.headers.authorization !== undefined)) {
         throw new IngressError(400, 'pairing_headers_not_allowed');
       }

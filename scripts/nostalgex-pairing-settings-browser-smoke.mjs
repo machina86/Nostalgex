@@ -18,13 +18,19 @@ const browser = await engine.launch({ headless: true });
 let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
-async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, backend = 'plex' } = {}) {
+async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, backend = 'plex', draft } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseReview, reviewEntered;
+  let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
+  const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
+    configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444' };
   const fail = code => ({ error: { code } });
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
+    if (url.origin === 'https://app.plex.tv' && url.pathname === '/auth') {
+      return route.fulfill({ contentType: 'text/html', body: '<title>Plex fixture approval</title>' });
+    }
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/plex-tuner.html') {
       const marker = selfhost ? '<meta name="nostalgex-build" content="selfhost">' : '';
@@ -45,6 +51,26 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       if (!authenticated) return reply(401, fail('admin_authentication_required'));
       if (path === 'session/restore') return reply(200, { role: 'admin', csrfToken: csrf });
       if (headers['x-nostalgex-csrf'] !== csrf) return reply(403, fail('csrf_required'));
+      if (path === 'lineup/current') return reply(200, saved);
+      if (path === 'lineup/stage') { staged = true; return reply(201, { draftId: ids.draftId }); }
+      if (path === 'lineup/consent/start' && staged) {
+        consentState = 'pending';
+        return reply(201, { requestId: ids.requestId, authorizationUrl: 'https://app.plex.tv/auth#?code=FixtureCode' });
+      }
+      if (path === 'lineup/consent/resume') return reply(200, { state: consentState, draftId: ids.draftId, requestId: ids.requestId });
+      if (path === 'lineup/consent/poll') { consentState = 'proof_ready'; return reply(200, { state: consentState }); }
+      if (path === 'lineup/consent/verify') { consentState = 'verified'; return reply(200, { state: consentState }); }
+      if (path === 'lineup/publish' && consentState === 'verified') {
+        consentState = 'idle';
+        saved = { state: 'published', configRevision: ids.configRevision, scopeEpoch: ids.scopeEpoch };
+        return reply(200, saved);
+      }
+      if (path === 'lineup/disable') {
+        saved = { ...saved, state: 'disabled' };
+        return reply(200, saved);
+      }
+      if (path === 'lineup/index-status') return reply(200, { state: 'ready', items: 5 });
+      if (path === 'lineup/schedule-status') return reply(200, { state: 'prepared', channels: 1 });
       if (path === 'pairing/review') {
         if (pauseReview) { reviewEntered?.(); await pauseReview; }
         return reply(200, { state: providerVerified ? 'provider_verified' : 'pending', label: hostileLabel, expiresAt: 1800000300 });
@@ -66,15 +92,17 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin + '/plex-tuner.html');
-  await page.evaluate(kind => {
+  await page.evaluate(({ kind, snapshot }) => {
     // Only the page's existing signed-in state is simulated. The Settings
     // route, markup, keyboard handling and networking run from the real tuner.
     mediaBackend = kind;
     plexConnected = true;
+    if (snapshot) capturePlexLineupDraft = async () => snapshot;
     showConfig();
-  }, backend);
+  }, { kind: backend, snapshot: draft });
   await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
   return { context, page, paths, errors, providerReady: value => { providerVerified = value; },
+    ids,
     expireSession: () => { authenticated = false; }, holdReview(wait, entered) { pauseReview = wait; reviewEntered = entered; } };
 }
 
@@ -148,7 +176,7 @@ try {
   equal(await pair.locator('[data-pair-label]').textContent(), '');
   await restored.context.close();
 
-  for (const settings of [{ selfhost: false }, { origin: 'http://tuner-fixture.example' }, { backend: 'jellyfin' }, { available: false }]) {
+  for (const settings of [{ selfhost: false }, { backend: 'jellyfin' }, { available: false }]) {
     const fresh = await fixture(settings);
     equal(await fresh.page.locator('#cfg-device-pairing').isHidden(), true);
     assert.equal(fresh.paths.length, settings.available === false ? 1 : 0,
@@ -156,6 +184,41 @@ try {
     equal(fresh.errors, []);
     await fresh.context.close();
   }
+
+  const draft = { schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture-plex', libraryIds: ['1'] }] };
+  const local = await fixture({ origin: 'http://tuner-fixture.example', draft });
+  const localPanel = local.page.locator('#cfg-device-pairing');
+  await localPanel.locator('[data-pair-open]').click();
+  await localPanel.getByLabel('Server administrator key').fill(fixtureKey);
+  const signIn = localPanel.getByRole('button', { name: 'SIGN IN' });
+  equal(await signIn.isDisabled(), true);
+  await localPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
+  await signIn.click();
+  const allow = localPanel.getByRole('button', { name: 'ALLOW SYNC' });
+  await allow.waitFor();
+  equal(await localPanel.getByLabel('Code shown on the TV').isVisible(), true);
+  await localPanel.getByLabel('Allow the server to contact Plex over LAN HTTP when required').check();
+  await allow.click();
+  await local.page.waitForURL('https://app.plex.tv/auth**');
+  const returned = new URLSearchParams(new URL(local.page.url()).hash.slice(2)).get('forwardUrl');
+  equal(returned, 'http://tuner-fixture.example/plex-tuner.html#sync-plex-return');
+  equal(local.context.pages().length, 1);
+  equal(local.paths.find(row => row.path === 'lineup/stage').body, { expectedRevision: null, draft });
+  equal(local.paths.find(row => row.path === 'lineup/consent/start').body, { draftId: local.ids.draftId, allowLanHttp: true });
+  await local.page.goto(returned);
+  await local.page.evaluate(() => { plexConnected = true; updateConfigPlexStatus(); });
+  await localPanel.getByRole('button', { name: 'CHECK PLEX APPROVAL' }).click();
+  await localPanel.getByRole('button', { name: 'VERIFY AND SAVE' }).click();
+  await localPanel.getByRole('button', { name: 'CHECK STATUS' }).click();
+  await local.page.waitForFunction(() => document.querySelector('[data-pair-message]').textContent.includes('prepared the shared guide'));
+  await localPanel.getByRole('button', { name: 'DISABLE SYNC' }).click();
+  await allow.waitFor();
+  equal(local.paths.find(row => row.path === 'lineup/publish').body, { requestId: local.ids.requestId, confirm: true });
+  equal(local.paths.find(row => row.path === 'lineup/disable').body,
+    { configRevision: local.ids.configRevision, scopeEpoch: local.ids.scopeEpoch, confirm: true });
+  equal(new URL(local.page.url()).hash, '');
+  equal(local.errors, []);
+  await local.context.close();
   console.log(`pairing Settings browser smoke: ${checks} checks passed (${engine.name()}, approval, denial, session reuse and standalone gating)`);
 } finally {
   await browser.close();

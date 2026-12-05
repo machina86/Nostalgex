@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Canonical Plex lineup from web Settings)
+
+**Changed.** Normal web Settings stages the current Plex server and library choices, opens same-window Plex consent, and publishes the verified lineup after return. The same pane can check indexing and schedule status or disable sharing. An opted-in LAN HTTP deployment uses the existing administrator warning and server-to-Plex consent.
+
+**Half-done.** Roku pairing and proof transport for an HTTP-only deployment are pending. The backend supports a trusted HTTPS listener for enrollment alongside opted-in HTTP guide reads. Public readiness stays at setup required.
+
+**Validation.** `npm test` passed. Chromium and Firefox passed 38 Settings checks each. The native TLS and LAN HTTP fixture passed 68 checks, and the Docker integration suite passed 94. Live Plex and physical Roku remain unverified.
+
+**Next.** Verify Roku's credential-bearing request behavior before connecting enrollment and the managed guide path.
+
 ## 2026-12-04 (Device approval in web Settings)
 
 **Changed.** A signed-in Plex tuner on a self-hosted HTTPS deployment can review a TV code under **Servers & Accounts** when the pairing API is available. Settings restores the current administrator session or accepts the server administrator key there. Review shows the TV label and enables approval after the device supplies verified Plex proof.

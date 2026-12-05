@@ -4,8 +4,22 @@ The running service exposes status by default and reports pairing unavailable.
 Explicit
 [administration opt-in](SERVER-RUNTIME-ADMIN.md) adds browser session operations
 after local bootstrap. Separate [provider opt-in](SERVER-PROVIDER-SETUP.md)
-mounts HTTPS enrollment, renewal and the protected guide. Client onboarding
-on Roku and normal web Settings enablement remain pending.
+mounts HTTPS enrollment, renewal and the protected guide. Roku client onboarding
+remains pending.
+
+## Configure the sync lineup in web Settings
+
+Sign in to Plex and select servers and libraries in the normal web tuner.
+Open **Settings → Servers & Accounts → Server sync** and restore or start the
+existing server administrator session. **Allow sync** stages those selections
+and opens Plex consent in the same tab. After returning, check Plex approval and
+choose **Verify and save**. The server verifies the selected Plex sources
+before publishing and indexing them. **Check status** shows progress and
+**Disable sync** retires the shared lineup.
+
+On an opted-in LAN HTTP deployment, acknowledge the unencrypted administrator
+connection before entering the server key. Plex consent takes place on
+`app.plex.tv`, and the backend obtains its Plex credential directly from Plex.
 
 ## Protected guide read
 
@@ -40,8 +54,8 @@ Protected proof delivery for LAN HTTP clients remains pending.
 
 Support explicitly enabled LAN HTTP alongside optional trusted HTTPS. Require
 an explicit server opt-in and client acknowledgement before sending credentials
-over HTTP. The current enrollment and renewal APIs require HTTPS. The guide can
-use the configured LAN HTTP policy.
+over HTTP. Device enrollment and renewal require HTTPS. Human-code review,
+approval and denial can use an opted-in LAN HTTP administrator session.
 
 - Trusted HTTPS: validate hostname, expiry and certificate chain. A trusted
   certificate should not cause certificate warnings. Do not automatically accept
@@ -65,6 +79,12 @@ traffic forwarded by nginx. Trusting arbitrary `X-Forwarded-For` or
 `X-Forwarded-Proto` headers would also bypass the boundary. Configure/validate
 ingress trust and strip forged forwarding headers before enabling pairing.
 Certificate validation belongs on the client/ingress, not in this address helper.
+
+A deployment can serve protected HTTPS enrollment and opted-in LAN HTTP guide
+reads from the same backend. Configure both origins for that backend and send
+Plex proof only through the trusted HTTPS origin. The HTTP guide accepts the
+scope-bound device bearer. An HTTP-only deployment still needs a protected
+device proof transport.
 
 The internal [ingress adapter](SERVER-INGRESS.md) implements a tested single-hop
 boundary with explicit proxy IPs/origins, request limits and browser-origin
@@ -120,8 +140,8 @@ reply can use its original device code to retire the credential, even after
 restart. Recovery is repeatable within the original deadline. Keep the device
 code private until the client has saved the bearer or completed recovery.
 
-On the self-hosted HTTPS web tuner, a signed-in Plex user can review a TV code
-under **Settings → Servers & Accounts → Pair a device**. That panel restores
+In the self-hosted web tuner, a signed-in Plex user can review a TV code
+under **Settings → Servers & Accounts → Server sync**. That panel restores
 the same-origin administrator session or prompts for the existing server
 administrator key. Approval appears after review and becomes available when
 the device's Plex proof is verified.
@@ -173,7 +193,7 @@ guide responses, URLs and logs.
 ## Remaining integration
 
 Wire Roku enrollment and renewal into its existing Plex sign-in and the
-pre-scan sync path. Connect canonical lineup enablement to normal web Settings.
+pre-scan sync path.
 Provide protected Plex proof delivery for LAN HTTP deployments and verify
 real Plex, routed networks and physical Roku before enabling public readiness.
 
@@ -190,6 +210,10 @@ durable credential handling, real provider authorization or Roku behavior.
 `npm run test:server-pairing-http` exercises enrollment through a simulated
 trusted proxy, browser session and real local credential store. It covers
 scoped issuance, replay rejection and recovery after a restart.
+
+Run `node scripts/server-pairing-http-smoke.mjs --tls` on Linux with OpenSSL
+to exercise certificate-verified TLS enrollment and an opted-in HTTP guide
+listener against the same fixture credential store.
 
 References: [Roku TLS certificates](https://developer.roku.com/dev/docs/ifhttpagent)
 and [OWASP REST security](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).
