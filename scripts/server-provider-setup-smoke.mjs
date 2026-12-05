@@ -393,8 +393,8 @@ try {
   equal(published.status, 200); equal(published.body.state, 'published');
   equal(Object.keys(published.body).sort(), ['configRevision', 'scopeEpoch', 'state', 'verificationRequired']);
   equal((await ask(publishPath, consentHeaders, { ...requestBody, confirm: true })).status, 409);
-  equal((await ask('/api/v1/admin/lineup/cancel', consentHeaders, { draftId })).status, 200);
   equal((await ask(consentPath + 'resume', consentHeaders)).body, { state: 'idle' });
+  equal((await ask('/api/v1/admin/lineup/cancel', consentHeaders, { draftId })).status, 200);
   equal((await ask('/api/v1/admin/provider/status', consentHeaders, undefined, 'GET')).body.state, 'not_configured');
   // Keep the two readiness probes within the seven attempts left in this peer's ingress window.
   let indexed;

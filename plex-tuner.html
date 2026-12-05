@@ -3531,6 +3531,16 @@
     font: inherit;
     padding: 8px;
   }
+  .cfg-sync-field > label { display: block; margin-bottom: 6px; }
+  .cfg-sync-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
+  .cfg-sync-http { display: flex; align-items: baseline; gap: 8px; flex: 0 0 100%; }
+  .cfg-sync-http[hidden] { display: none; }
+  .cfg-sync-http input { flex-shrink: 0; margin: 0; }
+  .cfg-sync-progress { display: flex; align-items: center; gap: 8px; }
+  .cfg-sync-progress[hidden], .cfg-sync-spinner[hidden] { display: none; }
+  .cfg-sync-spinner { width: 1em; height: 1em; flex: 0 0 auto; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: cfg-sync-spin 900ms linear infinite; }
+  @keyframes cfg-sync-spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .cfg-sync-spinner { animation: none; } }
   [data-pair-label] { overflow-wrap: anywhere; }
 
   .sleep-chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -4633,28 +4643,35 @@
         <button class="plex-btn" id="cfg-plex-btn" style="font-size: var(--fs-cap); padding: 12px 22px;" onclick="if(plexConnected){signOut()}else{startPlexAuth()}">CONNECT WITH PLEX</button>
       </div>
       <section id="cfg-device-pairing" style="margin-top: 28px;" hidden>
-        <div class="config-section-label">Server Sync</div>
+        <div class="config-section-label">SERVER SYNC</div>
         <p class="cfg-row-desc" data-pair-message role="status"></p>
         <form data-pair-login hidden>
           <div class="cfg-row cfg-row--wrap">
-            <label class="cfg-row-title" for="cfg-pair-secret">Server administrator key</label>
-            <input id="cfg-pair-secret" type="password" autocomplete="off" required maxlength="52">
-            <label data-pair-http hidden><input type="checkbox"> Allow administrator sign-in over LAN HTTP</label>
-            <button class="plex-btn" type="submit">SIGN IN</button>
+            <div class="cfg-sync-field">
+              <label class="cfg-row-title" for="cfg-pair-secret">Server administrator key</label>
+              <input id="cfg-pair-secret" type="password" autocomplete="off" required maxlength="52">
+            </div>
+            <div class="cfg-sync-actions">
+              <button class="plex-btn" type="submit">SIGN IN</button>
+            </div>
+            <label class="cfg-sync-http" data-pair-http hidden><input type="checkbox"> <span>Allow administrator sign-in over LAN HTTP</span></label>
           </div>
         </form>
         <div class="cfg-row cfg-row--wrap" data-pair-lineup hidden>
           <div>
             <div class="cfg-row-title" data-pair-lineup-state></div>
             <div class="cfg-row-desc" data-pair-consent-hint>Plex asks you to authorize this server so it can build guides from your selected libraries while this browser is closed.</div>
+            <div class="cfg-row-desc cfg-sync-progress" data-pair-progress role="status" hidden>
+              <span class="cfg-sync-spinner" data-pair-spinner aria-hidden="true"></span><span data-pair-progress-text></span>
+            </div>
           </div>
-          <label data-pair-media-http hidden><input type="checkbox"> Allow the server to contact Plex over LAN HTTP when required</label>
-          <button class="plex-btn" type="button" data-pair-start>ALLOW SYNC</button>
-          <button class="plex-btn" type="button" data-pair-check hidden>CHECK PLEX APPROVAL</button>
-          <button class="plex-btn" type="button" data-pair-publish hidden>VERIFY AND SAVE</button>
-          <button class="plex-btn" type="button" data-pair-cancel hidden>CANCEL</button>
-          <button class="plex-btn" type="button" data-pair-status hidden>CHECK STATUS</button>
-          <button class="plex-btn" type="button" data-pair-disable hidden>DISABLE SYNC</button>
+          <div class="cfg-sync-actions">
+            <button class="plex-btn" type="button" data-pair-start>ALLOW SYNC</button>
+            <button class="plex-btn" type="button" data-pair-retry hidden>RETRY</button>
+            <button class="plex-btn" type="button" data-pair-cancel hidden>CANCEL</button>
+            <button class="plex-btn" type="button" data-pair-disable hidden>DISABLE SYNC</button>
+          </div>
+          <label class="cfg-sync-http" data-pair-media-http hidden><input type="checkbox"> <span>Allow the server to contact Plex over LAN HTTP when required</span></label>
         </div>
         <form data-pair-review hidden>
           <div class="cfg-row cfg-row--wrap">

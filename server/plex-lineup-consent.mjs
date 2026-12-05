@@ -62,7 +62,7 @@ export function createPlexLineupConsent({ credentials, administratorAuthorizatio
     },
     resume(authorization) {
       const { binding } = admin(authorization);
-      if (!live(active) || active.authorization !== binding) return { state: 'idle' };
+      if (!live(active) || active.authorization !== binding || active.published) return { state: 'idle' };
       try {
         const status = signIn.status(active.requestId, authorization);
         return { ...status, state: active.verified ? 'verified' : status.state, requestId: active.requestId, draftId: active.draftId };
@@ -70,6 +70,9 @@ export function createPlexLineupConsent({ credentials, administratorAuthorizatio
         if (error.code !== 'signin_invalidated') throw error;
         return { state: 'idle' };
       }
+    },
+    markPublished(requestId, authorization) {
+      if (active?.requestId === requestId && active.authorization === authorization) active.published = true;
     },
     async poll(requestId, authorization) {
       owned(requestId, authorization);

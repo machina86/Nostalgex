@@ -18,11 +18,23 @@ const browser = await engine.launch({ headless: true });
 let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
+async function checkHttpLayout(card, copy, button, option, sideBySide) {
+  const [bounds, text, action, checkbox] = await Promise.all([card, copy, button, option].map(node => node.boundingBox()));
+  assert(bounds && text && action && checkbox);
+  equal(checkbox.y >= Math.max(text.y + text.height, action.y + action.height), true);
+  equal(checkbox.x >= bounds.x && checkbox.x + checkbox.width <= bounds.x + bounds.width, true);
+  if (sideBySide) {
+    equal(action.x >= text.x + text.width, true);
+    equal(action.y < text.y + text.height && text.y < action.y + action.height, true);
+  }
+}
+
 async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, backend = 'plex', draft } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseReview, reviewEntered;
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
+  let approvalPolls = 0, verificationAttempts = 0;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
     configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444' };
   const fail = code => ({ error: { code } });
@@ -58,8 +70,15 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
         return reply(201, { requestId: ids.requestId, authorizationUrl: 'https://app.plex.tv/auth#?code=FixtureCode' });
       }
       if (path === 'lineup/consent/resume') return reply(200, { state: consentState, draftId: ids.draftId, requestId: ids.requestId });
-      if (path === 'lineup/consent/poll') { consentState = 'proof_ready'; return reply(200, { state: consentState }); }
-      if (path === 'lineup/consent/verify') { consentState = 'verified'; return reply(200, { state: consentState }); }
+      if (path === 'lineup/consent/poll') {
+        consentState = ++approvalPolls === 1 ? 'pending' : 'proof_ready';
+        return reply(200, { state: consentState });
+      }
+      if (path === 'lineup/consent/verify') {
+        if (++verificationAttempts === 1) return reply(502, fail('provider_unavailable'));
+        consentState = 'verified';
+        return reply(200, { state: consentState });
+      }
       if (path === 'lineup/publish' && consentState === 'verified') {
         consentState = 'idle';
         saved = { state: 'published', configRevision: ids.configRevision, scopeEpoch: ids.scopeEpoch };
@@ -110,7 +129,7 @@ try {
   const { context, page, paths, errors, providerReady, expireSession } = await fixture();
   const panel = page.locator('#cfg-device-pairing');
   await panel.waitFor(); checks++;
-  equal(await panel.locator('.config-section-label').textContent(), 'Server Sync');
+  equal(await panel.locator('.config-section-label').textContent(), 'SERVER SYNC');
   equal(await panel.locator('[aria-expanded]').count(), 0);
   const keyInput = panel.getByLabel('Server administrator key');
   await keyInput.waitFor();
@@ -190,11 +209,20 @@ try {
   const localPanel = local.page.locator('#cfg-device-pairing');
   await localPanel.getByLabel('Server administrator key').fill(fixtureKey);
   const signIn = localPanel.getByRole('button', { name: 'SIGN IN' });
+  await checkHttpLayout(localPanel.locator('[data-pair-login] .cfg-row'), localPanel.locator('.cfg-sync-field'),
+    signIn, localPanel.locator('[data-pair-http]'), true);
   equal(await signIn.isDisabled(), true);
   await localPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
   await signIn.click();
   const allow = localPanel.getByRole('button', { name: 'ALLOW SYNC' });
   await allow.waitFor();
+  const lineupCard = localPanel.locator('[data-pair-lineup]');
+  const lineupCopy = lineupCard.locator(':scope > div').first();
+  const mediaHttp = lineupCard.locator('[data-pair-media-http]');
+  await checkHttpLayout(lineupCard, lineupCopy, allow, mediaHttp, true);
+  await local.page.setViewportSize({ width: 420, height: 800 });
+  await checkHttpLayout(lineupCard, lineupCopy, allow, mediaHttp, false);
+  await local.page.setViewportSize({ width: 1280, height: 720 });
   equal(await localPanel.getByLabel('Code shown on the TV').isVisible(), true);
   await localPanel.getByLabel('Allow the server to contact Plex over LAN HTTP when required').check();
   await allow.click();
@@ -206,10 +234,18 @@ try {
   equal(local.paths.find(row => row.path === 'lineup/consent/start').body, { draftId: local.ids.draftId, allowLanHttp: true });
   await local.page.goto(returned);
   await local.page.evaluate(() => { plexConnected = true; updateConfigPlexStatus(); });
-  await localPanel.getByRole('button', { name: 'CHECK PLEX APPROVAL' }).click();
-  await localPanel.getByRole('button', { name: 'VERIFY AND SAVE' }).click();
-  await localPanel.getByRole('button', { name: 'CHECK STATUS' }).click();
-  await local.page.waitForFunction(() => document.querySelector('[data-pair-message]').textContent.includes('prepared the shared guide'));
+  await localPanel.getByText('Waiting for Plex approval…').waitFor();
+  equal(await localPanel.locator('[data-pair-spinner]').isVisible(), true);
+  equal(await localPanel.getByRole('button', { name: /check plex approval|verify and save|check status/i }).count(), 0);
+  const retry = localPanel.getByRole('button', { name: 'RETRY' });
+  await retry.waitFor({ timeout: 15000 });
+  equal(await localPanel.getByText('Could not complete this server sync request. Try again.').isVisible(), true);
+  equal(await localPanel.locator('[data-pair-spinner]').isHidden(), true);
+  equal(local.paths.some(row => row.path === 'lineup/publish'), false);
+  await retry.click();
+  await localPanel.getByText('The shared guide is ready on this server.').waitFor();
+  equal(local.paths.filter(row => row.path === 'lineup/consent/poll').length, 2);
+  equal(local.paths.filter(row => row.path === 'lineup/consent/verify').length, 2);
   await localPanel.getByRole('button', { name: 'DISABLE SYNC' }).click();
   await allow.waitFor();
   equal(local.paths.find(row => row.path === 'lineup/publish').body, { requestId: local.ids.requestId, confirm: true });

@@ -3,6 +3,20 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (Automatic Server Sync progress)
+
+**Changed.** After Plex consent, Settings automatically checks the approval, verifies access, saves the shared lineup, and watches indexing and scheduling. The card shows progress and a terminal result. Cancel is available while waiting for approval, and Retry appears after a recoverable error. Published consent no longer resumes as pending when the Settings pane is reopened.
+
+The **SERVER SYNC** heading now matches the other Settings section labels.
+
+**Validation.** Full `npm test` and the 94 Docker smoke checks passed. Chromium and Firefox each passed 57 Settings checks, including automatic approval, recovery from a provider error, and shared guide readiness.
+
+## 2026-12-04 (Server Sync card layout)
+
+**Changed.** The Server Sync cards give the text and action the top row when there is room. LAN HTTP checkboxes sit on a full-width row at the bottom, so long labels wrap without crowding the main text.
+
+**Validation.** Chromium and Firefox each passed 50 Settings checks, including desktop and narrow viewport card layout.
+
 ## 2026-12-04 (Server Sync Settings layout)
 
 **Changed.** Server Sync uses the standard Settings section label and shows its controls directly. The administrator session restores on entry. Next to **Allow sync**, the tuner explains why Plex asks for permission to build guides while the tuner is closed.

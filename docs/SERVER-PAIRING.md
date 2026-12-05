@@ -17,9 +17,10 @@ The existing tuner sign-in serves playback. Plex consent gives the server
 access to build the shared guide when the tuner is closed. Plex may ask you to
 sign in if its own site lacks an active session.
 
-After returning, check Plex approval and choose **Verify and save**. The
-server verifies the selected Plex sources before publishing and indexing them.
-**Check status** shows progress and **Disable sync** retires the shared lineup.
+After returning, Settings checks Plex approval automatically and shows progress
+as the server verifies the selected libraries, saves the lineup, and builds the
+shared guide. The pane reports when the guide is ready on the server or when a
+step needs attention. **Disable sync** retires the shared lineup.
 
 On an opted-in LAN HTTP deployment, acknowledge the unencrypted administrator
 connection before entering the server key. Plex consent takes place on

@@ -59,6 +59,7 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging,
           throw new LineupDraftError('invalid_lineup_publication');
         }
         const published = await canonical.publish(() => lineupConsent.getVerified(body.requestId, authorization));
+        lineupConsent.markPublished(body.requestId, authorization);
         maintenance.configurationInvalidated();
         send(200, published);
       } else if (operation === 'disable') {

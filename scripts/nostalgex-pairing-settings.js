@@ -12,10 +12,11 @@
     const secret = login.querySelector('input'), code = review.querySelector('input');
     const decision = $('decision'), approve = $('approve'), deny = $('deny'), message = $('message'), label = $('label');
     const lineupPanel = $('lineup'), lineupState = $('lineup-state'), mediaHttp = $('media-http'), consentHint = $('consent-hint');
-    const start = $('start'), check = $('check'), publish = $('publish'), cancel = $('cancel'), disable = $('disable');
-    const status = $('status');
+    const start = $('start'), retry = $('retry'), cancel = $('cancel'), disable = $('disable');
+    const progress = $('progress'), progressText = $('progress-text'), spinner = $('spinner');
     const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
     let visit, available = false, restoring = false, busy = false, csrf, reviewed, lineup, pending, captureDraft;
+    let timer, monitoring = false, paused = false, phase = '';
 
     async function api(path, signal, body) {
       const response = await global.fetch('/api/v1/admin/' + path, { method: 'POST', mode: 'same-origin', credentials: 'same-origin',
@@ -44,12 +45,14 @@
       start.textContent = saved ? 'UPDATE SYNC LINEUP' : 'ALLOW SYNC';
       start.hidden = mediaHttp.hidden = Boolean(pending);
       consentHint.hidden = Boolean(pending);
-      check.hidden = pending?.state !== 'pending';
-      publish.hidden = !['proof_ready', 'verified'].includes(pending?.state);
+      progress.hidden = !phase;
+      if (progressText.textContent !== phase) progressText.textContent = phase;
+      spinner.hidden = paused || (!pending && !monitoring);
+      retry.hidden = !paused || (!pending && !monitoring);
       cancel.hidden = !pending;
-      disable.hidden = status.hidden = !saved || Boolean(pending);
+      disable.hidden = !saved || Boolean(pending);
       for (const element of [secret, allowHttp, code, login.querySelector('button'), review.querySelector('button'),
-        approve, deny, start, check, publish, cancel, status, disable]) {
+        approve, deny, start, retry, cancel, disable]) {
         element.disabled = busy;
       }
       approve.disabled ||= reviewed?.state !== 'provider_verified';
@@ -68,21 +71,29 @@
       if (signal.aborted) return;
       lineup = view;
       const consent = await api('lineup/consent/resume', signal);
-      if (!signal.aborted) pending = consent.state === 'idle' ? undefined : consent;
+      if (!signal.aborted) {
+        pending = consent.state === 'idle' ? undefined : consent;
+        monitoring = view.state === 'published' && !pending;
+        phase = pending ? 'Waiting for Plex approval…' : monitoring ? 'Checking shared guide status…' : '';
+      }
     }
 
     async function run(task, moveFocus = true) {
-      if (busy || !visit || !available) return;
+      if (busy || !visit || !available) return false;
       const current = visit;
       busy = true;
-      message.textContent = '';
+      if (moveFocus) message.textContent = '';
       render();
       let focus;
-      try { focus = await task(current.signal); }
+      try {
+        focus = await task(current.signal);
+        return current === visit;
+      }
       catch (error) {
-        if (current !== visit) return;
+        if (current !== visit) return false;
         if (error.status === 401 || error.code === 'csrf_required') {
           csrf = reviewed = lineup = pending = undefined;
+          monitoring = false;
           message.textContent = 'Sign in with the server administrator key.';
           focus = secret;
         } else if (error.code === 'provider_access_unverified' || error.code === 'approval_in_progress') {
@@ -95,12 +106,16 @@
           message.textContent = 'Wait a few seconds before checking Plex approval again.';
         } else if (error.status === 410) {
           pending = undefined;
+          phase = '';
           message.textContent = 'The Plex approval expired. Start again from Settings.';
         } else if (error.code === 'lan_http_confirmation_required') {
           message.textContent = 'This Plex source requires LAN HTTP permission. Cancel this request and enable that option to retry.';
+        } else if (error.message === 'guide_preparation_failed') {
+          message.textContent = 'The server could not prepare the shared guide. Check Plex access and server status, then retry.';
         } else if (error.message?.startsWith('plex_') || error.message === 'lineup_selection_changed') {
           message.textContent = 'Check your Plex connection and selected libraries, then try again.';
         } else message.textContent = 'Could not complete this server sync request. Try again.';
+        return false;
       } finally {
         if (current === visit) {
           busy = false;
@@ -108,6 +123,76 @@
           if (moveFocus) focus?.focus();
         }
       }
+    }
+
+    function schedule(delay = 0) {
+      clearTimeout(timer);
+      if (!visit || paused || (!pending && !monitoring)) return;
+      timer = setTimeout(async () => {
+        if (busy) { schedule(1000); return; }
+        const current = visit;
+        const approving = Boolean(pending);
+        const ok = await run(async signal => {
+          if (!pending) {
+            const [index, guide] = await Promise.all([
+              api('lineup/index-status', signal), api('lineup/schedule-status', signal),
+            ]);
+            if (signal.aborted) return;
+            if (guide.state === 'prepared') {
+              phase = 'The shared guide is ready on this server.';
+              monitoring = false;
+            } else if (['schedule_failed', 'storage_unavailable'].includes(guide.state) ||
+                       ['index_failed', 'storage_unavailable'].includes(index.state)) {
+              phase = '';
+              throw new Error('guide_preparation_failed');
+            } else {
+              if (guide.state !== 'building' && index.state !== 'indexing') {
+                const view = await api('lineup/current', signal);
+                if (signal.aborted) return;
+                if (view.state !== 'published' || view.verificationState === 'authorization_required') {
+                  lineup = view;
+                  monitoring = false;
+                  throw new Error('guide_preparation_failed');
+                }
+              }
+              phase = guide.state === 'building' ? 'Preparing the shared guide…' :
+                index.state === 'indexing' ? 'Indexing the selected Plex libraries…' : 'Waiting for the server to verify Plex access…';
+            }
+            return;
+          }
+          const { requestId } = pending;
+          if (pending.state === 'pending') {
+            phase = 'Waiting for Plex approval…';
+            let result;
+            try { result = await api('lineup/consent/poll', signal, { requestId }); }
+            catch (error) { if (error.code === 'slow_down') return; throw error; }
+            if (signal.aborted || result.state === 'pending') return;
+            if (result.state !== 'proof_ready') throw new Error('Invalid Plex approval state');
+            pending = { ...pending, state: result.state };
+          }
+          if (pending.state !== 'verified') {
+            phase = 'Verifying access to the selected Plex libraries…';
+            render();
+            await api('lineup/consent/verify', signal, { requestId, confirm: true });
+            if (signal.aborted) return;
+            pending = { ...pending, state: 'verified' };
+          }
+          phase = 'Saving the shared lineup…';
+          render();
+          const result = await api('lineup/publish', signal, { requestId, confirm: true });
+          if (signal.aborted) return;
+          lineup = result;
+          pending = undefined;
+          monitoring = true;
+          phase = 'Waiting for the server to verify Plex access…';
+        }, false);
+        if (current !== visit) return;
+        if (!ok) {
+          paused = Boolean(pending || monitoring);
+          phase = '';
+          render();
+        } else schedule(pending ? 5000 : approving ? 0 : 10000);
+      }, delay);
     }
 
     login.addEventListener('submit', event => {
@@ -120,7 +205,8 @@
         if (!signal.aborted) {
           session(view);
           await loadLineup(signal);
-          return pending ? pending.state === 'pending' ? check : publish : start;
+          schedule();
+          return pending ? cancel : start;
         }
       });
     });
@@ -144,30 +230,20 @@
       target.hash = '?' + params;
       global.location.assign(target.href);
     }));
-    check.addEventListener('click', () => void run(async signal => {
-      const { requestId } = pending;
-      const result = await api('lineup/consent/poll', signal, { requestId });
+    retry.addEventListener('click', () => void run(async signal => {
+      await loadLineup(signal);
       if (signal.aborted) return;
-      pending = { ...pending, state: result.state };
-      if (result.state === 'pending') message.textContent = 'Approve access in Plex before checking again.';
-      return result.state === 'proof_ready' ? publish : check;
-    }));
-    publish.addEventListener('click', () => void run(async signal => {
-      const { requestId } = pending;
-      if (pending.state !== 'verified') await api('lineup/consent/verify', signal, { requestId, confirm: true });
-      if (signal.aborted) return;
-      const result = await api('lineup/publish', signal, { requestId, confirm: true });
-      if (signal.aborted) return;
-      lineup = result;
-      pending = undefined;
-      message.textContent = 'Sync lineup saved. Server verification and indexing run in the background.';
-      return start;
+      paused = false;
+      schedule();
     }));
     cancel.addEventListener('click', () => void run(async signal => {
       const { requestId, draftId } = pending;
       await api('lineup/consent/cancel', signal, { requestId });
       if (signal.aborted) return;
       pending = undefined;
+      phase = '';
+      paused = false;
+      clearTimeout(timer);
       await api('lineup/cancel', signal, { draftId });
       return start;
     }));
@@ -176,27 +252,11 @@
       const result = await api('lineup/disable', signal, { configRevision, scopeEpoch, confirm: true });
       if (signal.aborted) return;
       lineup = result;
+      monitoring = paused = false;
+      phase = '';
+      clearTimeout(timer);
       message.textContent = 'Server sync disabled.';
       return start;
-    }));
-    status.addEventListener('click', () => void run(async signal => {
-      await loadLineup(signal);
-      if (signal.aborted || lineup.state !== 'published') return;
-      const [index, schedule] = await Promise.all([
-        api('lineup/index-status', signal), api('lineup/schedule-status', signal),
-      ]);
-      if (signal.aborted) return;
-      const texts = {
-        prepared: 'The server has prepared the shared guide.',
-        building: 'The server is scheduling the shared guide.',
-        schedule_failed: 'The shared schedule could not be prepared. Check the server and try again.',
-        storage_unavailable: 'The server could not read its sync storage.',
-      };
-      message.textContent = texts[schedule.state] || (index.state === 'indexing' ? 'The server is indexing your selected libraries.' :
-        index.state === 'index_failed' ? 'The server could not index the selected libraries. Check Plex access and try again.' :
-        lineup.verificationState === 'authorization_required' ? 'Plex access needs approval again.' :
-        'The server is waiting to verify Plex access or finish preparing the guide.');
-      return status;
     }));
     code.addEventListener('input', () => {
       reviewed = undefined;
@@ -263,12 +323,16 @@
         if (current !== visit) return;
         restoring = false;
         render();
+        schedule();
       },
       hide() {
         if (!visit) return;
         visit.abort();
+        clearTimeout(timer);
         visit = csrf = reviewed = lineup = pending = undefined;
         restoring = busy = false;
+        monitoring = paused = false;
+        phase = '';
         allowHttp.checked = mediaHttp.querySelector('input').checked = false;
         secret.value = code.value = message.textContent = '';
         render();
