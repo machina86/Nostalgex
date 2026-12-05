@@ -22,14 +22,14 @@ if (process.platform !== 'linux') {
 }
 const root = await mkdtemp(join(tmpdir(), 'nx-pairing-http-'));
 const dataDirectory = join(root, 'data'), tokenFile = join(root, 'administrator.key');
-let time = 1800000000, tick = 0;
+let time = 1800000000, tick = 0, ingressTick = 0;
 const options = { dataDirectory, now: () => time };
 const grant = { providerKind: 'plex', providerServerId: 'fixture-plex', principalId: 'fixture-account', libraryIds: ['1'] };
 let scope = Object.freeze({ scopeEpoch: randomUUID(), configRevision: randomUUID(), providerServerId: grant.providerServerId });
 const scopeAuthority = { capture: input => input.providerServerId === scope.providerServerId ? scope : null, isCurrent: expected => scope === expected };
 let store, pairing, sessions, server, tlsServer, address, browserOrigin, tls, adminHeaders, lanAdminHeaders, proofs = 0, checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
-async function start(admin) {
+async function start(admin, { enableAuthorizationPairing = false } = {}) {
   store = await openCredentialStore(options);
   sessions = createAdminSessions({ credentials: store });
   const administratorAuthorization = createAdministratorAuthorizer({ credentials: store, sessions });
@@ -51,12 +51,12 @@ async function start(admin) {
   }
   browserOrigin = 'https://127.0.0.1:' + (tlsServer ?? server).address().port;
   const ingress = createIngressPolicy({ origins: [browserOrigin, 'http://' + address], allowLanHttp: true,
-    trustedProxyAddresses: tls ? [] : ['127.0.0.1'] });
-  const pair = createPairingHandler({ ingress, sessions, pairing, credentials: store });
+    trustedProxyAddresses: tls ? [] : ['127.0.0.1'], now: () => ingressTick });
+  const pair = createPairingHandler({ ingress, sessions, pairing, credentials: store, enableAuthorizationPairing });
   const guide = createGuideHandler({ ingress, credentials: store, async readGuide() { return { airings: [] }; } });
   handle = async (request, response) => {
     if (await pair(request, response) || await guide(request, response)) return;
-    response.writeHead(404).end();
+    response.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end('{}');
   };
   const session = sessions.start({ administratorSecret: admin, origin: browserOrigin, encrypted: true });
   adminHeaders = { Origin: browserOrigin, Cookie: '__Host-nostalgex_admin=' + session.sessionToken, 'X-Nostalgex-CSRF': session.csrfToken };
@@ -112,6 +112,10 @@ try {
   await bootstrapAdministrator({ ...options, tokenFile });
   const admin = (await readFile(tokenFile, 'utf8')).trim();
   await start(admin);
+  const deviceCodeOperations = ['poll', 'token', 'cancel', 'recover'];
+  for (const operation of ['proof', ...deviceCodeOperations]) equal((await send(operation + '-authorization', {})).status, 404);
+  await close();
+  await start(admin, { enableAuthorizationPairing: true });
   const input = { label: 'Living Room TV', providerServerId: grant.providerServerId };
   equal(await send('requests', input, { protocol: 'http' }), { status: 403, body: { error: { code: 'pairing_requires_https' } } });
   equal((await send('requests', input, { method: 'GET' })).status, 405);
@@ -125,21 +129,42 @@ try {
   equal(Object.keys(opened.body).sort(), ['deviceCode', 'expiresIn', 'interval', 'requestId', 'userCode']);
   equal((await send('proof', { deviceCode: userCode, accountToken: 'fixture-plex-proof' })).status, 400);
   equal((await send('proof', { deviceCode, accountToken: 'fixture-plex-proof' }, { protocol: 'http' })).status, 403);
+  const proofHeader = { Authorization: `Bearer ${deviceCode}.fixture-plex-proof` };
+  equal((await send('proof-authorization', {}, { headers: proofHeader, protocol: 'http' })).status, 403);
+  equal((await send('proof-authorization', {})).status, 401);
+  equal((await send('proof-authorization', {}, { headers: { Authorization: 'Bearer fixture-plex-proof' } })).status, 401);
+  equal((await send('proof-authorization', {}, { headers: { Authorization: proofHeader.Authorization + ', Bearer other' } })).status, 401);
+  equal((await send('proof-authorization', {}, { headers: { ...proofHeader, Cookie: 'session=fixture' } })).status, 400);
+  equal((await send('proof-authorization', {}, { headers: { ...proofHeader, 'X-Plex-Token': 'fixture-plex-proof' } })).status, 400);
+  equal((await send('proof-authorization', { deviceCode }, { headers: proofHeader })).status, 400);
+  equal((await send('proof-authorization', { deviceCode, accountToken: 'fixture-plex-proof' }, { headers: proofHeader })).status, 400);
+  equal((await send('proof', { deviceCode, accountToken: 'fixture-plex-proof' }, { headers: proofHeader })).status, 400);
+  equal((await send('proof-authorization', {}, { headers: proofHeader, method: 'GET' })).status, 405);
   equal(proofs, 0);
+  ingressTick += 60_000;
+  const deviceCodeHeaders = { Authorization: 'Bearer ' + deviceCode };
+  for (const operation of deviceCodeOperations) {
+    const route = operation + '-authorization';
+    equal((await send(route, { deviceCode })).status, 401);
+    equal((await send(route, { deviceCode }, { headers: deviceCodeHeaders })).status, 400);
+    equal((await send(route, {}, { headers: proofHeader })).status, 401);
+    equal((await send(route, {}, { protocol: 'http', headers: deviceCodeHeaders })).status, 403);
+  }
+  ingressTick += 60_000;
   equal((await send('review', { userCode }, { browser: true, headers: { Cookie: '' } })).status, 401);
   equal((await send('approve', { userCode }, { browser: true, headers: { 'X-Nostalgex-CSRF': '' } })).status, 403);
   equal((await send('approve', { userCode }, { browser: true })).status, 403);
   equal((await send('token', { deviceCode })).status, 409);
-  equal(await send('poll', { deviceCode }), { status: 200, body: { state: 'pending', interval: 5 } });
-  equal((await send('poll', { deviceCode })).status, 429);
-  equal(await send('proof', { deviceCode, accountToken: 'fixture-plex-proof' }), { status: 200, body: { state: 'provider_verified' } });
+  equal(await send('poll-authorization', {}, { headers: deviceCodeHeaders }), { status: 200, body: { state: 'pending', interval: 5 } });
+  equal((await send('poll-authorization', {}, { headers: deviceCodeHeaders })).status, 429);
+  equal(await send('proof-authorization', {}, { headers: proofHeader }), { status: 200, body: { state: 'provider_verified' } });
   equal(await send('review', { userCode }, { browser: true }), {
     status: 200, body: { label: 'Living Room TV', expiresAt: time + 300, state: 'provider_verified' },
   });
   equal(await send('approve', { userCode }, { browser: true, protocol: tls ? 'http' : 'https' }), {
     status: 200, body: { state: 'approved' },
   });
-  const issued = await send('token', { deviceCode });
+  const issued = await send('token-authorization', {}, { headers: deviceCodeHeaders });
   equal(issued.status, 201);
   equal(store.getScopedDevice(issued.body.token).scopeEpoch, scope.scopeEpoch);
   if (tls) {
@@ -148,13 +173,13 @@ try {
       { status: 200, body: { airings: [] } });
     equal((await send('/api/v1/guide', window, { protocol: 'http' })).status, 401);
   }
-  equal((await send('token', { deviceCode })).status, 404);
+  equal((await send('token-authorization', {}, { headers: deviceCodeHeaders })).status, 404);
   equal((await readFile(join(dataDirectory, 'credentials.json'), 'utf8')).includes('fixture-plex-proof'), false);
   await close();
 
-  await start(admin);
+  await start(admin, { enableAuthorizationPairing: true });
   equal(store.authenticate(issued.body.token).id, issued.body.deviceId);
-  equal(await send('recover', { deviceCode }), { status: 200, body: { state: 'recovered' } });
+  equal(await send('recover-authorization', {}, { headers: deviceCodeHeaders }), { status: 200, body: { state: 'recovered' } });
   equal(store.authenticate(issued.body.token), null);
   equal(await send('recover', { deviceCode }), { status: 200, body: { state: 'recovered' } });
   equal((await send('token', { deviceCode })).status, 404);
@@ -166,7 +191,9 @@ try {
   const previous = (await send('requests', input)).body;
   scope = Object.freeze({ ...scope, scopeEpoch: randomUUID() });
   equal((await send('proof', { deviceCode: previous.deviceCode, accountToken: 'fixture-plex-proof' })).status, 409);
-  equal((await send('cancel', { deviceCode: previous.deviceCode })).body, { state: 'cancelled' });
+  const cancellation = { headers: { Authorization: 'Bearer ' + previous.deviceCode } };
+  equal((await send('cancel-authorization', {}, cancellation)).body, { state: 'cancelled' });
+  equal((await send('poll-authorization', {}, cancellation)).status, 404);
   console.log(`server pairing HTTP smoke: ${checks} checks passed (${tls ? 'native TLS with LAN HTTP guide reads' : 'trusted proxy transport'}, browser approval, scoped issuance and durable lost-reply recovery)`);
 } finally {
   await close();

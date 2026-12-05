@@ -227,22 +227,133 @@ It compares a direct HTTPS POST with 307 and 308 redirects to the same HTTPS
 origin, a second HTTPS origin and an HTTP listener. Every request uses fake
 markers, and the fixture reports which markers reached the destination.
 
-With a certificate the Roku trusts and a bind address reachable from the test
-TV, run the fixture on a development host. The optional alternate hostname
-must also match the certificate. Without that argument, the second HTTPS
-origin uses the same hostname on another port.
+On a development host reachable from the test TV, run the launcher from the
+repository root. Give it that host’s LAN IPv4 address. It generates a temporary
+test certificate, bundles only the public test CA into the diagnostic ZIP,
+and starts listeners on TCP ports 38450–38452. The existing Roku request code
+uses that CA for the diagnostic and still verifies the server identity. The
+second HTTPS origin uses a different port on the same address.
 
 ```bash
-node roku/tests/live/sync-transfer-fixture.mjs "$TLS_HOST" "$BIND_IP" "$TLS_CERT" "$TLS_KEY"
-bash roku/tests/live/stage-sync-transfer.sh "$PROBE_ORIGIN" /tmp/nostalgex-transfer-check.zip
+mkdir -p roku/out
+node roku/tests/live/run-sync-transfer.mjs 192.168.1.50 roku/out/nostalgex-transfer-check.zip
 ```
 
-Use the HTTPS probe origin printed by the listener as `PROBE_ORIGIN`. The
-packaging command builds a test-data ZIP locally. Installing it replaces the
-Roku's developer sideload, so use a device designated for testing. Inspect the
-fixture output and device console. A failed direct control leaves the run
-inconclusive. Record the Roku OS version and which markers arrived for each
-redirect. No Plex login is needed.
+From WSL, append `--windows` and pass the Windows LAN address to start the
+listener using Windows Node.js. The ZIP is still built in the WSL checkout.
+Keep the launcher running and use the ZIP from that run. If you restart the
+launcher, give it a new ZIP filename and use that new build.
+
+For the different-hostname check, add an existing DNS name for the listener
+as the final argument, after `--windows` if used. The generated test certificate
+covers both the IPv4 address and the DNS name. The test app connects to the
+address first and adds 10 redirect cases that change only the hostname at
+the final HTTPS destination. Use a name that resolves to the listener from
+the Roku's network.
+
+Open the Roku debug console on port 8085 before uploading the ZIP in the
+Development Application Installer. Installing the test app replaces the
+current developer sideload, so use a test Roku. No Plex login is needed. A
+failed direct control leaves the run inconclusive. Record the Roku OS version
+and the `TRANSFER` lines. The listener also reports which markers arrived.
+
+#### Physical Roku result
+
+On the tested Roku, the HTTPS direct control delivered all three synthetic
+markers. Both 307 and 308 preserved POST and followed all three redirect
+destinations. The Roku console and listener agreed on the destination results.
+
+| Redirect destination | Authorization header | Plex header | JSON proof body |
+| --- | --- | --- | --- |
+| Same HTTPS origin | Delivered | Delivered | Delivered |
+| Second HTTPS origin | Omitted | Delivered | Delivered |
+| HTTP listener | Omitted | Delivered | Delivered |
+
+The tested request wrapper is unsuitable for sending plaintext Plex proof
+for enrollment or renewal. Verify a transport that rejects redirects before
+resending the request, or protect proof so that only the intended backend can
+recover it. This run used synthetic data and covered a second HTTPS origin on
+the same address at a different port.
+
+#### Test proof held only in Authorization
+
+The test app also runs a second probe with its synthetic proof only in the
+standard Authorization header. It tests 301, 302, 303, 307 and 308 against the
+same HTTPS origin, a second HTTPS origin, an HTTP destination, and chains
+that take a same-origin hop before leaving HTTPS or leaving the original
+origin. The console and listener report the method and whether the
+destination received the marker.
+
+Capture the `AUTH PROOF` lines through `AUTH PROOF FIXTURE DONE`. The direct
+control must pass. Any `authorization=true` at a second HTTPS or HTTP
+destination rules out this approach for Plex proof. An inconclusive case
+requires a rerun. A clean result is scoped to the tested device, software and
+destinations. The enrollment and renewal APIs still use their existing proof
+format during this test.
+
+On the tested physical Roku, the direct control passed and all 25
+destinations received POST requests. For each of 301, 302, 303, 307 and 308,
+the listener observed:
+
+| Redirect path | Authorization marker at final destination |
+| --- | --- |
+| Same HTTPS origin | Delivered |
+| Second HTTPS origin on another port | Omitted |
+| HTTP destination | Omitted |
+| Same-origin hop, then second HTTPS origin | Omitted |
+| Same-origin hop, then HTTP destination | Omitted |
+
+#### Test the HTTPS proof endpoint
+
+The diagnostic listener mounts an opt-in prototype at
+`POST /api/v1/pairing/proof-authorization`. It uses the pairing HTTP handler
+with a synthetic proof verifier. The request carries the proof in
+Authorization alongside the pending pairing device code. The JSON body is
+an empty object, so a redirected body carries neither credential. The
+endpoint rejects HTTP, cookie and Plex-token headers, and any JSON fields.
+Normal Server Mode does not enable this prototype.
+
+Use the diagnostic build with an alternate DNS name and look for
+`AUTH PROOF ENDPOINT PASSED` and `AUTH PROOF hostname-*` and
+`AUTH PROOF via-hostname-*` results. Any proof marker delivered to the
+alternate hostname rules out the Authorization transport. If the alternate
+host does not receive the request, its result is inconclusive. HTTP-only
+enrollment still needs a separate protected delivery mechanism.
+
+On the tested Roku, the endpoint accepted the synthetic credentials and
+every redirect destination received a POST. Authorization arrived at the
+five same-origin destinations and was omitted at all 30 other destinations.
+That includes all ten direct and chained hostname changes on the same
+HTTPS port. The listener agreed with the Roku console.
+
+Before a complete Roku pairing test, carry the pending device code in
+Authorization for polling, token issuance, cancellation and recovery as
+well. A redirect can still forward a JSON body, and those operations use the
+device code to authorize requests. Renewal needs its own protected request
+for the scoped device bearer and Plex proof.
+
+#### Test the synthetic pairing lifecycle
+
+The diagnostic fixture also exposes the opt-in
+`poll-authorization`, `token-authorization`, `cancel-authorization` and
+`recover-authorization` operations. They accept the pairing code in a Bearer
+header and require an empty JSON object. Start only sends the test device
+label and configured source identifier. The fixture uses the pairing service
+with an in-memory credential store and performs the administrator approval
+after synthetic proof succeeds.
+
+After the redirect checks, the Roku starts a pairing request, observes
+pending and approved states, receives a disposable device token, and
+recovers the issuance. It then opens and cancels a separate request. Capture
+the `PAIRING` lines through `PAIRING FIXTURE DONE`. The diagnostic never
+prints the pairing code, proof contents or issued token. This run exercises
+enrollment; renewal and live Plex access need separate tests.
+
+A physical Roku completed all seven lifecycle stages. The listener
+confirmed two successful starts, pending and approved polls, synthetic
+proof, one-time token issuance, recovery and cancellation. A poll after
+cancellation returned 404. This run used fixture approval and an in-memory
+credential store.
 
 References: [Roku TLS certificates](https://developer.roku.com/dev/docs/ifhttpagent)
 and [OWASP REST security](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).

@@ -3,6 +3,60 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Physical Roku pairing lifecycle)
+
+**Validation.** The Roku and fixture agreed on all seven synthetic pairing stages. The listener issued and recovered a disposable device token, then accepted cancellation of a second request and rejected a later poll.
+
+**Next.** Verify protected renewal with the scoped device bearer and Plex proof carried in Authorization before using real Plex credentials.
+
+## 2026-12-05 (Roku synthetic pairing lifecycle)
+
+**Changed.** The isolated test routes now take the pending device code from Authorization for polling, token issuance, cancellation and recovery. The Roku diagnostic exercises the pairing service from start through approval, synthetic issuance and recovery, then cancels a separate request. The fixture supplies synthetic administrator approval and uses in-memory credentials.
+
+**Validation.** The pairing HTTP suites passed 128 proxy checks and 132 native TLS checks, including recovery through the real credential store. A host client completed the LAN fixture lifecycle over verified TLS, and the packaged BrightScript ran through simulated responses. The physical lifecycle run is pending.
+
+## 2026-12-05 (Physical Roku proof endpoint result)
+
+**Validation.** The physical Roku passed the Authorization-only prototype endpoint with its synthetic Plex proof and pairing device code. The listener confirmed all 35 POSTs. Authorization stayed at the five same-origin destinations and was omitted at all 30 outside the original HTTPS origin, including ten hostname-only redirects.
+
+**Next.** Protect the device code on the remaining enrollment requests and test the complete pairing flow before enabling real Plex credentials.
+
+## 2026-12-05 (Roku HTTPS proof endpoint prototype)
+
+**Changed.** The diagnostic listener now uses the pairing HTTP handler to validate a synthetic Plex proof and pairing device code carried together in Authorization. The JSON body carries no credentials. Normal Server Mode leaves the prototype disabled. With an existing LAN DNS name, the diagnostic adds both direct and chained redirects that change the hostname while retaining the HTTPS port.
+
+**Validation.** The pairing HTTP suite passed 86 checks with trusted proxy transport and 90 with native TLS. Host TLS checks covered the proof endpoint and 35 redirect paths. The packaged BrightScript exercised all 35 paths with simulated replies. The new endpoint and alternate-hostname checks still need a physical run.
+
+## 2026-12-05 (Physical Roku Authorization redirect results)
+
+**Validation.** The Roku’s direct Authorization control passed and the listener received POST at all 25 redirect destinations. The marker stayed on the original HTTPS origin in five cases and was omitted at all 20 second-origin or HTTP destinations, including after a same-origin hop.
+
+**Next.** Prototype the HTTPS proof route using Authorization, then verify it with Roku before enabling live Plex proof. The second HTTPS origin in this run used a different port on the same address.
+
+## 2026-12-05 (Roku Authorization proof probe)
+
+**Changed.** The diagnostic adds a synthetic proof marker carried only in the standard Authorization header. It checks five redirect status codes at the same HTTPS origin, a second HTTPS origin and HTTP, including chains through the original origin.
+
+**Validation.** The host fixture passed the direct control and all 25 redirect paths, with positive and negative marker checks at each destination. The packaged BrightScript ran all cases with simulated replies. Physical Roku results are pending.
+
+## 2026-12-05 (Physical Roku redirect results)
+
+**Validation.** A physical Roku passed the direct control and followed all six 307/308 redirect cases as POSTs. The Roku console and listener agreed that every destination received the synthetic Plex header and JSON proof body. The authorization marker was omitted on the second HTTPS origin and the HTTP listener.
+
+**Next.** Verify redirect-safe Roku proof delivery before wiring enrollment or renewal to the saved Plex login.
+
+## 2026-12-05 (Roku redirect test control)
+
+**Changed.** The first physical run reached the HTTPS listener and delivered both headers. The control stopped because the JSON body marker did not match. The diagnostic now quotes the mixed-case field name when serializing the body and reports each marker separately if the control fails.
+
+**Validation.** The revised ZIP’s BrightScript body passed the live HTTPS control from a host client. The revised build still needs a physical run.
+
+## 2026-12-05 (Roku redirect test app)
+
+**Changed.** One launcher now starts the synthetic redirect listener and builds the matching Roku ZIP. It generates a temporary test CA and packages only its public certificate. The diagnostic uses the existing request code with TLS verification. Hosts using WSL NAT can run the listener with native Windows Node.js.
+
+**Validation.** The Windows listener returned the direct control and all six redirect cases from a host client using the ZIP’s CA. Focused Roku interpreter tests passed 152 server-resolution and reporting checks. Physical Roku behavior is still pending.
+
 ## 2026-12-04 (Plex LAN HTTPS in Docker)
 
 **Changed.** When Docker's DNS lookup fails for a Plex LAN HTTPS hostname, the backend can connect using the private IPv4 address encoded in that name. It keeps the Plex hostname and verifies the TLS certificate. The shared connection resolver still ranks the addresses Plex advertises, and the backend still checks server identity before using a resource token.

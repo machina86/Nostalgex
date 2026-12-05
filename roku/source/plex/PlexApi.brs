@@ -214,8 +214,8 @@ end function
 ' verification, or plain HTTP only when the host is private. Anything else is
 ' refused. A POST sends `body`. Returns { code, json } like NxHttp; code 0 if
 ' refused. With plex set, the answer is repaired first (NxPlexUtf8Repair).
-function NxServerRequest(method as String, url as String, headers as Object, body = "" as String, timeoutMs = 15000 as Integer, plex = false as Boolean) as Object
-    xfer = NxServerTransfer(url, headers)
+function NxServerRequest(method as String, url as String, headers as Object, body = "" as String, timeoutMs = 15000 as Integer, plex = false as Boolean, certificates = "common:/certs/ca-bundle.crt" as String) as Object
+    xfer = NxServerTransfer(url, headers, certificates)
     if xfer = invalid then return { code: 0, json: invalid }
     port = CreateObject("roMessagePort")
     xfer.SetMessagePort(port)
@@ -465,14 +465,14 @@ end function
 
 ' A transfer for one server request, or invalid when the URL is refused:
 ' HTTPS with verification, or plain HTTP to a home-network address only.
-function NxServerTransfer(url as String, headers as Object) as Dynamic
+function NxServerTransfer(url as String, headers as Object, certificates = "common:/certs/ca-bundle.crt" as String) as Dynamic
     if not NxServerUrlAllowed(url) then
         print "nxhttp: refused plain HTTP to a non-private address"
         return invalid
     end if
     xfer = CreateObject("roUrlTransfer")
     if LCase(Left(url, 8)) = "https://" then
-        xfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+        xfer.SetCertificatesFile(certificates)
         xfer.EnablePeerVerification(true)
         xfer.EnableHostVerification(true)
     end if
