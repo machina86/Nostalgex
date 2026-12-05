@@ -3,6 +3,7 @@
   <interface>
     <field id="origin" type="string" />
     <field id="providerServerId" type="string" />
+    <field id="useTestCa" type="boolean" />
     <field id="cancel" type="boolean" />
     <field id="status" type="string" />
     <field id="userCode" type="string" />

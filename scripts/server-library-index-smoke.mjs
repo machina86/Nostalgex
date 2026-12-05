@@ -22,7 +22,7 @@ const canonical = {
   getVerifiedLineup: () => verified ? { ...base, draft, consent: { accountToken: 'fixture-account-token', sources: [{ grant, serverUrl }] } } : null,
 };
 const requests = [];
-let accessFailures = 0;
+let accessFailures = 0, pageTimedOut = false;
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 const movies = Array.from({ length: 56 }, (_, i) => ({ ratingKey: String(i + 1), type: 'movie', title: 'Fixture Film', year: 2001,
   duration: 9012345, Guid: [{ id: 'tmdb://42' }], Media: [{ Part: [{ key: '/fixture-private-media-path' }] }], token: 'fixture-raw-token' }));
@@ -44,6 +44,10 @@ async function fetch(url, options) {
   if (mode === 'outage') return json({}, 503);
   if (mode === 'denied') return json({}, 403);
   const start = Number(query.get('X-Plex-Container-Start')), size = Number(query.get('X-Plex-Container-Size'));
+  if (mode === 'transient' && path.includes('/sections/1/') && start === 50 && !pageTimedOut) {
+    pageTimedOut = true;
+    throw new DOMException('Fixture page timeout', 'TimeoutError');
+  }
   assert.ok(size > 0 && size <= 50);
   let rows;
   if (path.endsWith('/collections')) rows = path.includes('/sections/1/') ? [
@@ -110,6 +114,14 @@ try {
   equal(await readFile(file, 'utf8'), original);
   equal(index.status().state, 'verification_required');
 
+  verified = true; mode = 'transient';
+  const beforeTimeout = requests.length;
+  await index.update();
+  equal(index.status().items, 57);
+  equal(requests.slice(beforeTimeout).filter(r => r.path === '/library/sections/1/all')
+    .map(r => r.query.get('X-Plex-Container-Start')), ['0', '50', '50']);
+
+  base = scope();
   verified = true; mode = 'fallback'; await index.update();
   equal(requests.some(r => r.path === '/library/metadata/500/allLeaves'), true);
   equal((await read()).at(-1).title, 'Fixture Show');

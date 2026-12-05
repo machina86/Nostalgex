@@ -34,13 +34,13 @@ function NxToStr(value as Dynamic) as String
     return ""
 end function
 
-function NxServerRequest(method as String, url as String, headers as Object, body as String, timeout as Integer) as Object
+function NxServerRequest(method as String, url as String, headers as Object, body as String, timeout as Integer, plex as Boolean, certificates as String) as Object
     test = GetGlobalAA().previewTest
     test.requests = test.requests + 1
     code = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     token = "nx_device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     auth = headers["Authorization"]
-    if method <> "POST" or headers.DoesExist("X-Plex-Token") then return { code: 400, json: invalid }
+    if method <> "POST" or headers.DoesExist("X-Plex-Token") or certificates <> "common:/certs/ca-bundle.crt" then return { code: 400, json: invalid }
     if Instr(1, url, "/requests") > 0 then
         if auth <> invalid or ParseJson(body)["providerServerId"] <> "fixture-plex" then return { code: 400, json: invalid }
         return { code: 201, json: { "deviceCode": code, "userCode": "ABCD-EFGH", "interval": 1, "expiresIn": 30 } }

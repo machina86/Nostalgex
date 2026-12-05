@@ -4,6 +4,7 @@
 # Each TV holds one sideloaded channel; installing replaces it.
 #
 #   scripts/deploy.sh          the app
+#   scripts/deploy.sh --zip /absolute/path/app.zip  install on one test Roku
 #   scripts/deploy.sh --test   a test build: tests/main.brs replaces the app's
 #                              entry point, runs the golden vectors on the TV,
 #                              and the result is read from its debug console
@@ -33,11 +34,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 test_build=false
 mode=app
+archive=
+upload_options=()
 case "${1:-}" in
     --test) test_build=true; mode=test ;;
     --live) test_build=true; mode=live ;;
     --tour) mode=tour ;;
     --settings-tour) mode=settings-tour; NX_TEST_DATA=1 ;;
+    --zip)
+        [[ $# = 2 && $2 = /* && -f $2 ]] || { echo "Use --zip with an absolute ZIP path." >&2; exit 1; }
+        archive=$2
+        upload_options=(--max-time 30)
+        ;;
 esac
 wait_s=${TEST_TIMEOUT:-600} # seconds to wait for a TV's test result
 [ -f .env ] || { echo "no .env — copy .env.example" >&2; exit 1; }
@@ -48,6 +56,12 @@ hosts_override=${ROKU_HOSTS:-}
 [ -n "$hosts_override" ] && ROKU_HOSTS=$hosts_override
 : "${ROKU_HOSTS:?set ROKU_HOSTS in .env}" "${ROKU_DEV_PASSWORD:?set ROKU_DEV_PASSWORD in .env}"
 
+if [ -n "$archive" ]; then
+    read -r -a targets <<< "$ROKU_HOSTS"
+    [[ ${#targets[@]} = 1 && ${targets[0]} =~ ^[A-Za-z0-9.-]+$ && $ROKU_HOSTS != *$'\n'* ]] ||
+        { echo "Specify one Roku with ROKU_HOSTS to install a prebuilt ZIP." >&2; exit 1; }
+    mkdir -p out
+else
 stage=out/stage
 rm -rf "$stage" out/nostalgex-roku.zip
 scripts/stage.sh "$stage"
@@ -95,6 +109,8 @@ if [ -n "${NX_WEATHER_BASE:-}" ]; then
     echo "weather: forecast and places from $NX_WEATHER_BASE (a sideload only)"
 fi
 (cd "$stage" && zip -qr ../nostalgex-roku.zip .)
+archive=out/nostalgex-roku.zip
+fi
 
 failed=0
 for host in $ROKU_HOSTS; do
@@ -116,7 +132,7 @@ for host in $ROKU_HOSTS; do
     fi
     code=$(curl -s -o out/install-"$host".html -w '%{http_code}' --digest \
         -u "rokudev:$ROKU_DEV_PASSWORD" -F mysubmit=Install \
-        -F "archive=@out/nostalgex-roku.zip" "http://$host/plugin_install")
+        "${upload_options[@]}" -F "archive=@$archive" "http://$host/plugin_install")
     if [ "$code" != 200 ] || ! grep -qiE 'Install Success|Identical to previous' out/install-"$host".html; then
         echo "$host: install failed (HTTP $code) — see out/install-$host.html" >&2
         $test_build && kill "$listener" 2>/dev/null

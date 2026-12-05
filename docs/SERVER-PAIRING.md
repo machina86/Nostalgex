@@ -399,5 +399,11 @@ usual library setup. This sideload tests connection and authorization while
 the managed guide client is still pending. Use an origin you administer and
 whose certificate the Roku already trusts.
 
+For an isolated development sideload, the packaging script also accepts a
+public test CA as its third argument. Only that preview can use the bundled
+CA, and it still verifies the HTTPS endpoint's identity. The Roku deployment
+script accepts `--zip /absolute/path/to/the-preview.zip` to install the
+prebuilt archive on one configured test device.
+
 References: [Roku TLS certificates](https://developer.roku.com/dev/docs/ifhttpagent)
 and [OWASP REST security](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html).

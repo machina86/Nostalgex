@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (LAN HTTPS for Roku preview testing)
+
+**Changed.** The dev web container can opt in to a separate HTTPS listener using mounted test certificate files. An isolated preview ZIP can bundle the public test CA for its configured HTTPS address, and the Roku deploy script can install that prebuilt archive on one test device.
+
+**Validation.** A Docker Desktop test stack served the live preview endpoint over IP-bound HTTPS, and the generated ZIP installed and launched on a physical Roku. Normal Plex sign-in, pairing approval and renewal still need a live run on this stack.
+
 ## 2026-12-05 (Roku pairing preview in normal setup)
 
 **Changed.** An explicitly configured test-data sideload offers a Server Sync preview after the existing Plex sign-in and before the library scan. The Roku displays a code for approval in web Settings, tests HTTPS pairing and renewal, and removes its temporary device credential. The backend requires a separate preview opt-in and trusted HTTPS ingress. Managed readiness stays gated.

@@ -11,6 +11,19 @@ sub runPairingPreview()
         m.top.status = "unavailable"
         return
     end if
+    m.previewCertificates = "common:/certs/ca-bundle.crt"
+    if m.top.useTestCa = true then
+        info = CreateObject("roAppInfo")
+        if not info.IsDev() or NxDataSpace() <> "nxtest" or origin <> info.GetValue("nx_pairing_preview_origin") then
+            m.top.status = "unavailable"
+            return
+        end if
+        m.previewCertificates = "pkg:/data/roku-preview-ca.pem"
+        if ReadAsciiFile(m.previewCertificates) = "" then
+            m.top.status = "unavailable"
+            return
+        end if
+    end if
     proof = NxPlexLoadToken()
     if not CreateObject("roRegex", "^[A-Za-z0-9._~+/-]{1,4096}={0,2}$", "").IsMatch(proof) then
         m.top.status = "proof_failed"
@@ -109,5 +122,5 @@ end function
 function NxPreviewRequest(origin as String, path as String, credential = "" as String, body = "{}" as String, timeoutMs = 5000 as Integer) as Object
     headers = { "Content-Type": "application/json" }
     if credential <> "" then headers["Authorization"] = "Bearer " + credential
-    return NxServerRequest("POST", origin + path, headers, body, timeoutMs)
+    return NxServerRequest("POST", origin + path, headers, body, timeoutMs, false, m.previewCertificates)
 end function

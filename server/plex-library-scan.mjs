@@ -1,6 +1,7 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 import { createPlexJsonClient, PlexAccessError } from './plex-client.mjs';
 import { createPlexSelectionReader } from './plex-selection.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import channelFilter from '../scripts/nostalgex-channel-filter.cjs';
 import '../scripts/nostalgex-collections.js';
 import '../scripts/nostalgex-daily-manifest.js';
@@ -49,15 +50,23 @@ function program(row, library, source, show) {
 }
 
 export function createPlexLibraryScan({ clientId, fetch }) {
-  const request = createPlexJsonClient({ clientId, fetch });
+  const request = createPlexJsonClient({ clientId, fetch, timeoutMs: 15000 });
   return async function scan({ consent, draft }, { check, append, signal }) {
     let requests = 0;
     const reader = createPlexSelectionReader({ async json(url, token) {
-      await check();
-      if (++requests > 6000) fail('index_capacity');
-      const data = await request(url, token, { signal });
-      await check();
-      return data;
+      for (let attempt = 0; ; attempt++) {
+        await check();
+        if (++requests > 6000) fail('index_capacity');
+        let data;
+        try { data = await request(url, token, { signal }); }
+        catch (error) {
+          if (attempt >= 2 || !error.retryable) throw error;
+          await delay(250 * (attempt + 1), undefined, { signal });
+          continue;
+        }
+        await check();
+        return data;
+      }
     } });
 
     for (const source of await reader.indexSources(consent)) {

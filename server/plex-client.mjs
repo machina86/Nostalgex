@@ -3,6 +3,7 @@ export class PlexAccessError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
 const fail = (code) => { throw new PlexAccessError(code); };
+const transientTransport = new Set(['ABORT_ERR', 'ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 
 // Match the existing account UUID/native-ID fallback in all trusted adapters.
 export function plexPrincipalId(account) {
@@ -11,10 +12,11 @@ export function plexPrincipalId(account) {
 }
 
 // Internal HTTP primitive. Callers own the fixed/verified URL boundary.
-export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fetch }) {
+export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fetch, timeoutMs = 5000 }) {
   return async function json(url, token, { method = 'GET', signal } = {}) {
     let reader, response, failure = 'network';
     let stage = 'media';
+    const timeout = AbortSignal.timeout(timeoutMs);
     try {
       const target = new URL(url);
       stage = ['plex.tv', 'clients.plex.tv'].includes(target.hostname)
@@ -22,7 +24,6 @@ export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fet
         : 'media';
       const headers = { Accept: 'application/json', 'X-Plex-Client-Identifier': clientId, 'X-Plex-Product': 'Nostalgex Server' };
       if (token) headers['X-Plex-Token'] = token;
-      const timeout = AbortSignal.timeout(5000);
       response = await fetcher(url, { method, headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       failure = 'authentication';
       if ([401, 403, 498].includes(response.status)) fail('provider_auth_failed');
@@ -56,10 +57,16 @@ export function createPlexJsonClient({ clientId, fetch: fetcher = globalThis.fet
       const dnsUnavailable = nativeCode === 'ENOTFOUND' || nativeCode === 'EAI_AGAIN';
       if (hostnameMismatch) failure = 'tls_hostname';
       if (dnsUnavailable) failure = 'dns';
-      const reason = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : failure;
+      const timedOut = timeout.aborted || error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      const reason = timedOut ? 'timeout' : failure;
       if (!signal?.aborted) console.warn(`Plex request failed: stage=${stage} reason=${reason} status=${response?.status ?? 0}`);
       if (hostnameMismatch) fail('provider_tls_hostname_mismatch');
       if (dnsUnavailable) fail('provider_dns_unavailable');
+      if (method === 'GET' && !signal?.aborted && (timedOut ||
+          (['network', 'body_read'].includes(failure) && transientTransport.has(nativeCode)) ||
+          (failure === 'http_status' && [502, 503, 504].includes(response?.status)))) {
+        throw Object.assign(new PlexAccessError('provider_unavailable'), { retryable: true });
+      }
       if (error instanceof PlexAccessError) throw error;
       fail('provider_unavailable');
     } finally {

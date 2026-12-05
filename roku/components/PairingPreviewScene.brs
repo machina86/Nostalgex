@@ -42,6 +42,7 @@ sub onPairingPreviewButton()
         task = CreateObject("roSGNode", "PairingPreviewTask")
         task.origin = m.pairingPreviewOrigin
         task.providerServerId = m.pairingPreviewSource
+        task.useTestCa = CreateObject("roAppInfo").GetValue("nx_pairing_preview_test_ca") = "1"
         task.ObserveField("status", "onPairingPreviewStatus")
         m.pairingPreviewTask = task
         showPairingPreviewDialog(["Verifying the selected Plex server…"], ["CANCEL TEST"])

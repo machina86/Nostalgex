@@ -47,6 +47,16 @@ mkdir -p /tmp/nostalgex
 printf '{"tunerVersion":"%s","musicLookups":false,"enrichment":%s}\n' "$version" "$enrichment" \
   > /tmp/nostalgex/config.json
 
+rm -f /tmp/nostalgex/roku-test-tls.conf
+if [ "${NOSTALGEX_ROKU_TEST_TLS:-off}" = on ]; then
+    cat > /tmp/nostalgex/roku-test-tls.conf <<'TLS'
+listen 8443 ssl;
+ssl_certificate /run/nostalgex-roku-test/server.pem;
+ssl_certificate_key /run/nostalgex-roku-test/server.key;
+ssl_protocols TLSv1.2 TLSv1.3;
+TLS
+fi
+
 # Optional backend routing. The ordinary image remains static unless explicitly on.
 # Fixed internal service name: no environment value is interpolated into nginx code.
 rm -f /tmp/nostalgex/server.conf /tmp/nostalgex/server-proxy.inc
