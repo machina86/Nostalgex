@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-04 (HTTPS device enrollment)
+
+**Changed.** The provider runtime serves pairing requests over trusted HTTPS. The TV can supply proof from its existing Plex sign-in and an administrator can review and approve its code through the existing browser session. If the TV loses its token reply, the original device code can retire that credential even after the server restarts.
+
+**Half-done.** Roku and normal web Settings still need to call the enrollment API. Protected Plex proof delivery for LAN HTTP deployments remains open. Public status continues to report setup required.
+
+**Validation.** `npm test` passed, including 64 enrollment checks. Those checks also passed in the backend image. The Docker integration suite passed 94 checks. Live Plex and physical Roku remain unverified.
+
+**Next.** Connect the Roku and Settings flows, and verify them with live Plex before enabling sync.
+
 ## 2026-12-04 (Device proof renewal)
 
 **Changed.** A scoped device can renew expired Plex proof through trusted HTTPS using its existing device credential and Plex sign-in. The server checks the current lineup and Plex library access before updating the persisted deadline. Retrying a lost renewal reply keeps the same device identity and grant.

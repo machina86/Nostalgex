@@ -123,6 +123,13 @@ export function createPairingService({ credentials, administratorAuthorization =
       return Object.freeze({ requestId: record.requestId, expiresAt: record.expiresAt, expiresMono: record.expiresMono,
         state: record.issuing ? 'issuing' : record.approving ? 'approving' : record.proof ? 'approved' : 'pending' });
     },
+    review(code, credential) {
+      admin(credential); prune();
+      const record = byHuman.get(humanKey(code));
+      if (!record || record.cancelled || !scopeCurrent(record)) fail('invalid_user_code');
+      return { label: record.label, expiresAt: record.expiresAt,
+        state: record.issuing ? 'issuing' : record.proof ? 'approved' : record.deviceProof?.verifiedUntil > now() ? 'provider_verified' : 'pending' };
+    },
     poll(code) {
       const record = device(code);
       if (!record.issuing) return manager.poll(code);

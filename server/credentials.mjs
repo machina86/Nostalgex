@@ -259,6 +259,23 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
       const receipt = state.usedPairings.find((p) => p.expiresAt > now() && p.hash === hash(deviceCode));
       return receipt ? { deviceId: receipt.deviceId, active: state.devices.some((d) => d.id === receipt.deviceId && d.expiresAt > now()) } : null;
     },
+    async recoverScopedPairing(deviceCode) {
+      if (!available()) fail('credential_store_unavailable');
+      if (typeof deviceCode !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(deviceCode)) return false;
+      const codeHash = hash(deviceCode);
+      // Unknown codes must not generate disk writes. The receipt remains a
+      // replay guard after recovery until the original pairing deadline.
+      const receipt = state.usedPairings.find(row => row.hash === codeHash && row.expiresAt > now());
+      if (!receipt) return false;
+      const issued = state.devices.find(device => device.id === receipt.deviceId);
+      if (!issued) return true;
+      if (!issued.scopeEpoch) return false;
+      return mutate(draft => {
+        if (!draft.usedPairings.some(row => row.hash === codeHash && row.deviceId === receipt.deviceId && row.expiresAt > now())) return false;
+        draft.devices = draft.devices.filter(device => device.id !== receipt.deviceId);
+        return true;
+      });
+    },
     revokeDevice(adminSecret, deviceId) {
       return mutate((draft) => {
         requireAdmin(adminSecret, draft);

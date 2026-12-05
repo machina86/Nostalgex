@@ -83,7 +83,7 @@ try {
   const status = await ask({ path: '/api/v1/status' });
   equal(status.body.server, before.body.server); equal(status.body.capabilities, []);
   equal(status.body.readiness, { state: 'setup_required', ready: false });
-  for (const path of ['/api/v1/config', '/api/v1/guide', '/api/v1/pairing', '/api/v1/admin/provider']) {
+  for (const path of ['/api/v1/config', '/api/v1/guide', '/api/v1/pairing/requests', '/api/v1/admin/provider']) {
     equal((await ask({ path })).status, 404);
   }
 

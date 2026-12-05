@@ -526,6 +526,7 @@ try {
   equal((await ask('/api/v1/guide', { method: 'POST', headers: seededHeaders })).status, 401);
   equal((await ask('/api/v1/device/renew', { method: 'POST', headers: seededHeaders })).body,
     { error: { code: 'provider_proof_requires_https' } });
+  equal((await ask('/api/v1/pairing/requests', { method: 'POST' })).body, { error: { code: 'pairing_requires_https' } });
   await runtime.close(); runtime = undefined;
   const reopened = await openProviderVault({ dataDirectory: seeded.directory, keyFile: seeded.keyFile });
   equal(reopened.getVerifiedProfile(), null); equal(reopened.readForRevalidation().grant.libraryIds, ['1']); await reopened.close();
