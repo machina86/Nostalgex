@@ -31,7 +31,7 @@ export function createBrowserGuideSessions({ canonical, clientId, fetch, localOr
       const verified = canonical.getVerifiedLineup();
       if (!verified) fail(503, 'guide_unavailable');
       prune();
-      if (verifying >= 4 || sessions.size + verifying >= 64) fail(503, 'browser_guide_busy');
+      if (verifying >= 4 || sessions.size / 2 + verifying >= 64) fail(503, 'browser_guide_busy');
       verifying++;
       try {
         let principal;
@@ -46,19 +46,21 @@ export function createBrowserGuideSessions({ canonical, clientId, fetch, localOr
         // this exact Plex account. Other Plex accounts never inherit them.
         if (!principal || !current.consent.sources.length ||
             current.consent.sources.some(({ grant }) => grant.principalId !== principal)) fail(403, 'browser_plex_access_required');
-        const token = 'nx_viewer_' + randomBytes(32).toString('base64url'), id = hash(token);
+        const token = 'nx_viewer_' + randomBytes(32).toString('base64url');
+        const editorToken = 'nx_editor_' + randomBytes(32).toString('base64url');
         const expiresAt = now() + 300;
-        const session = { id, expiresAt, origin: context.origin, scopeEpoch: current.scopeEpoch, principal };
-        sessions.set(id, session);
-        return { token, expiresAt, view: { state: 'published', configRevision: current.configRevision, scopeEpoch: current.scopeEpoch } };
+        const shared = { expiresAt, origin: context.origin, scopeEpoch: current.scopeEpoch, principal };
+        sessions.set(hash(token), { ...shared, role: 'viewer' });
+        sessions.set(hash(editorToken), { ...shared, role: 'editor' });
+        return { token, editorToken, expiresAt, view: { state: 'published', configRevision: current.configRevision, scopeEpoch: current.scopeEpoch } };
       } finally { verifying--; }
     },
-    lookup(context, token) {
+    lookup(context, token, role = 'viewer') {
       requireTransport(context);
       prune();
       const id = hash(token), session = sessions.get(id);
-      if (!session || session.origin !== context.origin) fail(401, 'browser_guide_session_required');
-      return { ...session, isCurrent: () => sessions.get(id) === session && session.expiresAt > now() };
+      if (!session || session.role !== role || session.origin !== context.origin) fail(401, 'browser_guide_session_required');
+      return { ...session, id, isCurrent: () => sessions.get(id) === session && session.expiresAt > now() };
     },
   };
 }

@@ -59,14 +59,17 @@ The web tuner loads artwork directly from the Plex server associated with
 each airing. Channel Bundles shows how many channels from each bundle are in
 the shared guide window.
 
-With an administrator session active, channel, bundle, collection and
-scheduling edits in web Settings publish automatically with Server Sync
-enabled. Edits carry the current lineup
-revision so simultaneous edits cannot silently overwrite each other.
+Channel, bundle, collection and scheduling edits in web Settings publish
+automatically with Server Sync enabled. On HTTPS and loopback HTTP, the
+publishing Plex account can make these edits with its existing sign-in.
+The browser uses a separate, short-lived editor bearer to read and update
+the lineup. Edits carry the current lineup revision so simultaneous
+edits cannot silently overwrite each other.
 The server reuses its existing Plex index when the edit leaves the
 authorized libraries and indexed collections intact. To change which Plex
 libraries are shared, use **Update Sync Lineup** to complete the Plex
-authorization step.
+authorization step. Server Sync setup, library consent, device approval and
+disablement still use the administrator session.
 
 ### Renew device proof over HTTPS
 

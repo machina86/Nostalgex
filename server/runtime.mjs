@@ -142,7 +142,7 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         lineupMaintenance = createProviderMaintenance({ vault: canonical.verificationStorage, revalidator: lineupRevalidator });
         void lineupMaintenance.start();
         lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging, canonical, lineupConsent,
-          maintenance: lineupMaintenance, libraryIndex, channelSchedule });
+          maintenance: lineupMaintenance, libraryIndex, channelSchedule, browserSessions });
         setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance, lineupConsent });
       }
       handler = (request, response) => {

@@ -34,7 +34,7 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered;
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
   let approvalPolls = 0, verificationAttempts = 0;
-  let viewerToken;
+  let viewerToken, editorToken;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
     configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444',
     updatedRevision: '55555555-5555-4555-8555-555555555555' };
@@ -70,10 +70,19 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       const reply = (status, json) => route.fulfill({ status, json });
       if (path === 'guide-session' && viewerProof && headers.authorization === 'Bearer ' + viewerProof) {
         viewerToken = 'nx_viewer_' + 'v'.repeat(43);
-        return reply(200, { view: saved, token: viewerToken });
+        editorToken = 'nx_editor_' + 'e'.repeat(43);
+        return reply(200, { view: saved, token: viewerToken, editorToken });
       }
       if (path === 'guide' && viewerToken && headers.authorization === 'Bearer ' + viewerToken) {
         return reply(200, guidePage(body));
+      }
+      if (editorToken && headers.authorization === 'Bearer ' + editorToken) {
+        if (path === 'lineup/editor' && publishedDraft) return reply(200, { ...saved, draft: publishedDraft });
+        if (path === 'lineup/update' && saved.state === 'published') {
+          if (body.configRevision !== saved.configRevision || body.scopeEpoch !== saved.scopeEpoch) return reply(409, fail('lineup_revision_conflict'));
+          saved = { ...saved, configRevision: ids.updatedRevision };
+          return reply(200, saved);
+        }
       }
       return reply(401, fail('browser_guide_session_required'));
     }
@@ -161,7 +170,7 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   if (!viewerProof) await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
   return { context, page, paths, errors, providerReady: value => { providerVerified = value; },
     ids,
-    expireViewer: () => { viewerToken = undefined; },
+    expireViewer: () => { viewerToken = editorToken = undefined; },
     expireSession: () => { authenticated = false; }, holdApproval(wait, entered) { pauseApproval = wait; approvalEntered = entered; } };
 }
 
@@ -392,7 +401,7 @@ try {
   await viewer.page.evaluate(() => refreshSharedGuide(sharedTuner));
   equal(viewer.paths.filter(row => row.path === 'guide-session').map(row => row.headers.authorization),
     ['Bearer ' + viewerProof, 'Bearer ' + viewerProof]);
-  equal(viewer.paths.filter(row => !['guide-session', 'session/restore'].includes(row.path)).every(row => row.path === 'guide' &&
+  equal(viewer.paths.filter(row => row.path === 'guide').every(row =>
     row.headers.authorization?.startsWith('Bearer nx_viewer_') && !row.headers.cookie && !row.headers['x-nostalgex-csrf']), true);
   equal(await viewer.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).count(), 1);
   const displays = await viewer.page.evaluate(() => {
@@ -413,6 +422,20 @@ try {
   equal(displays.unrelated, []);
   equal(displays.count.includes('1/2 CHANNELS ON AIR'), true);
   equal(displays.missing, '');
+  await viewer.page.waitForFunction(revision => sharedTuner.editRevision === revision, viewer.ids.configRevision);
+  viewer.expireViewer();
+  await viewer.page.evaluate(snapshot => {
+    capturePlexLineupDraft = async () => ({ ...snapshot, lineup: { ...snapshot.lineup, schedule: {
+      ...snapshot.lineup.schedule, watershed: watershedOn(),
+    } } });
+    toggleWatershed();
+  }, publishedDraft);
+  await viewer.page.locator('#grid-body').getByText('Updated program', { exact: true }).waitFor({ state: 'attached' });
+  const editorRequests = viewer.paths.filter(row => ['lineup/editor', 'lineup/update'].includes(row.path));
+  equal(editorRequests.every(row => row.headers.authorization?.startsWith('Bearer nx_editor_') &&
+    !row.headers.cookie && !row.headers['x-nostalgex-csrf']), true);
+  equal(editorRequests.filter(row => row.path === 'lineup/update').at(-1).body.draft.lineup.schedule.watershed, true);
+  equal(viewer.paths.some(row => row.path.startsWith('session') || row.path === 'lineup/current'), false);
   equal(viewer.errors, []);
   await viewer.context.close();
   const attached = await fixture({ existingSession: true, publishedDraft });

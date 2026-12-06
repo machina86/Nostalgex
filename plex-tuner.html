@@ -6747,12 +6747,11 @@
     if (view && !state.saving) state.view = view;
     if (read) {
       const wasAuthorized = Boolean(state.viewer || state.read);
-      const wasEditing = Boolean(state.read);
       if (viewing) state.viewer = read;
       else state.read = read;
       if (!state.snapshot || changed || !wasAuthorized) void refreshSharedGuide(state);
-      if (state.read && state.view?.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
-      if (!viewing && !wasEditing && state.editVersion > state.publishedEditVersion) queueSharedLineupEdit(false);
+      if (state.view && state.view.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
+      if (!wasAuthorized && state.editVersion > state.publishedEditVersion) queueSharedLineupEdit(false);
       if (!viewing && !state.viewer) void attachBrowserGuide(state);
     } else {
       state.message = 'Sign in under Server Sync in Settings to load the shared guide.';
@@ -6762,21 +6761,22 @@
   }
 
   async function loadPublishedEditor(state) {
-    if (!state.read || !state.view || state.loadingEditor || state.editBlocked) return;
+    const read = state.viewer || state.read;
+    if (!read || !state.view || state.loadingEditor || state.editBlocked) return;
     if (state.editVersion !== state.publishedEditVersion) {
       state.editBlocked = true;
-      state.editMessage = 'Review your channel changes before using Update Sync Lineup in Settings.';
+      state.editMessage = 'Reload the shared lineup, then apply your changes again.';
       showSharedGuideStatus();
       return;
     }
     state.loadingEditor = true;
     const edit = state.editVersion;
     try {
-      const { configRevision, draft } = await state.read('lineup/editor', state.controller.signal);
+      const { configRevision, draft } = await read('lineup/editor', state.controller.signal);
       if (state !== sharedTuner || configRevision !== state.view.configRevision || configRevision === state.editRevision) return;
       if (edit !== state.editVersion) {
         state.editBlocked = true;
-        state.editMessage = 'Review your channel changes before using Update Sync Lineup in Settings.';
+        state.editMessage = 'Reload the shared lineup, then apply your changes again.';
         return;
       }
       const policy = draft.lineup;
@@ -6808,10 +6808,11 @@
       updateWatershedControls();
       applyBundleFilter();
       state.editRevision = configRevision;
+      state.editMessage = '';
       renderConfig();
       if (configVisible && configTab === 'bundles') renderBundleList();
     } catch (error) {
-      if (state === sharedTuner) state.editMessage = 'The published channel settings are unavailable. Reopen Server Sync to retry.';
+      if (state === sharedTuner) state.editMessage = 'The published channel settings are temporarily unavailable.';
     } finally {
       state.loadingEditor = false;
       if (state === sharedTuner) showSharedGuideStatus();
@@ -6842,6 +6843,7 @@
       });
       const previous = state.snapshot?.channels;
       state.snapshot = snapshot;
+      if (state.view?.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
       if (configVisible && configTab === 'bundles' &&
           (previous?.length !== snapshot.channels.length || previous.some((channel, i) => channel.id !== snapshot.channels[i].id))) {
         renderBundleList();
@@ -6902,25 +6904,30 @@
     }
   }
 
-  function queueSharedLineupEdit(changed = true) {
+  function queueSharedLineupEdit(changed = true, delay = 450) {
     const state = sharedTuner;
     if (!state) return;
-    if (changed) state.editVersion++;
+    if (changed) {
+      state.editVersion++;
+      state.editRetries = 0;
+    }
     clearTimeout(state.editTimer);
     if (state.saving || state.editBlocked || state.loadingEditor) return;
-    state.editTimer = setTimeout(() => void publishSharedLineupEdit(state), 450);
+    state.editTimer = setTimeout(() => void publishSharedLineupEdit(state), delay);
   }
 
   async function publishSharedLineupEdit(state) {
     if (state !== sharedTuner || state.saving || state.editVersion === state.publishedEditVersion) return;
-    if (!state.read || !state.view) {
-      state.editMessage = 'Sign in under Server Sync in Settings to publish your changes.';
+    const read = state.viewer || state.read;
+    if (!read || !state.view) {
+      state.editMessage = state.viewer ? 'The shared lineup is still loading. Reload before applying changes.' :
+        'Sign in under Server Sync in Settings to publish your changes.';
       showSharedGuideStatus();
       return;
     }
     if (state.view.configRevision !== state.editRevision) {
       state.editBlocked = true;
-      state.editMessage = 'Review your channel changes before using Update Sync Lineup in Settings.';
+      state.editMessage = 'Reload the shared lineup, then apply your changes again.';
       showSharedGuideStatus();
       return;
     }
@@ -6928,11 +6935,12 @@
     const edit = state.editVersion;
     state.editMessage = 'Publishing lineup changes…';
     showSharedGuideStatus();
+    let retryDelay = 450;
     try {
       const draft = await capturePlexLineupDraft();
       if (state !== sharedTuner || edit !== state.editVersion) return;
       const { configRevision, scopeEpoch } = state.view;
-      const updated = await state.read('lineup/update', state.controller.signal, { configRevision, scopeEpoch, draft });
+      const updated = await read('lineup/update', state.controller.signal, { configRevision, scopeEpoch, draft });
       if (state !== sharedTuner) return;
       state.view = updated;
       state.editRevision = updated.configRevision;
@@ -6942,7 +6950,17 @@
       if (updated.configRevision !== configRevision) void refreshSharedGuide(state);
     } catch (error) {
       if (state !== sharedTuner || edit !== state.editVersion) return;
-      if (error.status === 401 || error.code === 'csrf_required') {
+      if ((error.code === 'browser_lineup_verification_required' || error.code === 'guide_unavailable') && state.editRetries < 5) {
+        state.editRetries++;
+        retryDelay = 2000;
+        state.editMessage = 'Waiting for the server to verify Plex access…';
+      } else if (error.code === 'browser_plex_access_required') {
+        state.editBlocked = true;
+        state.editMessage = 'Reconnect your Plex account to publish lineup changes.';
+      } else if (error.code === 'browser_lineup_access_required' || error.view) {
+        state.editBlocked = true;
+        state.editMessage = 'The shared lineup authorization changed. Reload the guide, then apply your changes again.';
+      } else if (read === state.read && (error.status === 401 || error.code === 'csrf_required')) {
         state.read = undefined;
         state.editMessage = 'Sign in under Server Sync in Settings to publish your changes.';
       } else if (error.code === 'lineup_scope_requires_consent') {
@@ -6950,16 +6968,18 @@
         state.editMessage = 'Plex libraries changed. Use Update Sync Lineup in Settings to authorize them.';
       } else if (error.code === 'lineup_revision_conflict') {
         state.editBlocked = true;
-        state.editMessage = 'The published lineup changed elsewhere. Review your settings before using Update Sync Lineup.';
+        state.editMessage = 'The shared lineup changed in another session. Reload the guide, then apply your changes again.';
       } else if (error.message !== 'lineup_selection_changed') {
         state.editBlocked = true;
-        state.editMessage = 'Lineup changes could not be published. Use Update Sync Lineup in Settings to retry.';
+        state.editMessage = 'Lineup changes could not be published. Reload the guide, then apply your changes again.';
       }
     } finally {
       state.saving = false;
       if (state === sharedTuner) {
         showSharedGuideStatus();
-        if (state.read && !state.editBlocked && state.editVersion !== state.publishedEditVersion) queueSharedLineupEdit(false);
+        if ((state.viewer || state.read) && !state.editBlocked && state.editVersion !== state.publishedEditVersion) {
+          queueSharedLineupEdit(false, retryDelay);
+        }
       }
     }
   }
@@ -6979,16 +6999,6 @@
     finally { state.attachingViewer = false; }
   }
 
-  async function restorePublishedEditor(state) {
-    try {
-      const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(8000)]);
-      const read = await NostalgexPairingSettings.restoreEditor(signal);
-      if (!read || state !== sharedTuner || state.read) return;
-      const view = await read('lineup/current', signal);
-      if (state === sharedTuner && !state.read && view.state === 'published') showSharedGuide(view, read);
-    } catch (error) { /* Viewer access is independent of the editor session. */ }
-  }
-
   async function restoreSharedGuide() {
     if (mediaBackend !== 'plex' || !plexConnected || isDemoMode || pageMeta('nostalgex-build') !== 'selfhost') return false;
     if (sharedTuner) return true;
@@ -6998,9 +7008,7 @@
     try {
       const view = await read('lineup/current', AbortSignal.timeout(8000));
       if (!plexConnected || plexToken !== account) return true;
-      const shown = showSharedGuide(view, read, true, false, true);
-      if (shown) void restorePublishedEditor(sharedTuner);
-      return shown;
+      return showSharedGuide(view, read, true, false, true);
     } catch (error) {
       if (!plexConnected || plexToken !== account) return true;
       if (error.status >= 500 || error.status === undefined) {

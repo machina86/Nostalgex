@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Publish routine lineup edits with the existing Plex sign-in)
+
+**Changed.** The publishing Plex account can change channels, bundles, collections and scheduling from the normal web tuner. The server issues a short-lived editor bearer alongside the read-only guide bearer and checks the current Plex scope before saving. Revision checks and explicit consent for library changes still apply.
+
+**Validation.** Full `npm test` passed, with 321 provider setup checks. Chromium and Firefox each passed 98 Settings checks, including routine publishing with no administrator cookie. A bundle added in web Settings without an administrator prompt appeared on the paired physical Roku.
+
 ## 2026-12-05 (Restore artwork and local settings in the shared guide)
 
 **Changed.** The web guide uses each airing's Plex item and server IDs to load its artwork. Channel Bundles counts channels in the published guide window. The shared Roku guide restores Settings in the header and bundle sidebar. It opens Playback & Picture and leaves lineup and library controls with the web app. Pressing the remote's asterisk from the guide still opens Server Sync.

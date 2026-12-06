@@ -20,13 +20,6 @@
     return (path, signal, body) => request(path, signal, body, csrf);
   }
 
-  async function restoreEditor(signal) {
-    const session = await request('session/restore', signal);
-    if (session.role === 'admin' && /^nx_csrf_[A-Za-z0-9_-]{43}$/.test(session.csrfToken)) {
-      return authorizedGuide(session.csrfToken);
-    }
-  }
-
   function viewerGuide(accountToken) {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
     if (!accountToken || !(global.location.protocol === 'https:' || (global.location.protocol === 'http:' && local)) ||
@@ -35,7 +28,7 @@
     async function viewerRequest(path, credential, body, signal) {
       const response = await global.fetch('/api/v1/browser/' + path, { method: 'POST', mode: 'same-origin', credentials: 'omit',
         cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
+        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Authorization: 'Bearer ' + credential },
         body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       });
       const result = await response.json().catch(() => null);
@@ -44,6 +37,7 @@
       return result;
     }
     return async function read(path, signal, body) {
+      const editing = path === 'lineup/editor' || path === 'lineup/update';
       for (let attempt = 0; attempt < 2; attempt++) {
         if (!session || (!body?.cursor && performance.now() >= expiresAt)) {
           session = await viewerRequest('guide-session', accountToken, {}, signal);
@@ -55,12 +49,14 @@
         }
         if (path === 'lineup/current') return { ...session.view };
         if (!session.token) throw Object.assign(new Error(), { view: session.view });
+        const token = editing ? session.editorToken : session.token;
+        if (editing && !/^nx_editor_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid lineup editor session');
         try {
-          const page = await viewerRequest('guide', session.token, body, signal);
-          session.view.configRevision = page.configRevision;
-          return page;
+          const result = await viewerRequest(editing ? path : 'guide', token, body, signal);
+          session.view.configRevision = result.configRevision;
+          return result;
         } catch (error) {
-          if (error.status !== 401 && error.code !== 'guide_access_required') throw error;
+          if (error.code !== 'browser_guide_session_required' && error.code !== 'guide_access_required') throw error;
           session = undefined;
           if (attempt > 0) throw error;
         }
@@ -411,7 +407,6 @@
       return settings?.show(capture, update);
     },
     viewerGuide,
-    restoreEditor,
     updated(view) { settings?.updated(view); },
     returned() {
       if (global.location.hash !== '#sync-plex-return' ||

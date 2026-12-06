@@ -59,8 +59,8 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
   const isAvailable = () => !failed && !closing;
   const available = () => { if (failed || closing) throw unavailable(); };
   const isGeneration = generation => isAvailable() && !replacing && !!state?.consent && !catalogMismatch && state.scopeEpoch === generation;
-  function currentVerification() {
-    return !writing && confirmed && isGeneration(confirmed.generation) && now() >= confirmed.verifiedAt &&
+  function currentVerification(duringWrite = false) {
+    return (!writing || duringWrite) && confirmed && isGeneration(confirmed.generation) && now() >= confirmed.verifiedAt &&
       now() < confirmed.verifiedUntil && monotonicNow() >= confirmed.verifiedMono && monotonicNow() < confirmed.expiresMono;
   }
   function base() {
@@ -181,6 +181,12 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
     invalidateVerification(generation) { if (confirmed?.generation === generation) confirmed = undefined; },
   };
   return { base, indexBase, status, publish, updateLineup, verificationStorage,
+    isVerifiedPublisher(scopeEpoch, principal) {
+      // The write's final authorization check runs immediately before the
+      // rename. Ordinary readers still wait for the committed generation.
+      return !!currentVerification(true) && state.scopeEpoch === scopeEpoch &&
+        confirmed.consent.sources.every(({ grant }) => grant.principalId === principal);
+    },
     editor() {
       available();
       if (!state?.consent || catalogMismatch) throw new LineupDraftError('lineup_not_configured', 409);

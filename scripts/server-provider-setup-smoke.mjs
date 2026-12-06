@@ -99,7 +99,8 @@ async function fixture() {
       const path = new URL(url).pathname;
       if (path === '/api/v2/pins') return response({ id: 7, code: 'FixtureStrongCode', expiresIn: 900 });
       if (path === '/api/v2/pins/7') return response({ id: 7, code: 'FixtureStrongCode', authToken: 'fixture-account-token' });
-      if (path === '/api/v2/user') return response({ uuid: f.mode === 'principal' ? 'other-principal' : 'principal-fixture' });
+      if (path === '/api/v2/user') return response({ uuid: f.mode === 'principal' ||
+        options.headers['X-Plex-Token'] === 'fixture-other-editor-proof' ? 'other-principal' : 'principal-fixture' });
       if (path === '/api/v2/resources') {
         const resource = { name: 'Fixture media', clientIdentifier: 'server-fixture', provides: 'server', accessToken: 'fixture-resource-token',
           connections: f.mode === 'origin' ? [{ uri: 'https://other.example.test' }] : [{ uri: media }, { uri: media + '/' },
@@ -294,6 +295,8 @@ try {
   async function ask(path, headers = {}, body, method = 'POST') {
     return new Promise((resolve, reject) => {
       const req = request({ host: '127.0.0.1', port: runtime.server.address().port, path, method, agent: false,
+        // The editor and administrator model separate ingress peers.
+        localAddress: headers.Host === 'localhost:8080' ? '127.0.0.2' : '127.0.0.1',
         headers: { Host: 'nostalgex.example.test:8080', Origin: origin, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
         let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(text), text }));
@@ -355,8 +358,9 @@ try {
 
   const consentWeb = await fixture(); useLineupProvider(consentWeb);
   await consentWeb.setup.close(); consentWeb.sessions.close(); await consentWeb.vault.close(); await consentWeb.credentials.close();
+  const loopback = { Host: 'localhost:8080', Origin: 'http://localhost:8080' };
   const consentEnv = { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
-    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin]), NOSTALGEX_PROVIDER_MODE: 'on',
+    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, loopback.Origin]), NOSTALGEX_PROVIDER_MODE: 'on',
     NOSTALGEX_PROVIDER_KEY_FILE: consentWeb.keyFile };
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
   runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
@@ -440,15 +444,34 @@ try {
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, { ...stageBody, expectedRevision: published.body.configRevision })).status, 201);
   equal((await ask('/api/v1/admin/lineup/revalidate', afterRestart)).status, 429);
   const updatePath = '/api/v1/admin/lineup/update';
+  const browserSession = '/api/v1/browser/guide-session', browserEditor = '/api/v1/browser/lineup/editor';
+  const browserUpdate = '/api/v1/browser/lineup/update';
+  const signedBrowser = (proof, headers = loopback) => ask(browserSession, { ...headers, Authorization: 'Bearer ' + proof }, {});
+  equal((await signedBrowser('fixture-other-editor-proof')).body.error.code, 'browser_plex_access_required');
+  const browser = await signedBrowser('fixture-account-token');
+  equal(browser.status, 200);
+  equal(browser.headers['set-cookie'], undefined);
+  const writeHeaders = { ...loopback, Authorization: 'Bearer ' + browser.body.editorToken };
+  const viewHeaders = { ...loopback, Authorization: 'Bearer ' + browser.body.token };
   const policyEdit = { configRevision: published.body.configRevision, scopeEpoch: published.body.scopeEpoch,
     draft: structuredClone(collectionDraft.draft) };
   policyEdit.draft.lineup.schedule.episodeOrder = policyEdit.draft.lineup.schedule.episodeOrder === 'classic' ? 'shuffle' : 'classic';
   const expanded = structuredClone(policyEdit);
   expanded.draft.sources[0].libraryIds.push('new-library');
-  equal((await ask(updatePath, afterRestart, expanded)).body.error.code, 'lineup_scope_requires_consent');
+  equal((await ask(browserUpdate, writeHeaders, expanded)).body.error.code, 'lineup_scope_requires_consent');
   equal((await ask(updatePath, { Cookie: afterRestart.Cookie }, policyEdit)).status, 403);
+  equal((await ask(browserUpdate, viewHeaders, policyEdit)).status, 401);
+  equal((await ask(browserUpdate, { ...writeHeaders, Host: 'nostalgex.example.test:8080', Origin: origin }, policyEdit)).status, 403);
+  equal((await ask('/api/v1/admin/lineup/disable', writeHeaders, {
+    configRevision: policyEdit.configRevision, scopeEpoch: policyEdit.scopeEpoch, confirm: true,
+  })).status, 400);
+  equal((await ask('/api/v1/admin/lineup/editor', writeHeaders)).status, 400);
+  const beforeEdit = await ask(browserEditor, writeHeaders);
+  equal(beforeEdit.body.scopeEpoch, policyEdit.scopeEpoch);
+  equal(beforeEdit.body.configRevision, policyEdit.configRevision);
+  equal(beforeEdit.text.includes('fixture-account-token'), false);
   const updateCalls = consentWeb.calls.length;
-  const updated = await ask(updatePath, afterRestart, policyEdit);
+  const updated = await ask(browserUpdate, writeHeaders, policyEdit);
   equal(updated.status, 200);
   equal(updated.body.scopeEpoch, policyEdit.scopeEpoch);
   equal(updated.body.configRevision === policyEdit.configRevision, false);
@@ -461,6 +484,7 @@ try {
     if ((await ask(currentPath, afterRestart)).body.verificationState === 'verified') break;
     await delay(25);
   }
+  equal((await ask(browserUpdate, writeHeaders, policyEdit)).body.error.code, 'lineup_revision_conflict');
   equal((await ask(indexPath, afterRestart)).body, indexed);
   equal(consentWeb.calls.slice(updateCalls).some(c => new URL(c.url).pathname.endsWith('/all')), false);
   const disablePath = '/api/v1/admin/lineup/disable';
@@ -468,6 +492,7 @@ try {
   equal((await ask(disablePath, { Cookie: afterRestart.Cookie }, disable)).status, 403);
   const disabled = await ask(disablePath, afterRestart, disable);
   equal(disabled.status, 200); equal(disabled.body.state, 'disabled'); equal(disabled.body.scopeEpoch === disable.scopeEpoch, false);
+  equal((await ask(browserEditor, writeHeaders)).body.error.code, 'browser_lineup_access_required');
   equal((await ask(disablePath, afterRestart, disable)).status, 409);
   equal((await ask(currentPath, afterRestart)).body, disabled.body);
   equal((await ask(indexPath, afterRestart)).body, { state: 'verification_required' });
