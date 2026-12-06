@@ -26,6 +26,7 @@ import { createPlexLibraryScan, plexGuidePlaybackReference } from './plex-librar
 import { openChannelSchedule } from './channel-schedule.mjs';
 import { createGuideReader } from './guide-reader.mjs';
 import { createGuideHandler } from './guide-http.mjs';
+import { createBrowserGuideSessions } from './browser-guide-sessions.mjs';
 import { createPlexPairingAdapters } from './plex-pairing.mjs';
 import { createDeviceRenewalHandler } from './device-renewal-http.mjs';
 import { createPairingHandler } from './pairing-http.mjs';
@@ -54,10 +55,13 @@ export function readRuntimeConfiguration(env = process.env) {
       || typeof dataDirectory !== 'string') throw new Error('Invalid runtime configuration');
   let ingress = null;
   let hasHttpsOrigin = false;
+  const browserLocalOrigin = env.NOSTALGEX_BROWSER_LOOPBACK_ORIGIN || undefined;
   if (flag(env.NOSTALGEX_ADMIN_MODE)) {
     const origins = list(env.NOSTALGEX_SERVER_ORIGINS);
     const trustedProxyAddresses = list(env.NOSTALGEX_TRUSTED_PROXY_ADDRESSES || '[]');
     const allowLanHttp = flag(env.NOSTALGEX_ALLOW_LAN_HTTP);
+    if (browserLocalOrigin && (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(browserLocalOrigin) ||
+        !origins.includes(browserLocalOrigin))) throw new Error('Browser guide loopback origin must match configured ingress');
     ingress = createIngressPolicy({ origins, trustedProxyAddresses, allowLanHttp });
     hasHttpsOrigin = origins.some((value) => value.toLowerCase().startsWith('https:'));
     // This process serves HTTP only. HTTPS must be attested by an explicitly
@@ -74,7 +78,7 @@ export function readRuntimeConfiguration(env = process.env) {
   }
   const rokuPairingPreview = flag(env.NOSTALGEX_ROKU_PAIRING_PREVIEW);
   if (rokuPairingPreview && (!provider || !hasHttpsOrigin)) throw new Error('Roku pairing preview requires Plex and HTTPS ingress');
-  return { dataDirectory, name, ingress, provider, rokuPairingPreview };
+  return { dataDirectory, name, ingress, provider, rokuPairingPreview, browserLocalOrigin };
 }
 
 export async function createServerRuntime({ env = process.env, fetch = createPlexFetch() } = {}) {
@@ -129,7 +133,8 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
           onAccessFailure: () => lineupMaintenance.configurationInvalidated(), onReady: () => { void channelSchedule.update(); } });
         channelSchedule = await openChannelSchedule({ dataDirectory: config.dataDirectory, canonical, libraryIndex });
         readGuide = createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference: provider.guidePlaybackReference });
-        guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide, sessions, administratorAuthorization });
+        const browserSessions = createBrowserGuideSessions({ canonical, clientId, fetch, localOrigin: config.browserLocalOrigin });
+        guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions });
         const lineupRevalidator = provider.lineupRevalidator({ credentials, canonical, clientId, fetch, onVerified: () => {
           void libraryIndex.update();
           void channelSchedule.update();

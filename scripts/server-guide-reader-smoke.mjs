@@ -10,6 +10,7 @@ import { openChannelSchedule } from '../server/channel-schedule.mjs';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
 import { createGuideReader } from '../server/guide-reader.mjs';
 import { createGuideHandler } from '../server/guide-http.mjs';
+import { createBrowserGuideSessions } from '../server/browser-guide-sessions.mjs';
 import { createAdminSessions } from '../server/admin-sessions.mjs';
 import { createAdministratorAuthorizer } from '../server/admin-authorization.mjs';
 import { createIngressPolicy } from '../server/ingress.mjs';
@@ -51,6 +52,7 @@ const items = [
 ];
 const canonical = {
   base: () => ({ ...scope }),
+  status: () => ({ state: 'published', ...scope }),
   isVerifiedLineup: expected => confirmed && expected.scopeEpoch === scope.scopeEpoch && expected.configRevision === scope.configRevision,
   getVerifiedLineup: () => confirmed ? { ...scope, draft, verifiedUntil: time() + 90,
     consent: { accountToken: 'internal-account-secret', sources } } : null,
@@ -194,8 +196,18 @@ try {
   const origin = 'http://127.0.0.1:' + server.address().port;
   const sessions = createAdminSessions({ credentials: store });
   const administratorAuthorization = createAdministratorAuthorizer({ credentials: store, sessions });
-  handle = createGuideHandler({ ingress: createIngressPolicy({ origins: [origin], allowLanHttp: true }), credentials: store,
-    readGuide: guide, sessions, administratorAuthorization });
+  const viewerOptions = { canonical, clientId: 'fixture-browser', now: time, fetch: async (url, options) => {
+    equal(url, 'https://plex.tv/api/v2/user');
+    equal(options.redirect, 'error');
+    const proof = options.headers['X-Plex-Token'];
+    if (proof === 'fixture-invalid') return new Response(null, { status: 401 });
+    return Response.json({ uuid: proof === 'fixture-owner' ? 'fixture-principal' : 'fixture-other' });
+  } };
+  const mountGuide = browserSessions => createGuideHandler({
+    ingress: createIngressPolicy({ origins: [origin], allowLanHttp: true }), credentials: store, readGuide: guide,
+    sessions, administratorAuthorization, browserSessions });
+  const viewerSessions = createBrowserGuideSessions(viewerOptions);
+  handle = mountGuide(viewerSessions);
   const ask = (token, body = dense, { path = '/api/v1/guide', method = 'POST', headers } = {}) => fetch(origin + path, {
     method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }), ...headers },
     body: method === 'POST' ? JSON.stringify(body) : undefined,
@@ -218,6 +230,23 @@ try {
   equal((await ask(first.token, { ...automatic, allChannels: true })).status, 200);
 
   const adminPath = { path: '/api/v1/admin/guide' };
+  const viewerPath = path => ({ path: '/api/v1/browser/' + path, headers: { Origin: origin } });
+  const connectViewer = token => ask(token, {}, viewerPath('guide-session'));
+  const readViewer = (token, body) => ask(token, body, viewerPath('guide'));
+  await rejects(() => viewerSessions.start({ origin: 'http://192.168.1.2', remoteAddress: '192.168.1.1',
+    encrypted: false }, 'fixture-owner'), 'browser_guide_requires_secure_origin');
+  equal((await connectViewer(null)).status, 401);
+  equal((await connectViewer('fixture-invalid')).status, 401);
+  equal((await connectViewer('fixture-stranger')).status, 403);
+  equal((await readViewer('fixture-owner', dense)).status, 401);
+  const signed = await connectViewer('fixture-owner');
+  equal(signed.status, 200);
+  equal(signed.headers.get('cache-control'), 'no-store');
+  const viewer = await signed.json();
+  equal(viewer.view, { state: 'published', ...scope });
+  equal((await ask(viewer.token, dense, { ...adminPath, headers: { Origin: origin } })).status, 400);
+  equal((await ask(viewer.token)).status, 401);
+
   const browser = sessions.start({ administratorSecret: admin, origin, encrypted: false });
   const browserHeaders = { Origin: origin, Cookie: 'nostalgex_admin=' + browser.sessionToken, 'X-Nostalgex-CSRF': browser.csrfToken };
   equal((await ask(null, dense, { ...adminPath, headers: { Origin: origin } })).status, 401);
@@ -232,6 +261,13 @@ try {
   equal(web.headers.get('cache-control'), 'no-store');
   equal(roku.airings.length > 0, true);
   equal(await web.json(), roku);
+  const ownerGuide = await readViewer(viewer.token, sameChannel);
+  equal(ownerGuide.status, 200);
+  equal((await ownerGuide.json()).airings, roku.airings);
+  handle = mountGuide(createBrowserGuideSessions(viewerOptions));
+  equal((await readViewer(viewer.token, sameChannel)).status, 401);
+  const reconnected = await (await connectViewer('fixture-owner')).json();
+  equal((await (await readViewer(reconnected.token, sameChannel)).json()).airings, roku.airings);
   const widerWeb = await (await browserRead(dense)).json();
   equal(JSON.stringify(widerWeb).match(/secret|https:|fixture-principal/), null);
   equal(typeof widerWeb.nextCursor, 'string');
@@ -241,6 +277,7 @@ try {
   equal((await ask(null, { ...dense, cursor: widerWeb.nextCursor }, { ...adminPath, headers: { Origin: origin,
     Cookie: 'nostalgex_admin=' + anotherBrowser.sessionToken, 'X-Nostalgex-CSRF': anotherBrowser.csrfToken } })).status, 409);
   confirmed = false;
+  equal((await readViewer(reconnected.token, sameChannel)).status, 403);
   equal((await browserRead(dense)).status, 403);
   confirmed = true;
   sessions.logout({ ...browser, origin, encrypted: false });

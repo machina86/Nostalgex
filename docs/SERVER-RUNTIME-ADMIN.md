@@ -25,6 +25,7 @@ The process reads these settings at startup:
 | `NOSTALGEX_SERVER_ORIGINS` | Required with administration: JSON array of one to sixteen exact public origins including port where needed, for example `["http://nostalgex.example.test:8080"]`. No paths, credentials or wildcards. |
 | `NOSTALGEX_TRUSTED_PROXY_ADDRESSES` | JSON array of exact trusted single-hop IPs, default `[]` for a direct connection. No subnet or automatic Docker trust. |
 | `NOSTALGEX_ALLOW_LAN_HTTP` | Defaults to `off`; exactly `on` explicitly permits private effective HTTP peers. Any configured HTTP origin requires this opt-in. |
+| `NOSTALGEX_BROWSER_LOOPBACK_ORIGIN` | Optional exact loopback HTTP origin from `NOSTALGEX_SERVER_ORIGINS`, for a host-loopback-only listener behind a Docker proxy. This lets the browser use its existing Plex sign-in for guide reads when Docker presents a non-loopback peer address. |
 
 All enabled ingress settings are validated before stores are opened. Invalid
 configuration fails startup with a generic operational error; values and raw

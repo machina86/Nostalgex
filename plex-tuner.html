@@ -3544,6 +3544,7 @@
   @media (prefers-reduced-motion: reduce) { .cfg-sync-spinner { animation: none; } }
   .cfg-sync-approval-status { flex-basis: 100%; }
   .guide-source { padding: 6px 12px; color: var(--cyan); font-size: var(--fs-desc); }
+  .guide-source:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 
   .sleep-chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .sleep-chip, .nx-btn, .nx-close {
@@ -4288,7 +4289,10 @@
 
   <!-- PREVUE-STYLE GRID GUIDE -->
   <div class="guide-grid" id="guide-grid">
-    <div class="guide-source" id="guide-source" role="status" hidden></div>
+    <div class="guide-source" id="guide-source-bar" hidden>
+      <span id="guide-source" role="status"></span>
+      <button type="button" class="nx-btn" id="guide-sync-settings" onclick="showConfig('server')" hidden>OPEN SERVER SYNC SETTINGS</button>
+    </div>
     <div class="grid-header">
       <div class="grid-channel-col">CHANNEL</div>
       <div class="grid-time-slots" id="grid-time-slots"></div>
@@ -6327,7 +6331,7 @@
 
     // Wire up connect buttons
     document.getElementById('plex-connect-btn').addEventListener('click', startPlexAuth);
-    document.getElementById('plex-empty-settings-btn').addEventListener('click', showConfig);
+    document.getElementById('plex-empty-settings-btn').addEventListener('click', () => showConfig());
     document.getElementById('cfg-plex-btn').addEventListener('click', () => {
       if (plexConnected) { signOut(); } else { startPlexAuth(); }
     });
@@ -6656,9 +6660,13 @@
   }
 
   const sharedPlexIdentities = new WeakMap();
+  function knownSharedPlexServer(serverId) {
+    return selectedServers.find(server => (server.machineIdentifier || sharedPlexIdentities.get(server)) === serverId);
+  }
+
   async function selectedSharedPlexServer(serverId) {
     const selected = selectedServers;
-    const known = selected.find(server => (server.machineIdentifier || sharedPlexIdentities.get(server)) === serverId);
+    const known = knownSharedPlexServer(serverId);
     if (known) return known;
     for (const server of selected) {
       if (server.machineIdentifier || sharedPlexIdentities.has(server)) continue;
@@ -6676,7 +6684,8 @@
 
   function showSharedGuideStatus() {
     const status = document.getElementById('guide-source');
-    status.hidden = !sharedTuner;
+    document.getElementById('guide-source-bar').hidden = !sharedTuner;
+    document.getElementById('guide-sync-settings').hidden = !sharedTuner || Boolean(sharedTuner.viewer || sharedTuner.read);
     status.textContent = sharedTuner ? (sharedTuner.editMessage || sharedTuner.message || 'Shared TV guide') : '';
     const settingsStatus = document.querySelector('[data-pair-edit-status]');
     settingsStatus.textContent = sharedTuner?.editMessage || '';
@@ -6688,6 +6697,7 @@
     stopVideo();
     currentChannel = null;
     renderActiveGuide();
+    if (configVisible && configTab === 'bundles') renderBundleList();
   }
 
   function disconnectSharedGuide() {
@@ -6698,20 +6708,21 @@
     clearSharedListings(sharedTuner);
     sharedTuner = undefined;
     showSharedGuideStatus();
+    if (configVisible && configTab === 'bundles') renderBundleList();
   }
 
-  function showSharedGuide(view, read, initial = false, published = false) {
+  function showSharedGuide(view, read, initial = false, published = false, viewing = false) {
     if (!plexConnected || mediaBackend !== 'plex' || isDemoMode) return false;
     if (view && view.state !== 'published') {
       try { localStorage.removeItem(SHARED_LINEUP_KEY); } catch (err) { /* Preference storage may be unavailable. */ }
       const wasShared = Boolean(sharedTuner);
       disconnectSharedGuide();
-      if (wasShared && !initial) void fetchPlexLibrary();
+      if (wasShared && !initial) void fetchPlexLibrary({ skipSharedGuide: true });
       return false;
     }
     if (view) lsSet(SHARED_LINEUP_KEY, '1');
     if (!sharedTuner) {
-      sharedTuner = { view, read, preferredChannel: currentChannel, controller: new AbortController(),
+      sharedTuner = { view, preferredChannel: currentChannel, controller: new AbortController(),
         editVersion: 0, publishedEditVersion: 0 };
       currentChannel = null;
       stopVideo();
@@ -6735,11 +6746,14 @@
     const changed = view && !state.saving && view.configRevision !== state.view?.configRevision;
     if (view && !state.saving) state.view = view;
     if (read) {
-      const wasAuthorized = Boolean(state.read);
-      state.read = read;
+      const wasAuthorized = Boolean(state.viewer || state.read);
+      const wasEditing = Boolean(state.read);
+      if (viewing) state.viewer = read;
+      else state.read = read;
       if (!state.snapshot || changed || !wasAuthorized) void refreshSharedGuide(state);
-      if (state.view?.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
-      if (!wasAuthorized && state.editVersion > state.publishedEditVersion) queueSharedLineupEdit(false);
+      if (state.read && state.view?.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
+      if (!viewing && !wasEditing && state.editVersion > state.publishedEditVersion) queueSharedLineupEdit(false);
+      if (!viewing && !state.viewer) void attachBrowserGuide(state);
     } else {
       state.message = 'Sign in under Server Sync in Settings to load the shared guide.';
       showSharedGuideStatus();
@@ -6805,7 +6819,8 @@
   }
 
   async function refreshSharedGuide(state) {
-    if (state.loading || !state.read || state !== sharedTuner) return;
+    const read = state.viewer || state.read;
+    if (state.loading || !read || state !== sharedTuner) return;
     clearTimeout(state.refreshTimer);
     state.loading = true;
     state.message = state.snapshot ? '' : 'Loading the shared TV guide…';
@@ -6813,19 +6828,24 @@
     const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(40000)]);
     let delay = 5000;
     try {
-      const snapshot = await NostalgexSharedGuide.readWindow(state.read, signal);
+      const snapshot = await NostalgexSharedGuide.readWindow(read, signal);
       if (state !== sharedTuner) return;
       if (snapshot.revision !== state.view?.configRevision && !state.saving) {
-        const view = await state.read('lineup/current', signal);
+        const view = await read('lineup/current', signal);
         if (state !== sharedTuner) return;
-        if (view.configRevision === snapshot.revision) showSharedGuide(view, state.read);
+        if (view.configRevision === snapshot.revision) showSharedGuide(view, read, false, false, read === state.viewer);
       }
       const focused = getEnabledChannels()[guideFocusIndex]?.id;
       snapshot.channels.forEach(channel => {
         channel.color = channel.colorHex = CHANNELS.find(ch => ch.id === channel.id)?.colorHex || '#00D4FF';
         buildChannelSchedule(channel, snapshot.nowSec());
       });
+      const previous = state.snapshot?.channels;
       state.snapshot = snapshot;
+      if (configVisible && configTab === 'bundles' &&
+          (previous?.length !== snapshot.channels.length || previous.some((channel, i) => channel.id !== snapshot.channels[i].id))) {
+        renderBundleList();
+      }
       state.message = snapshot.channels.length ? '' : 'No programs in the shared guide window.';
       const remaining = snapshot.expiresAt - performance.now();
       delay = Math.max(1000, Math.min(25000, remaining / 2));
@@ -6848,14 +6868,23 @@
       renderActiveGuide();
     } catch (error) {
       if (state !== sharedTuner) return;
+      if (error.view || error.code === 'browser_plex_access_required' || error.code === 'browser_guide_requires_secure_origin') {
+        showSharedGuide(error.view || { state: 'local' });
+        return;
+      }
       if (error.status === 401 || error.code === 'csrf_required') {
+        if (state.viewer && read !== state.viewer) return;
+        if (read === state.viewer) {
+          state.message = 'Reconnecting to the shared guide…';
+          return;
+        }
         state.read = undefined;
         clearSharedListings(state);
         state.message = 'Sign in under Server Sync in Settings to resume the shared guide.';
       } else {
         if (error.status === 403) {
           clearSharedListings(state);
-          const view = await state.read('lineup/current', signal).catch(() => null);
+          const view = await read('lineup/current', signal).catch(() => null);
           if (state !== sharedTuner) return;
           if (view && view.state !== 'published') {
             showSharedGuide(view);
@@ -6868,7 +6897,7 @@
       state.loading = false;
       if (state === sharedTuner) {
         showSharedGuideStatus();
-        if (state.read) state.refreshTimer = setTimeout(() => void refreshSharedGuide(state), delay);
+        if (state.viewer || state.read) state.refreshTimer = setTimeout(() => void refreshSharedGuide(state), delay);
       }
     }
   }
@@ -6935,18 +6964,52 @@
     }
   }
 
+  function browserGuideReader() {
+    return globalThis.NostalgexPairingSettings?.viewerGuide(sessionStorage.getItem('plex90_user_token') || plexToken);
+  }
+
+  async function attachBrowserGuide(state) {
+    const read = browserGuideReader();
+    if (!read || state.attachingViewer) return;
+    state.attachingViewer = true;
+    try {
+      const view = await read('lineup/current', state.controller.signal);
+      if (state === sharedTuner && view.state === 'published') showSharedGuide(view, read, false, false, true);
+    } catch (error) { /* An active administrator session may still be viewing the guide. */ }
+    finally { state.attachingViewer = false; }
+  }
+
+  async function restorePublishedEditor(state) {
+    try {
+      const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(8000)]);
+      const read = await NostalgexPairingSettings.restoreEditor(signal);
+      if (!read || state !== sharedTuner || state.read) return;
+      const view = await read('lineup/current', signal);
+      if (state === sharedTuner && !state.read && view.state === 'published') showSharedGuide(view, read);
+    } catch (error) { /* Viewer access is independent of the editor session. */ }
+  }
+
   async function restoreSharedGuide() {
     if (mediaBackend !== 'plex' || !plexConnected || isDemoMode || pageMeta('nostalgex-build') !== 'selfhost') return false;
     if (sharedTuner) return true;
     const account = plexToken;
+    const read = browserGuideReader();
+    if (!read) return false;
     try {
-      const result = await NostalgexPairingSettings.restoreGuide(AbortSignal.timeout(5000));
+      const view = await read('lineup/current', AbortSignal.timeout(8000));
       if (!plexConnected || plexToken !== account) return true;
-      if (result) return showSharedGuide(result.view, result.read, true);
-    } catch (error) { /* Standalone builds and signed-out administrator sessions may not have a guide. */ }
-    if (!plexConnected || plexToken !== account) return true;
-    try { return localStorage.getItem(SHARED_LINEUP_KEY) === '1' && showSharedGuide(); }
-    catch (error) { return false; }
+      const shown = showSharedGuide(view, read, true, false, true);
+      if (shown) void restorePublishedEditor(sharedTuner);
+      return shown;
+    } catch (error) {
+      if (!plexConnected || plexToken !== account) return true;
+      if (error.status >= 500 || error.status === undefined) {
+        try {
+          if (localStorage.getItem(SHARED_LINEUP_KEY) === '1') return showSharedGuide(undefined, read, true, false, true);
+        } catch (storageError) { /* A previously published lineup flag is optional. */ }
+      }
+      return false;
+    }
   }
 
   // The schedule is the Apple TV's, minute for minute: the same engine
@@ -8465,8 +8528,9 @@
   //   Jellyfin, Emby:   /Items/{SeasonId}/Images/Primary, then {SeriesId}, then {ItemId}, each with ?maxWidth=300
   function infoPosterUrls(item) {
     if (!item) return [];
-    const server = String((item.serverUrl || plexServerUrl) || '').replace(/\/+$/, '');
-    const token = item.serverToken || plexToken;
+    const source = item.shared ? knownSharedPlexServer(item.serverID) : null;
+    const server = String((item.shared ? source?.url : item.serverUrl || plexServerUrl) || '').replace(/\/+$/, '');
+    const token = item.shared ? source?.token : item.serverToken || plexToken;
     if (!server || !token) return [];
     const episode = item.type === 'episode';
     const urls = [];
@@ -8475,6 +8539,7 @@
       if (episode && item.seasonKey) urls.push(via(`/library/metadata/${item.seasonKey}/thumb`));
       if (episode && item.showKey) urls.push(via(`/library/metadata/${item.showKey}/thumb`));
       if (item.thumb) urls.push(via(item.thumb));
+      else if (item.shared && /^\d{1,24}$/.test(item.ratingKey)) urls.push(via(`/library/metadata/${item.ratingKey}/thumb`));
     } else {
       // No sign-in in the URL: the Apple TV asks for these images without one, and a token in an image address lands in access logs.
       const primary = (id) => `${server}/Items/${encodeURIComponent(id)}/Images/Primary?maxWidth=300`;
@@ -8484,10 +8549,22 @@
     }
     return urls.filter((u, i) => urls.indexOf(u) === i);
   }
+  let sharedPosterLookup;
   function setInfoPoster(item) {
     const img = document.getElementById('info-poster');
     if (!img) return;
     const urls = infoPosterUrls(item);
+    if (item?.shared && !urls.length && selectedServers.some(server => !server.machineIdentifier && !sharedPlexIdentities.has(server))) {
+      if (sharedPosterLookup?.serverId === item.serverID && sharedPosterLookup.selected === selectedServers) {
+        sharedPosterLookup.item = item;
+      } else {
+        const lookup = { serverId: item.serverID, selected: selectedServers, item };
+        sharedPosterLookup = lookup;
+        void selectedSharedPlexServer(item.serverID).then(server => {
+          if (server && sharedPosterLookup === lookup && lookup.selected === selectedServers) setInfoPoster(lookup.item);
+        });
+      }
+    } else sharedPosterLookup = undefined;
     const key = urls.join('|');
     if (img.dataset.key === key) return;   // the same programme: its picture stays
     img.dataset.key = key;
@@ -10398,6 +10475,7 @@
 
   /** Channels short of content, by bundle: the ones that have rules to explain, in bundles that are on. */
   function missingChannelGroups() {
+    if (sharedTuner) return [];
     const groups = [];
     for (const b of bundles) {
       if (String(b.id).startsWith('collections-') || b.id === 'collections') continue;
@@ -10558,9 +10636,13 @@
     const channelCount = bundle.channelIDs.length;
 
     // Count how many of this bundle's channels have content
-    const populatedCount = allChannelsUnfiltered.filter(ch =>
-      bundle.channelIDs.includes(ch.id) && ch.itemPool && ch.itemPool.length >= (ch.minItems || 50)
-    ).length;
+    const sharedChannels = sharedTuner?.snapshot?.channels;
+    const populatedCount = sharedTuner
+      ? sharedChannels?.filter(ch => bundle.channelIDs.includes(ch.id)).length
+      : allChannelsUnfiltered.filter(ch =>
+        bundle.channelIDs.includes(ch.id) && ch.itemPool && ch.itemPool.length >= (ch.minItems || 50)
+      ).length;
+    const showOnAir = sharedTuner && populatedCount !== undefined && (isEnabled || populatedCount > 0);
 
     // Channels in a bundle that is on and still short of content: an amber count, explained by WHY ARE SOME CHANNELS MISSING?.
     const missingGroup = isEnabled ? missingChannelGroups().find(g => g.bundle.id === bundle.id) : null;
@@ -10596,9 +10678,9 @@
       </div>
       <div style="text-align: right; flex-shrink: 0;">
         <div style="font-size: var(--fs-cap); color: ${isEnabled ? 'var(--cyan)' : 'rgba(255,255,255,0.55)'}; letter-spacing: 0.06em;">
-          ${populatedCount}/${channelCount}
+          ${!sharedTuner || showOnAir ? `${populatedCount}/` : ''}${channelCount}
         </div>
-        <div style="font-size: var(--fs-cap); color: rgba(255,255,255,0.55); letter-spacing: 0.06em;">CHANNELS</div>
+        <div style="font-size: var(--fs-cap); color: rgba(255,255,255,0.55); letter-spacing: 0.06em;">${showOnAir ? 'CHANNELS ON AIR' : 'CHANNELS'}</div>
         ${missingInBundle ? `<div class="chan-amber" title="Channels short of content: see WHY ARE SOME CHANNELS MISSING?">${missingInBundle} MISSING</div>` : ''}
       </div>
     `;
@@ -11464,13 +11546,13 @@
   }
   loadTunerVersion();
 
-  function showConfig() {
+  function showConfig(tab = 'bundles') {
     configVisible = true;
     appState = 'config';
     configFocusIndex = 0;
-    configTab = 'bundles';
+    configTab = tab;
     renderConfig();
-    switchConfigTab('bundles');
+    switchConfigTab(tab);
     document.getElementById('config-overlay').classList.add('open');
     renderSupportLinks();
     refreshLibraryRows();
@@ -11490,7 +11572,7 @@
   function hideConfig() {
     configVisible = false;
     globalThis.NostalgexPairingSettings?.hide();
-    appState = currentChannel ? 'player' : 'connect';
+    appState = currentChannel ? 'player' : sharedTuner ? 'guide' : 'connect';
     document.getElementById('config-overlay').classList.remove('open');
     renderActiveGuide(); // refresh guide with updated channels
     // Settings turned a package on: tune it. Still nothing: keep the message.
@@ -14203,11 +14285,11 @@
     return null;
   }
 
-  async function fetchPlexLibrary() {
+  async function fetchPlexLibrary({ skipSharedGuide = false } = {}) {
     const LL = globalThis.NostalgexLibraryLoad;
     // First setup: CHOOSE YOUR LIBRARIES, between the server step and the scan. Back goes to the server list.
     if (await maybeChooseLibraries() === 'back') return;
-    if (await restoreSharedGuide()) return;
+    if (!skipSharedGuide && await restoreSharedGuide()) return;
     document.getElementById('plex-connect').style.display = 'none';
     document.getElementById('plex-waiting').classList.remove('active');
     document.getElementById('server-picker').classList.remove('active');

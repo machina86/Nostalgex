@@ -46,15 +46,22 @@ existing sign-in proof is consumed by an internal adapter and only the
 derived grant and deadline are retained. Public readiness stays at setup required.
 
 After Server Sync publishes a lineup, the regular web guide reads and
-plays the published schedule. The web reader uses the existing
-same-origin administrator session and CSRF token. It loads a paged
-three-hour window, refreshes it periodically, and uses the browser's Plex
-sign-in to play from the Plex server named in the airing. Roku reads the
-same schedule using its own scoped credential. If the web guide session
-expires, sign in again under Server Sync in Settings.
+plays the published schedule. The browser exchanges its existing Plex
+sign-in for a short-lived, read-only guide session when the Plex account
+matches the verified publisher. It renews the session automatically,
+including after a server restart. This exchange supports HTTPS and
+loopback HTTP. On other HTTP origins the tuner uses its local guide.
+The browser loads a paged three-hour window and uses its Plex sign-in to
+play from the Plex server named in the airing. Roku reads the same
+schedule using its own scoped credential.
 
-Channel, bundle, collection and scheduling edits in web Settings publish
-automatically with Server Sync enabled. Edits carry the current lineup
+The web tuner loads artwork directly from the Plex server associated with
+each airing. Channel Bundles shows how many channels from each bundle are in
+the shared guide window.
+
+With an administrator session active, channel, bundle, collection and
+scheduling edits in web Settings publish automatically with Server Sync
+enabled. Edits carry the current lineup
 revision so simultaneous edits cannot silently overwrite each other.
 The server reuses its existing Plex index when the edit leaves the
 authorized libraries and indexed collections intact. To change which Plex
@@ -419,8 +426,10 @@ revoked earlier.
 
 The TV guide reads every page for its current window and refreshes it
 while open. From the live program, press **Left** to focus the bundle stripe
-and **Left** again for the bundle list. Roku streams from Plex using its
-current sign-in and the airing's offset. Press **Back** to exit and retain
+and **Left** again for the bundle list. Open **Settings** from the top
+of the grid or the bundle list to change **Playback & Picture** on the Roku.
+Roku streams from Plex using its current sign-in and the airing's offset.
+Press **Back** to exit and retain
 the pairing. In the guide, press ***** and choose **Disconnect and Use
 Standalone** to remove the pairing and resume the usual library setup.
 Use an origin you administer and whose certificate the Roku already trusts.

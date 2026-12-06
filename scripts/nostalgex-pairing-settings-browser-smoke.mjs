@@ -28,18 +28,29 @@ async function checkHttpLayout(card, copy, button, option, sideBySide) {
   }
 }
 
-async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, publishedDraft, backend = 'plex', draft } = {}) {
+async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof, guideChannelId = 70012 } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered;
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
   let approvalPolls = 0, verificationAttempts = 0;
+  let viewerToken;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
     configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444',
     updatedRevision: '55555555-5555-4555-8555-555555555555' };
   if (publishedDraft) saved = { state: 'published', configRevision: ids.configRevision, scopeEpoch: ids.scopeEpoch };
   const now = Math.floor(Date.now() / 1000);
   const fail = code => ({ error: { code } });
+  const guidePage = body => {
+    const title = body.cursor ? 'The next program' : 'Live <Fixture>';
+    const revised = saved.configRevision === ids.updatedRevision;
+    const startSec = body.cursor ? now + 600 : now - 30;
+    return { ...body, configRevision: saved.configRevision, generation: saved.configRevision,
+      serverTimeSec: now, validUntil: now + 60, nextCursor: body.cursor ? null : 'fixture-cursor',
+      airings: [{ title: revised && !body.cursor ? 'Updated program' : title,
+        channel: { id: guideChannelId, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
+        type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }] };
+  };
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin === 'https://app.plex.tv' && url.pathname === '/auth') {
@@ -49,6 +60,22 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
     if (url.pathname === '/plex-tuner.html') {
       const marker = selfhost ? '<meta name="nostalgex-build" content="selfhost">' : '';
       return route.fulfill({ contentType: 'text/html', body: html.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">' + marker) });
+    }
+    if (url.pathname.startsWith('/api/v1/browser/')) {
+      const request = route.request();
+      const headers = await request.allHeaders();
+      const path = url.pathname.slice('/api/v1/browser/'.length);
+      const body = request.postDataJSON();
+      paths.push({ path, headers, body });
+      const reply = (status, json) => route.fulfill({ status, json });
+      if (path === 'guide-session' && viewerProof && headers.authorization === 'Bearer ' + viewerProof) {
+        viewerToken = 'nx_viewer_' + 'v'.repeat(43);
+        return reply(200, { view: saved, token: viewerToken });
+      }
+      if (path === 'guide' && viewerToken && headers.authorization === 'Bearer ' + viewerToken) {
+        return reply(200, guidePage(body));
+      }
+      return reply(401, fail('browser_guide_session_required'));
     }
     if (url.pathname.startsWith('/api/v1/admin/')) {
       const request = route.request();
@@ -99,14 +126,7 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       if (path === 'lineup/index-status') return reply(200, { state: 'ready', items: 5 });
       if (path === 'lineup/schedule-status') return reply(200, { state: 'prepared', channels: 1 });
       if (path === 'guide' && saved.state === 'published') {
-        const title = body.cursor ? 'The next program' : 'Live <Fixture>';
-        const revised = saved.configRevision === ids.updatedRevision;
-        const startSec = body.cursor ? now + 600 : now - 30;
-        return reply(200, { ...body, configRevision: saved.configRevision, generation: saved.configRevision,
-          serverTimeSec: now, validUntil: now + 60, nextCursor: body.cursor ? null : 'fixture-cursor',
-          airings: [{ title: revised && !body.cursor ? 'Updated program' : title,
-            channel: { id: 70012, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
-            type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }] });
+        return reply(200, guidePage(body));
       }
       if (path === 'pairing/approve') {
         if (pauseApproval) { approvalEntered?.(); await pauseApproval; }
@@ -127,17 +147,21 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin + '/plex-tuner.html');
-  await page.evaluate(({ kind, snapshot }) => {
+  await page.evaluate(({ kind, snapshot, proof }) => {
     // Only the page's existing signed-in state is simulated. The Settings
     // route, markup, keyboard handling and networking run from the real tuner.
     mediaBackend = kind;
     plexConnected = true;
     if (snapshot) capturePlexLineupDraft = async () => snapshot;
-    showConfig();
-  }, { kind: backend, snapshot: draft });
-  await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
+    if (proof) {
+      sessionStorage.setItem('plex90_user_token', proof);
+      localStorage.setItem('nostalgex_published_lineup', '1');
+    } else showConfig();
+  }, { kind: backend, snapshot: draft, proof: viewerProof });
+  if (!viewerProof) await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
   return { context, page, paths, errors, providerReady: value => { providerVerified = value; },
     ids,
+    expireViewer: () => { viewerToken = undefined; },
     expireSession: () => { authenticated = false; }, holdApproval(wait, entered) { pauseApproval = wait; approvalEntered = entered; } };
 }
 
@@ -311,12 +335,87 @@ try {
   equal(new URL(local.page.url()).hash, '');
   equal(local.errors, []);
   await local.context.close();
-  const attached = await fixture({ existingSession: true, publishedDraft: { ...draft, lineup: {
+  const publishedDraft = { ...draft, lineup: {
     enabledBundleIds: ['nostalgex'], enabledFranchiseIds: [], disabledFranchiseIds: [], collections: [],
     schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false },
     channels: [{ id: 70012, number: 12, name: 'Published channel', colorHex: '#FF00FF', minItems: 1,
       stock: false, enabled: true, category: 'general', rules: {} }],
-  } } });
+  } };
+  const locked = await fixture({ publishedDraft, origin: 'http://tuner-fixture.example' });
+  equal(await locked.page.evaluate(async () => {
+    sessionStorage.setItem('plex90_user_token', 'fixture-plex-account');
+    const restored = await restoreSharedGuide();
+    sessionStorage.removeItem('plex90_user_token');
+    return restored;
+  }), false);
+  equal(locked.paths.some(row => row.path === 'guide-session'), false);
+  await locked.page.evaluate(() => {
+    hideConfig();
+    showSharedGuide();
+  });
+  const recovery = locked.page.getByRole('button', { name: 'Open Server Sync Settings' });
+  await recovery.waitFor();
+  await locked.page.locator('#grid-body .grid-row[data-channel-id]').first().waitFor({ state: 'detached' });
+  await recovery.click();
+  equal(await locked.page.locator('#rail-server').getAttribute('aria-selected'), 'true');
+  const recoveryPanel = locked.page.locator('#cfg-device-pairing');
+  await recoveryPanel.getByLabel('Server administrator key').fill(fixtureKey);
+  await recoveryPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
+  await recoveryPanel.getByRole('button', { name: 'SIGN IN' }).click();
+  await locked.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
+  equal(await recovery.isHidden(), true);
+  equal(locked.errors, []);
+  await locked.context.close();
+  const viewerProof = 'fixture-plex-account';
+  const viewer = await fixture({ publishedDraft, viewerProof, origin: 'http://localhost:8081', guideChannelId: 1 });
+  await viewer.context.route('https://shared-plex.fixture.example/photo/**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('url') !== '/library/metadata/42/thumb' ||
+        url.searchParams.get('X-Plex-Token') !== 'shared-token') return route.abort();
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"><rect width="2" height="3" fill="blue"/></svg>' });
+  });
+  await viewer.page.evaluate(() => {
+    // The playback fixture above exercises tuning. Here the Plex data is only artwork.
+    switchChannel = () => {};
+    plexServerUrl = 'https://first-plex.fixture.example';
+    plexToken = 'first-token';
+    selectedServers = [
+      { machineIdentifier: 'first-plex', url: plexServerUrl, token: plexToken },
+      { machineIdentifier: 'fixture-plex', url: 'https://shared-plex.fixture.example', token: 'shared-token' },
+    ];
+  });
+  equal(await viewer.page.evaluate(() => restoreSharedGuide()), true);
+  await viewer.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
+  await viewer.page.locator('#grid-body').getByText('The next program', { exact: true }).waitFor({ state: 'attached' });
+  equal(await viewer.page.getByRole('button', { name: 'Open Server Sync Settings' }).count(), 0);
+  viewer.expireViewer();
+  await viewer.page.evaluate(() => refreshSharedGuide(sharedTuner));
+  equal(viewer.paths.filter(row => row.path === 'guide-session').map(row => row.headers.authorization),
+    ['Bearer ' + viewerProof, 'Bearer ' + viewerProof]);
+  equal(viewer.paths.filter(row => !['guide-session', 'session/restore'].includes(row.path)).every(row => row.path === 'guide' &&
+    row.headers.authorization?.startsWith('Bearer nx_viewer_') && !row.headers.cookie && !row.headers['x-nostalgex-csrf']), true);
+  equal(await viewer.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).count(), 1);
+  const displays = await viewer.page.evaluate(() => {
+    const item = sharedTuner.snapshot.channels[0].schedule[0];
+    setInfoPoster(item);
+    const src = document.getElementById('info-poster').getAttribute('src');
+    const bundle = { id: 'nostalgex', name: 'Nostalgex', channelIDs: [1, 2] };
+    const row = bundleRowElement(bundle, 0);
+    return { src, count: row.textContent.replace(/\s+/g, ' ').trim(),
+      missing: row.querySelector('.chan-amber')?.textContent || '',
+      unrelated: infoPosterUrls({ ...item, serverID: 'other-server' }) };
+  });
+  const image = new URL(displays.src);
+  equal(image.origin, 'https://shared-plex.fixture.example');
+  equal(image.searchParams.get('url'), '/library/metadata/42/thumb');
+  equal(image.searchParams.get('X-Plex-Token'), 'shared-token');
+  await viewer.page.waitForFunction(() => document.getElementById('info-poster').naturalWidth === 2);
+  equal(displays.unrelated, []);
+  equal(displays.count.includes('1/2 CHANNELS ON AIR'), true);
+  equal(displays.missing, '');
+  equal(viewer.errors, []);
+  await viewer.context.close();
+  const attached = await fixture({ existingSession: true, publishedDraft });
   await attached.page.waitForFunction(() => CHANNELS.some(ch => ch.id === 70012 && ch.name === 'Published channel'));
   equal(attached.paths.some(row => row.path === 'lineup/editor'), true);
   equal(attached.paths.some(row => row.path === 'lineup/update'), false);

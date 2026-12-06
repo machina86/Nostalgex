@@ -32,7 +32,7 @@
         }
         if (!channels.has(channel.id)) channels.set(channel.id, { id: channel.id, number: channel.number,
           name: channel.name, enabled: true, shared: true, schedule: [], _manifestBlocks: [] });
-        const item = { title, episodeTitle: typeof episodeTitle === 'string' ? episodeTitle : '',
+        const item = { title, shared: true, episodeTitle: typeof episodeTitle === 'string' ? episodeTitle : '',
           type: airing.type, seasonNumber: airing.season, episodeNumber: airing.episode, contentRating: airing.contentRating,
           ratingKey: playback.ratingKey, serverID: playback.providerServerId, startSec, endSec, duration: (endSec - startSec) / 60 };
         channels.get(channel.id)._manifestBlocks.push({ startSec, endSec, item });

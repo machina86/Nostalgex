@@ -3,6 +3,24 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Restore artwork and local settings in the shared guide)
+
+**Changed.** The web guide uses each airing's Plex item and server IDs to load its artwork. Channel Bundles counts channels in the published guide window. The shared Roku guide restores Settings in the header and bundle sidebar. It opens Playback & Picture and leaves lineup and library controls with the web app. Pressing the remote's asterisk from the guide still opens Server Sync.
+
+**Validation.** Full `npm test`, 95 Chromium and 95 Firefox Settings checks, 31 standalone info panel browser checks, and 105 Roku Settings rail cases passed. The Roku preview ZIP was rebuilt and checked. Live Roku navigation and artwork from a real Plex server remain unverified for this update.
+
+## 2026-12-05 (Open the web guide with the existing Plex sign-in)
+
+**Changed.** The normal web tuner uses the publishing Plex account to open a read-only shared-guide session on HTTPS or loopback HTTP. It recovers that session automatically after a backend restart. Other HTTP deployments use the local guide. Publishing and device approval still use the administrator session.
+
+**Validation.** Full `npm test` passed. Chromium and Firefox each passed 89 Settings checks. The rebuilt localhost Docker stack retained its prepared guide. A reload with the browser owner's live Plex session is pending.
+
+## 2026-12-05 (Recover an expired web shared-guide session)
+
+**Changed.** The shared guide's sign-in message opens Server Sync settings directly, including when the guide is empty after a server restart.
+
+**Validation.** Chromium and Firefox each passed 81 Settings checks. An isolated browser recovered the live Docker guide through the new action. Routine guide reads and publication still use the administrator session.
+
 ## 2026-12-05 (Persistent Roku guide and bundle browsing)
 
 **Changed.** The Roku development build remembers its pairing and renews Plex access while the guide is open. It follows all pages for the current guide window and uses the published bundle names and membership in the existing left-hand guide navigation. Disconnecting in the guide removes the pairing and resumes standalone setup.

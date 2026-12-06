@@ -19,6 +19,7 @@ function NxRunSettingsRailTests() as Integer
     NxCheck(r, "tabs: ABOUT's line", tabs[4].line, "Version and links")
     NxCheck(r, "tabs: SUPPORT NOSTALGEX keeps the Roku's own line", tabs[0].line, "News, help and the Apple TV app are on its site")
     NxCheck(r, "tabs: each has a hero icon", NxRailField(tabs, "hero"), "support|playback|channels|servers|about")
+    NxCheck(r, "tabs: a shared guide keeps only Roku settings", NxRailIds(NxSettingsTabs(true)), "support|playback|about")
 
     ' ── Which tab a row kind sits in ────────────────────────────────────────
     NxCheck(r, "tab of: the QR card", NxSettingsTabOf("support"), "support")

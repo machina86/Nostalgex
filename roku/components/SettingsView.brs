@@ -19,7 +19,6 @@ sub init()
     m.listH = 776
     ' Where focus is: on the "rail", or in the tab's "rows".
     m.where = "rail"
-    m.tabs = NxSettingsTabs()
     m.tabIndex = 0
     ' The CHANNELS & BUNDLES page on show (ChannelsPage): "packages",
     ' "franchises", "collections" or "missing" (one level under CHANNEL
@@ -171,12 +170,27 @@ end function
 ' Settings opens on the rail at SUPPORT NOSTALGEX, as the Apple TV's does
 ' (SettingsContainerView). The saved choices are read once here.
 sub open(unused = invalid as Dynamic)
+    m.tabs = NxSettingsTabs(m.top.sharedGuide)
+    m.subs = NxSubtitleSettings()
+    m.report = NxReportPrefs()
+    if not m.top.sharedGuide then loadLineupChoices()
+    m.languageOpen = ""
+    m.tabIndex = 0
+    if m.top.sharedGuide then m.tabIndex = 1
+    m.channelsPage = ""
+    m.where = "rail"
+    buildRows()
+    m.focus = NxSettingsFirstFocusable(m.rows)
+    m.scroll = 0
+    m.top.SetFocus(true)
+    render()
+end sub
+
+sub loadLineupChoices()
     ' The saved packages, not the guide's: with a build still queued behind
     ' the one that landed, the guide's would bring back a package just
     ' switched off, and the next switch would save it again.
     m.enabled = NxEnabledBundles()
-    m.subs = NxSubtitleSettings()
-    m.report = NxReportPrefs()
     m.choices = NxSavedFranchiseChoices()
     m.collectionKeys = NxSavedCollectionKeys()
     reg = NxPlexRegistry()
@@ -198,15 +212,6 @@ sub open(unused = invalid as Dynamic)
     m.libsChanged = false
     ' Which MY COLLECTIONS categories are open, by category.
     m.collectionsOpen = {}
-    m.languageOpen = ""
-    m.tabIndex = 0
-    m.channelsPage = ""
-    m.where = "rail"
-    buildRows()
-    m.focus = NxSettingsFirstFocusable(m.rows)
-    m.scroll = 0
-    m.top.SetFocus(true)
-    render()
 end sub
 
 ' Every row of every tab, then the selected tab's (source/guide/SettingsRail.brs
@@ -257,13 +262,34 @@ sub buildRows()
     if m.subs.always or m.subs.foreign then pushLanguage("subsLanguage")
     pushLanguage("audioLanguage")
     ' OPEN ON LAST CHANNEL (#230), after AUDIO LANGUAGE as on the Apple TV.
-    add({ kind: "lastChannel" })
+    if not m.top.sharedGuide then add({ kind: "lastChannel" })
     ' Upstream's two reporting switches, both off by default (issue #72,
     ' source/guide/PlaybackReport.brs), under WATCH HISTORY as on the Apple TV.
     add({ kind: "header", title: "WATCH HISTORY", subtitle: "What " + NxKindName(NxSignedInKind()) + " is told about what you watch" }, "playback")
     add({ kind: "reportNowPlaying" })
     add({ kind: "reportMarkWatched" })
 
+    if not m.top.sharedGuide then addLineupRows()
+
+    add({ kind: "version" })
+    ' Memory from the last standalone library load.
+    if not m.top.sharedGuide then
+        add({ kind: "header", title: "MEMORY", subtitle: "What the last load used. Read it out if the app closes while loading." }, "about")
+        memLines = NxMemTraceLines(NxReadMemTrace(NxPlexRegistry()))
+        if memLines.Count() = 0 then memLines.Push("NO LOAD RECORDED YET.")
+        for each memLine in memLines
+            add({ kind: "info", text: memLine }, "about")
+        end for
+    end if
+    add({ kind: "header", title: "LINKS", subtitle: "" }, "about")
+    for each link in NxAboutLinks()
+        add({ kind: "aboutLink", linkId: link.id })
+    end for
+
+    pickTab()
+end sub
+
+sub addLineupRows()
     ' The list: a link row for each page (ChannelsHomePage), then WATERSHED.
     for each p in NxChannelsPages()
         add({ kind: "channelsLink", page: p.id, title: p.title })
@@ -334,20 +360,6 @@ sub buildRows()
     add({ kind: "rescan" })
     add({ kind: "signOut" })
 
-    add({ kind: "version" })
-    ' MEMORY: what the last load held (above the links, so its lines are on screen without scrolling) at each step, to read out when the app closes while loading.
-    add({ kind: "header", title: "MEMORY", subtitle: "What the last load used. Read it out if the app closes while loading." }, "about")
-    memLines = NxMemTraceLines(NxReadMemTrace(NxPlexRegistry()))
-    if memLines.Count() = 0 then memLines.Push("NO LOAD RECORDED YET.")
-    for each memLine in memLines
-        add({ kind: "info", text: memLine }, "about")
-    end for
-    add({ kind: "header", title: "LINKS", subtitle: "" }, "about")
-    for each link in NxAboutLinks()
-        add({ kind: "aboutLink", linkId: link.id })
-    end for
-
-    pickTab()
 end sub
 
 ' The current tab's rows from every tab's (m.all), as buildRows left them: on
@@ -1608,6 +1620,10 @@ sub saveLibraryChoices()
 end sub
 
 sub leave()
+    if m.top.sharedGuide then
+        m.top.result = "close"
+        return
+    end if
     if m.serversChanged then m.serversChanged = FormatJson(m.serversOn) <> m.serversOnAtOpen
     if m.serversChanged then
         ' Every server's switch is saved, so a later default can't move it.

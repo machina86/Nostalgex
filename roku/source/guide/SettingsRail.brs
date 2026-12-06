@@ -18,14 +18,16 @@
 ' word for word, except SUPPORT NOSTALGEX, whose tab there is a star rating and
 ' tip tiles, where the Roku keeps its QR card and its own line. `hero` names
 ' the 96 px icon in images/look/settings_hero_<hero>.png.
-function NxSettingsTabs() as Object
-    return [
+function NxSettingsTabs(sharedGuide = false as Boolean) as Object
+    tabs = [
         { id: "support", title: "SUPPORT NOSTALGEX", line: "News, help and the Apple TV app are on its site", hero: "support", pinned: true },
         { id: "playback", title: "PLAYBACK & PICTURE", line: "Picture, quality, subtitles and audio", hero: "playback", pinned: false },
         { id: "channels", title: "CHANNELS & BUNDLES", line: "Bundles, franchises, collections and the schedule", hero: "channels", pinned: false },
         { id: "servers", title: "SERVERS & ACCOUNTS", line: "Servers, libraries, rescans and sign out", hero: "servers", pinned: false },
         { id: "about", title: "ABOUT", line: "Version and links", hero: "about", pinned: false }
     ]
+    if sharedGuide then return [tabs[0], tabs[1], tabs[4]]
+    return tabs
 end function
 
 ' The tab a row of `kind` sits in. Text rows (header, subheader, info) belong

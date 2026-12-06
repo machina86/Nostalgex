@@ -254,7 +254,6 @@ sub onGuide()
         shared = m.top.guide
         m.channels = shared.channels
         m.sharedGuideValidUntil = shared.validUntil
-        m.top.FindNode("navSettings").text = "SERVER SYNC"
     else
         m.channels = withWeather(m.top.guide.channels)
     end if
@@ -281,14 +280,14 @@ sub onGuide()
         if m.weatherOn then stopWeather()
         ' Upstream's NO CHANNELS FOUND, with OK for its OPEN SETTINGS (#60).
         m.top.FindNode("notice").text = "NO CHANNELS FOUND" + Chr(10) + "Your library didn't have enough content to fill any channels. Open Settings to see which bundles your library supports." + Chr(10) + Chr(10) + "OK  OPEN SETTINGS"
-        if m.top.serverPreview then m.top.FindNode("notice").text = "No channels are airing in the shared guide right now."
+        if m.top.serverPreview then m.top.FindNode("notice").text = "No channels are airing in the shared guide right now." + Chr(10) + Chr(10) + "OK  OPEN SETTINGS"
         keepFocusVisible()
         renderGrid()
         renderLoad()
         return
     end if
     renderLoad()
-    refreshOffer()
+    if not m.top.serverPreview then refreshOffer()
     refreshSettings()
     ' An empty guide that now has channels starts as a first one: the clock
     ' never ran for it.
@@ -2814,7 +2813,6 @@ end sub
 sub openSidebar()
     if seedWait() then return
     m.sideTargets = [{ name: "SETTINGS", channel: -1, color: "#FFE500" }]
-    if m.top.serverPreview then m.sideTargets[0].name = "SERVER SYNC"
     m.sideTargets.Append(NxGuideJumpTargets(m.top.guide.bundles, m.top.guide.enabledBundles, m.top.guide.jumps, m.channels))
     m.sideFocus = 1
     if m.sideTargets.Count() = 1 then m.sideFocus = 0
@@ -2906,11 +2904,7 @@ function sidebarKey(key as String) as Boolean
         t = m.sideTargets[m.sideFocus]
         closeSidebar()
         if t.channel < 0 then
-            if m.top.serverPreview then
-                m.top.action = "serverSyncOptions"
-            else
-                openSettings()
-            end if
+            openSettings()
         else
             m.focus = t.channel
             setNav("grid")
@@ -3069,6 +3063,7 @@ end sub
 sub openSettings()
     if seedWait() then return
     m.settings = CreateObject("roSGNode", "SettingsView")
+    m.settings.sharedGuide = m.top.serverPreview
     m.settings.bundles = m.top.guide.bundles
     giveSettingsOnAir()
     franchises = m.top.guide.franchises
@@ -3151,7 +3146,7 @@ end sub
 ' A guide built while Settings is open: its franchise and collection lists
 ' go to Settings, so FRANCHISES switched on lists its franchises at once.
 sub refreshSettings()
-    if m.settings = invalid then return
+    if m.settings = invalid or m.top.serverPreview then return
     giveSettingsOnAir()
     if m.top.guide.franchises <> invalid then m.settings.franchises = m.top.guide.franchises
     m.settings.franchiseOverCap = NxNumberOr0(m.top.guide.franchiseOverCap)
@@ -3182,7 +3177,7 @@ sub onSettingsResult()
     if m.settings = invalid then return
     result = m.settings.result
     ' A WATERSHED switch: the library task's re-check now, not in 30 s.
-    m.top.reschedule = true
+    if not m.top.serverPreview then m.top.reschedule = true
     for each id in m.settings.callFunc("buildingIds", invalid)
         m.building[id] = true
     end for
@@ -3204,7 +3199,7 @@ sub onSettingsResult()
         renderGrid()
     end if
     ' LOCAL WEATHER's place, units or switch may have changed.
-    if result <> "rebuild" and result <> "signOut" then
+    if not m.top.serverPreview and result <> "rebuild" and result <> "signOut" then
         m.weather.reload = true
         refreshWeatherRow()
     end if
@@ -3388,8 +3383,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         ' goes to the invite row or SETTINGS (source/guide/GuideNav.brs).
         idx = NxGuideStep(m.focus, m.channels.Count(), key)
         if idx < 0 then
-            if m.top.serverPreview then return true
-            if leadRows() > 0 then setNav("invite") else setNav("settings")
+            if not m.top.serverPreview and leadRows() > 0 then setNav("invite") else setNav("settings")
             return true
         end if
         m.focus = idx
@@ -3419,11 +3413,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     end if
     ' With no channel there is nothing to tune or fill the screen with.
     if m.channels.Count() = 0 and key = "OK" then
-        if m.top.serverPreview then
-            m.top.action = "serverSyncOptions"
-        else
-            openSettings()
-        end if
+        openSettings()
         return true
     end if
     if m.channels.Count() = 0 and key = "back" then

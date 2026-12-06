@@ -6,16 +6,19 @@ import { AdminSessionError } from './admin-sessions.mjs';
 
 const route = '/api/v1/guide';
 const adminRoute = '/api/v1/admin/guide';
+const browserRoute = '/api/v1/browser/guide';
+const browserSessionRoute = '/api/v1/browser/guide-session';
 const queryFields = new Set(['fromSec', 'toSec', 'channelIds', 'allChannels', 'cursor']);
 const guideStatus = new Map([['invalid_guide_window', 400], ['guide_access_required', 403], ['guide_cursor_stale', 409],
   ['guide_busy', 503], ['guide_unavailable', 503]]);
 
-export function createGuideHandler({ ingress, credentials, readGuide, sessions, administratorAuthorization }) {
+export function createGuideHandler({ ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions }) {
   const authorizeAdmin = sessions && createAdminRequestAuthorizer({ ingress, sessions });
   return async function handle(request, response) {
     const path = request.url?.split('?')[0];
     const browser = path === adminRoute && authorizeAdmin;
-    if (!browser && path !== route) return false;
+    const viewer = browserSessions && (path === browserRoute || path === browserSessionRoute);
+    if (!viewer && !browser && path !== route) return false;
     function send(status, body, extra) {
       if (response.destroyed) return;
       const text = JSON.stringify(body) + '\n';
@@ -25,10 +28,22 @@ export function createGuideHandler({ ingress, credentials, readGuide, sessions, 
     }
     try {
       const authorization = browser ? authorizeAdmin(request).authorization : undefined;
-      if (!browser) ingress.authorize(request);
+      const context = !browser && ingress.authorize(request, { browser: Boolean(viewer) });
       if (request.method !== 'POST') throw new IngressError(405, 'method_not_allowed');
       let actor, token;
-      if (browser) {
+      if (viewer) {
+        browserSessions.requireTransport(context);
+        if (path === browserSessionRoute) {
+          const proof = /^Bearer ([^\x00-\x20\x7f]{1,4096})$/i.exec(request.headers.authorization ?? '')?.[1];
+          if (!proof) throw new IngressError(401, 'browser_plex_access_required');
+          if (Object.keys(await readJsonBody(request)).length) throw new IngressError(400, 'invalid_guide_window');
+          send(200, await browserSessions.start(context, proof));
+          return true;
+        }
+        const viewerToken = /^Bearer (nx_viewer_[A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
+        if (!viewerToken) throw new IngressError(401, 'browser_guide_session_required');
+        actor = browserSessions.lookup(context, viewerToken);
+      } else if (browser) {
         actor = administratorAuthorization.authenticate(authorization);
         if (!actor) throw new AdminSessionError(401, 'admin_authentication_required');
       } else {
@@ -37,7 +52,9 @@ export function createGuideHandler({ ingress, credentials, readGuide, sessions, 
       }
       const body = await readJsonBody(request);
       if (Object.keys(body).some(key => !queryFields.has(key))) throw new IngressError(400, 'invalid_guide_window');
-      send(200, browser ? await readGuide.forAdministrator(actor, body) : await readGuide(token, body));
+      const page = viewer ? await readGuide.forBrowser(actor, body) :
+        browser ? await readGuide.forAdministrator(actor, body) : await readGuide(token, body);
+      send(200, page);
     } catch (error) {
       const ingressError = error instanceof IngressError || error instanceof AdminSessionError;
       const status = ingressError ? error.status : error instanceof GuideReadError ? guideStatus.get(error.code) : undefined;

@@ -20,13 +20,52 @@
     return (path, signal, body) => request(path, signal, body, csrf);
   }
 
-  async function restoreGuide(signal) {
-    if (!['http:', 'https:'].includes(global.location.protocol) ||
-        global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return null;
+  async function restoreEditor(signal) {
     const session = await request('session/restore', signal);
-    if (session.role !== 'admin' || !/^nx_csrf_[A-Za-z0-9_-]{43}$/.test(session.csrfToken)) return null;
-    const read = authorizedGuide(session.csrfToken);
-    return { view: await read('lineup/current', signal), read };
+    if (session.role === 'admin' && /^nx_csrf_[A-Za-z0-9_-]{43}$/.test(session.csrfToken)) {
+      return authorizedGuide(session.csrfToken);
+    }
+  }
+
+  function viewerGuide(accountToken) {
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
+    if (!accountToken || !(global.location.protocol === 'https:' || (global.location.protocol === 'http:' && local)) ||
+        global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return null;
+    let session, expiresAt;
+    async function viewerRequest(path, credential, body, signal) {
+      const response = await global.fetch('/api/v1/browser/' + path, { method: 'POST', mode: 'same-origin', credentials: 'omit',
+        cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
+        body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code });
+      if (!result || typeof result !== 'object') throw new Error('Invalid guide response');
+      return result;
+    }
+    return async function read(path, signal, body) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!session || (!body?.cursor && performance.now() >= expiresAt)) {
+          session = await viewerRequest('guide-session', accountToken, {}, signal);
+          expiresAt = performance.now() + 240000;
+          if (!session.view || (session.view.state === 'published' && !/^nx_viewer_[A-Za-z0-9_-]{43}$/.test(session.token))) {
+            session = undefined;
+            throw new Error('Invalid guide session');
+          }
+        }
+        if (path === 'lineup/current') return { ...session.view };
+        if (!session.token) throw Object.assign(new Error(), { view: session.view });
+        try {
+          const page = await viewerRequest('guide', session.token, body, signal);
+          session.view.configRevision = page.configRevision;
+          return page;
+        } catch (error) {
+          if (error.status !== 401 && error.code !== 'guide_access_required') throw error;
+          session = undefined;
+          if (attempt > 0) throw error;
+        }
+      }
+    };
   }
 
   function mount(panel) {
@@ -371,7 +410,8 @@
       if (settings === undefined) settings = mount(global.document.getElementById('cfg-device-pairing'));
       return settings?.show(capture, update);
     },
-    restoreGuide,
+    viewerGuide,
+    restoreEditor,
     updated(view) { settings?.updated(view); },
     returned() {
       if (global.location.hash !== '#sync-plex-return' ||

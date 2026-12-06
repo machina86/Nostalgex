@@ -57,12 +57,19 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
           [grant.providerServerId, { kind: grant.providerKind, libraries: grant.libraryIds }]) };
     }, true);
   };
+  readGuide.forBrowser = (actor, query) => read(query, verified => {
+    if (!actor.isCurrent() || verified?.scopeEpoch !== actor.scopeEpoch ||
+        !verified.consent.sources.length || verified.consent.sources.some(({ grant }) => grant.principalId !== actor.principal)) return null;
+    return { id: actor.id, scope: verified.scopeEpoch, validUntil: actor.expiresAt,
+      sources: verified.consent.sources.map(({ grant }) =>
+        [grant.providerServerId, { kind: grant.providerKind, libraries: grant.libraryIds }]) };
+  }, true);
   return readGuide;
 
-  async function read(query, accessFor, administrator = false) {
+  async function read(query, accessFor, browseByDefault = false) {
     const { fromSec, toSec, channelIds, allChannels, cursor } = query ?? {};
     const selectChannels = channelIds === undefined;
-    const browseLineup = selectChannels && (administrator || allChannels === true);
+    const browseLineup = selectChannels && (browseByDefault || allChannels === true);
     if (!positiveInt(fromSec) || !positiveInt(toSec) || fromSec >= toSec ||
         toSec - fromSec > maxWindow ||
         (allChannels !== undefined && (typeof allChannels !== 'boolean' || !selectChannels)) ||
