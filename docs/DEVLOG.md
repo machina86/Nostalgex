@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (One web guide for the published lineup)
+
+**Changed.** The normal browser guide displays and tunes the same published schedule as Roku once Server Sync is enabled. Settings loads the published channel choices and automatically publishes channel and scheduling edits. Changes to Plex library access still use the existing authorization flow. Policy edits reuse the verified library index when the selected collections are unchanged.
+
+**Validation.** Full `npm test` passed. Chromium and Firefox each passed 78 browser checks covering the normal shared guide, scheduled playback selection, legacy Plex identities and automatic publication. The protected guide suite compares browser and Roku airings and UTC start times. The provider runtime fixture verifies index reuse, revision conflicts and consent for Plex library changes. An isolated browser rendered the live Docker guide. A side-by-side playback check with the physical Roku is pending.
+
 ## 2026-12-05 (Resolve the Plex playback address before the Roku preview)
 
 **Changed.** On a fresh Roku sign-in, the shared guide could display airings before the player had a verified Plex address. The preview now runs the same selected-server address check as standalone setup before pairing. A failed check returns to the preview with a Plex connection message.

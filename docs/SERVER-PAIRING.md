@@ -43,6 +43,22 @@ credential and rechecks the lineup scope through credential delivery. The
 existing sign-in proof is consumed by an internal adapter and only the
 derived grant and deadline are retained. Public readiness stays at setup required.
 
+After Server Sync publishes a lineup, the regular web guide reads and
+plays the published schedule. The web reader uses the existing
+same-origin administrator session and CSRF token. It loads a paged
+three-hour window, refreshes it periodically, and uses the browser's Plex
+sign-in to play from the Plex server named in the airing. Roku reads the
+same schedule using its own scoped credential. If the web guide session
+expires, sign in again under Server Sync in Settings.
+
+Channel, bundle, collection and scheduling edits in web Settings publish
+automatically with Server Sync enabled. Edits carry the current lineup
+revision so simultaneous edits cannot silently overwrite each other.
+The server reuses its existing Plex index when the edit leaves the
+authorized libraries and indexed collections intact. To change which Plex
+libraries are shared, use **Update Sync Lineup** to complete the Plex
+authorization step.
+
 ### Renew device proof over HTTPS
 
 `POST /api/v1/device/renew` takes the existing scoped device bearer and a
@@ -409,10 +425,7 @@ administer and whose certificate the Roku already trusts.
 
 On a physical Roku, the LAN preview displayed the shared guide and played
 live programming from Plex. The server retained the pairing receipt with
-no device credential remaining. The open web tuner still schedules locally.
-Server Sync publishes the selected libraries and lineup settings, and the
-backend prepares its own schedule for paired devices. The web tuner still
-needs shared-guide viewing before it can display the same airings as Roku.
+no device credential remaining.
 
 For an isolated development sideload, the packaging script also accepts a
 public test CA as its third argument. Only that preview can use the bundled

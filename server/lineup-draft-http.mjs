@@ -6,7 +6,7 @@ import { LineupDraftError } from './lineup-draft.mjs';
 import { ProviderMaintenanceError } from './provider-maintenance.mjs';
 
 const prefix = '/api/v1/admin/lineup/';
-const operations = new Set(['validate', 'stage', 'resume', 'cancel', 'current', 'publish', 'revalidate', 'disable', 'index-status', 'schedule-status']);
+const operations = new Set(['validate', 'stage', 'resume', 'cancel', 'current', 'editor', 'publish', 'update', 'revalidate', 'disable', 'index-status', 'schedule-status']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const proofErrors = new Map([['admin_required', 401], ['lineup_consent_invalidated', 410], ['provider_proof_required', 409]]);
 
@@ -34,12 +34,13 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging,
     try {
       const { authorization } = authorize(request);
       if (request.method !== 'POST') throw new AdminSessionError(405, 'method_not_allowed');
-      if (['current', 'revalidate', 'index-status', 'schedule-status'].includes(operation)) {
+      if (['current', 'editor', 'revalidate', 'index-status', 'schedule-status'].includes(operation)) {
         if (request.headers['transfer-encoding'] !== undefined ||
             (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
           throw new AdminSessionError(413, 'body_not_allowed');
         }
-        if (operation === 'revalidate') send(202, maintenance.refresh());
+        if (operation === 'editor') send(200, canonical.editor());
+        else if (operation === 'revalidate') send(202, maintenance.refresh());
         else if (operation === 'index-status') send(200, libraryIndex.status());
         else if (operation === 'schedule-status') send(200, channelSchedule.status());
         else {
@@ -62,6 +63,16 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging,
         lineupConsent.markPublished(body.requestId, authorization);
         maintenance.configurationInvalidated();
         send(200, published);
+      } else if (operation === 'update') {
+        const { configRevision, scopeEpoch, draft } = body;
+        if (Object.keys(body).length !== 3 || !Object.hasOwn(body, 'draft') ||
+            typeof configRevision !== 'string' || !uuid.test(configRevision) ||
+            typeof scopeEpoch !== 'string' || !uuid.test(scopeEpoch)) throw new LineupDraftError();
+        const updated = await canonical.updateLineup({ configRevision, scopeEpoch }, draft, () => {
+          if (!sessions.resolveAuthorization(authorization)) throw new LineupDraftError('admin_authentication_required', 401);
+        });
+        if (updated.configRevision !== configRevision) maintenance.configurationInvalidated();
+        send(200, updated);
       } else if (operation === 'disable') {
         if (Object.keys(body).length !== 3 || body.confirm !== true || typeof body.configRevision !== 'string' ||
             !uuid.test(body.configRevision) || typeof body.scopeEpoch !== 'string' || !uuid.test(body.scopeEpoch)) {

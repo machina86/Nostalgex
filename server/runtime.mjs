@@ -129,7 +129,7 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
           onAccessFailure: () => lineupMaintenance.configurationInvalidated(), onReady: () => { void channelSchedule.update(); } });
         channelSchedule = await openChannelSchedule({ dataDirectory: config.dataDirectory, canonical, libraryIndex });
         readGuide = createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference: provider.guidePlaybackReference });
-        guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide });
+        guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide, sessions, administratorAuthorization });
         const lineupRevalidator = provider.lineupRevalidator({ credentials, canonical, clientId, fetch, onVerified: () => {
           void libraryIndex.update();
           void channelSchedule.update();

@@ -49,10 +49,11 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
   try { manifest = await readManifest(path); }
   catch (error) { if (error.code !== 'ENOENT') failedScope = null; }
   const shutdown = new AbortController();
+  const indexScope = scope => canonical.indexBase?.() ?? scope;
 
   async function build(verified) {
     const scope = { configRevision: verified.configRevision, scopeEpoch: verified.scopeEpoch };
-    const header = { version: 2, ...scope, generation: randomUUID() };
+    const header = { version: 2, ...indexScope(scope), generation: randomUUID() };
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(30 * 60_000)]);
     let items = 0, collectionRecords = 0, childKeys = 0, bytes = 0, file, installed = false;
     async function check() {
@@ -115,7 +116,7 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
   function update() {
     if (closed || storageFailed) return;
     const verified = canonical.getVerifiedLineup();
-    if (!verified || (sameScope(manifest, verified) && now() >= manifest.completedAt && now() - manifest.completedAt < maxAge)) return;
+    if (!verified || (sameScope(manifest, indexScope(verified)) && now() >= manifest.completedAt && now() - manifest.completedAt < maxAge)) return;
     if (operation) {
       if (!sameScope(activeScope, verified)) pending = true;
       return operation;
@@ -131,21 +132,22 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
 
   return { update,
     generation(scope) {
-      return !closed && !storageFailed && sameScope(manifest, scope) && canonical.isVerifiedLineup(scope) ? manifest.generation : null;
+      return !closed && !storageFailed && canonical.isVerifiedLineup(scope) && sameScope(manifest, indexScope(scope)) ? manifest.generation : null;
     },
     status() {
       const base = canonical.base();
       if (storageFailed) return { state: 'storage_unavailable' };
       if (!canonical.isVerifiedLineup(base)) return { state: 'verification_required' };
       if (sameScope(activeScope, base)) return { state: 'indexing' };
-      if (sameScope(manifest, base)) return { state: 'ready', items: manifest.items, indexedAt: manifest.completedAt };
+      if (sameScope(manifest, indexScope(base))) return { state: 'ready', items: manifest.items, indexedAt: manifest.completedAt };
       return { state: sameScope(failedScope, base) || failedScope === null ? 'index_failed' : 'pending' };
     },
     // A scheduler must consume the full stream before it publishes derived output.
     async *readItems(scope, { includeCollections = false } = {}) {
       const generation = manifest?.generation;
+      const expectedIndex = indexScope(scope);
       const check = () => {
-        if (closed || storageFailed || !manifest || manifest.generation !== generation || !sameScope(manifest, scope) ||
+        if (closed || storageFailed || !manifest || manifest.generation !== generation || !sameScope(manifest, expectedIndex) ||
             !canonical.isVerifiedLineup(scope)) fail('index_scope_unavailable');
       };
       check();
@@ -162,7 +164,7 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
           if (line.length > 16000 || complete) fail('index_storage_unavailable');
           const row = JSON.parse(line);
           if (rowIndex++ === 0) {
-            if (row.generation !== generation || !sameScope(row, scope)) fail('index_scope_changed');
+            if (row.generation !== generation || !sameScope(row, expectedIndex)) fail('index_scope_changed');
           } else if (Object.hasOwn(row, 'completedAt')) {
             if (row.generation !== generation || row.items !== items || row.items !== manifest.items ||
                 row.collectionRecords !== collectionRecords || row.collectionRecords !== manifest.collectionRecords) fail('index_storage_unavailable');

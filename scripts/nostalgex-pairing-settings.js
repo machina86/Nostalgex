@@ -2,6 +2,33 @@
 (function (global) {
   'use strict';
 
+  async function request(path, signal, body, csrf) {
+    const response = await global.fetch('/api/v1/admin/' + path, { method: 'POST', mode: 'same-origin', credentials: 'same-origin',
+      cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(path === 'lineup/consent/verify' ? 35000 : 8000)]),
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-Nostalgex-CSRF': csrf } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let result;
+    try { result = await response.json(); } catch { /* A proxy may return an error page. */ }
+    if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code });
+    if (!result || typeof result !== 'object') throw new Error('Invalid pairing response');
+    return result;
+  }
+
+  function authorizedGuide(csrf) {
+    return (path, signal, body) => request(path, signal, body, csrf);
+  }
+
+  async function restoreGuide(signal) {
+    if (!['http:', 'https:'].includes(global.location.protocol) ||
+        global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return null;
+    const session = await request('session/restore', signal);
+    if (session.role !== 'admin' || !/^nx_csrf_[A-Za-z0-9_-]{43}$/.test(session.csrfToken)) return null;
+    const read = authorizedGuide(session.csrfToken);
+    return { view: await read('lineup/current', signal), read };
+  }
+
   function mount(panel) {
     if (!panel || !['https:', 'http:'].includes(global.location.protocol) ||
         global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return null;
@@ -17,20 +44,10 @@
     const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
     let visit, available = false, restoring = false, busy = false, csrf, lineup, pending, captureDraft, approvingDevice = false;
     let timer, monitoring = false, paused = false, phase = '';
+    let onLineup;
 
-    async function api(path, signal, body) {
-      const response = await global.fetch('/api/v1/admin/' + path, { method: 'POST', mode: 'same-origin', credentials: 'same-origin',
-        cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(path === 'lineup/consent/verify' ? 35000 : 8000)]),
-        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-Nostalgex-CSRF': csrf } : {}) },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      let result;
-      try { result = await response.json(); } catch { /* A proxy may return an error page. */ }
-      if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code });
-      if (!result || typeof result !== 'object') throw new Error('Invalid pairing response');
-      return result;
-    }
+    const api = (path, signal, body) => request(path, signal, body, csrf);
+    function notify(view, published = false) { onLineup?.(view, authorizedGuide(csrf), published); }
 
     function render() {
       panel.hidden = !visit || !available;
@@ -68,6 +85,7 @@
       const view = await api('lineup/current', signal);
       if (signal.aborted) return;
       lineup = view;
+      notify(view);
       const consent = await api('lineup/consent/resume', signal);
       if (!signal.aborted) {
         pending = consent.state === 'idle' ? undefined : consent;
@@ -192,6 +210,7 @@
           const result = await api('lineup/publish', signal, { requestId, confirm: true });
           if (signal.aborted) return;
           lineup = result;
+          notify(result, true);
           pending = undefined;
           monitoring = true;
           phase = 'Waiting for the server to verify Plex access…';
@@ -262,6 +281,7 @@
       const result = await api('lineup/disable', signal, { configRevision, scopeEpoch, confirm: true });
       if (signal.aborted) return;
       lineup = result;
+      notify(result);
       monitoring = paused = false;
       phase = '';
       clearTimeout(timer);
@@ -294,8 +314,18 @@
     });
 
     return {
-      async show(capture) {
+      updated(view) {
+        if (lineup?.scopeEpoch !== view.scopeEpoch || pending) return;
+        lineup = view;
+        if (visit) {
+          monitoring = true;
+          schedule();
+          render();
+        }
+      },
+      async show(capture, update) {
         captureDraft = capture;
+        onLineup = update;
         if (visit) return;
         visit = new AbortController();
         const current = visit;
@@ -337,10 +367,12 @@
 
   let settings;
   global.NostalgexPairingSettings = Object.freeze({
-    show(capture) {
+    show(capture, update) {
       if (settings === undefined) settings = mount(global.document.getElementById('cfg-device-pairing'));
-      return settings?.show(capture);
+      return settings?.show(capture, update);
     },
+    restoreGuide,
+    updated(view) { settings?.updated(view); },
     returned() {
       if (global.location.hash !== '#sync-plex-return' ||
           global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return false;

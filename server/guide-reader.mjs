@@ -34,12 +34,32 @@ function projectItem(item, playback) {
   };
 }
 
-// The network adapter will own ingress policy and transport. This reader takes
-// a device secret and server-owned stores, and has no browser session path.
 export function createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference, now = Date.now }) {
   const cursorKey = randomBytes(32);
+  const administratorCursors = new WeakMap();
   let reading = false;
-  return async function readGuide(secret, query) {
+  function readGuide(secret, query) {
+    return read(query, verified => {
+      const device = credentials.getScopedDevice(secret);
+      const libraries = authorizedLibraries(verified, device);
+      if (!libraries.length) return null;
+      return { id: device.id, scope: device, validUntil: device.grantValidUntil,
+        sources: [[device.grant.providerServerId, { kind: device.grant.providerKind, libraries }]] };
+    });
+  }
+  readGuide.forAdministrator = (actor, query) => {
+    if (actor?.role !== 'admin' || !actor.isCurrent()) fail('guide_access_required');
+    if (!administratorCursors.has(actor.binding)) administratorCursors.set(actor.binding, randomBytes(32).toString('base64url'));
+    return read(query, verified => {
+      if (!actor.isCurrent() || !verified?.consent.sources.length) return null;
+      return { id: administratorCursors.get(actor.binding), scope: verified.scopeEpoch, validUntil: verified.verifiedUntil,
+        sources: verified.consent.sources.map(({ grant }) =>
+          [grant.providerServerId, { kind: grant.providerKind, libraries: grant.libraryIds }]) };
+    }, true);
+  };
+  return readGuide;
+
+  async function read(query, accessFor, allChannels = false) {
     const { fromSec, toSec, channelIds, cursor } = query ?? {};
     const selectChannels = channelIds === undefined;
     if (!positiveInt(fromSec) || !positiveInt(toSec) || fromSec >= toSec ||
@@ -47,16 +67,15 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
         (!selectChannels && (!Array.isArray(channelIds) || !channelIds.length || channelIds.length > maxChannels ||
           ![...channelIds].every(positiveInt) || new Set(channelIds).size !== channelIds.length)) ||
         (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,5}\.[\w-]{43}$/.test(cursor)))) fail('invalid_guide_window');
-    const device = credentials.getScopedDevice(secret);
-    const verified = device && canonical.getVerifiedLineup();
-    const libraries = authorizedLibraries(verified, device);
-    if (!libraries.length) fail('guide_access_required');
+    const access = accessFor(canonical.getVerifiedLineup());
+    if (!access) fail('guide_access_required');
+    const sources = new Map(access.sources);
     const window = channelSchedule.openWindow(fromSec, toSec);
     if (!window) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
     if (reading) fail('guide_busy');
 
     const channelSet = selectChannels ? null : new Set([...channelIds].sort((a, b) => a - b));
-    const cursorContext = JSON.stringify([window.generation, window.scope, device.id, device.grant, libraries, fromSec, toSec,
+    const cursorContext = JSON.stringify([window.generation, window.scope, access.id, access.scope, access.sources, fromSec, toSec,
       channelSet ? [...channelSet] : null]);
     const signature = position => createHmac('sha256', cursorKey).update(cursorContext).update('.' + position).digest('base64url');
     let skip = 0;
@@ -74,8 +93,8 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
         const item = parseScheduleItemKey(ratingKey);
         if (!item || !positiveInt(startSec) || !positiveInt(endSec) || endSec <= startSec ||
             !positiveInt(channel.id) || !positiveInt(channel.number)) fail('guide_unavailable');
-        if (item.providerServerId !== device.grant.providerServerId || !libraries.includes(item.libraryId)) continue;
-        if (selectChannels && !selected.has(channel.id)) {
+        if (!sources.get(item.providerServerId)?.libraries.includes(item.libraryId)) continue;
+        if (selectChannels && !allChannels && !selected.has(channel.id)) {
           if (selected.size === maxChannels) break;
           selected.add(channel.id);
         }
@@ -88,8 +107,8 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
 
       if (items.size) {
         for await (const row of libraryIndex.readItems(window.scope)) {
-          if (row.providerKind !== device.grant.providerKind || row.providerServerId !== device.grant.providerServerId ||
-              !libraries.includes(row.libraryId)) continue;
+          const source = sources.get(row.providerServerId);
+          if (row.providerKind !== source?.kind || !source.libraries.includes(row.libraryId)) continue;
           const key = scheduleItemKey(row);
           if (items.has(key)) {
             if (items.get(key)) fail('guide_unavailable');
@@ -99,14 +118,13 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
         if ([...items.values()].some(item => !item)) fail('guide_unavailable');
       }
 
-      const currentDevice = credentials.getScopedDevice(secret);
       const current = canonical.getVerifiedLineup();
-      if (!isDeepStrictEqual(currentDevice, device) || !isDeepStrictEqual(authorizedLibraries(current, currentDevice), libraries)) {
+      if (!isDeepStrictEqual(accessFor(current), access)) {
         fail('guide_access_required');
       }
       if (!window.isCurrent()) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
       const serverTimeSec = Math.floor(now() / 1000);
-      const validUntil = Math.min(serverTimeSec + 60, current.verifiedUntil, device.grantValidUntil, window.validUntil);
+      const validUntil = Math.min(serverTimeSec + 60, current.verifiedUntil, access.validUntil, window.validUntil);
       if (!(validUntil > serverTimeSec)) fail('guide_unavailable');
       const next = skip + blocks.length;
       const page = { configRevision: window.scope.configRevision, generation: window.generation,

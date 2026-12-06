@@ -439,8 +439,32 @@ try {
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, stageBody)).status, 409);
   equal((await ask('/api/v1/admin/lineup/stage', afterRestart, { ...stageBody, expectedRevision: published.body.configRevision })).status, 201);
   equal((await ask('/api/v1/admin/lineup/revalidate', afterRestart)).status, 429);
+  const updatePath = '/api/v1/admin/lineup/update';
+  const policyEdit = { configRevision: published.body.configRevision, scopeEpoch: published.body.scopeEpoch,
+    draft: structuredClone(collectionDraft.draft) };
+  policyEdit.draft.lineup.schedule.episodeOrder = policyEdit.draft.lineup.schedule.episodeOrder === 'classic' ? 'shuffle' : 'classic';
+  const expanded = structuredClone(policyEdit);
+  expanded.draft.sources[0].libraryIds.push('new-library');
+  equal((await ask(updatePath, afterRestart, expanded)).body.error.code, 'lineup_scope_requires_consent');
+  equal((await ask(updatePath, { Cookie: afterRestart.Cookie }, policyEdit)).status, 403);
+  const updateCalls = consentWeb.calls.length;
+  const updated = await ask(updatePath, afterRestart, policyEdit);
+  equal(updated.status, 200);
+  equal(updated.body.scopeEpoch, policyEdit.scopeEpoch);
+  equal(updated.body.configRevision === policyEdit.configRevision, false);
+  equal((await ask(updatePath, afterRestart, policyEdit)).body.error.code, 'lineup_revision_conflict');
+  const editorPath = '/api/v1/admin/lineup/editor';
+  equal((await ask(editorPath)).status, 401);
+  const editor = await ask(editorPath, afterRestart);
+  equal(editor.body, { configRevision: updated.body.configRevision, scopeEpoch: updated.body.scopeEpoch, draft: policyEdit.draft });
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if ((await ask(currentPath, afterRestart)).body.verificationState === 'verified') break;
+    await delay(25);
+  }
+  equal((await ask(indexPath, afterRestart)).body, indexed);
+  equal(consentWeb.calls.slice(updateCalls).some(c => new URL(c.url).pathname.endsWith('/all')), false);
   const disablePath = '/api/v1/admin/lineup/disable';
-  const disable = { configRevision: published.body.configRevision, scopeEpoch: published.body.scopeEpoch, confirm: true };
+  const disable = { configRevision: updated.body.configRevision, scopeEpoch: updated.body.scopeEpoch, confirm: true };
   equal((await ask(disablePath, { Cookie: afterRestart.Cookie }, disable)).status, 403);
   const disabled = await ask(disablePath, afterRestart, disable);
   equal(disabled.status, 200); equal(disabled.body.state, 'disabled'); equal(disabled.body.scopeEpoch === disable.scopeEpoch, false);

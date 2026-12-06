@@ -104,6 +104,7 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
     // The capped retry (#258) is driven for real by scripts/playback-recovery-browser-smoke.mjs.
     effectiveQualityFor: () => 'auto',
     CHANNELS: [], plexConnected: true, appState: 'connect', retroMode: false,
+    tunerChannel: id => context.CHANNELS.find(channel => channel.id === id),
     fsOverlayVisible: false, fsOverlayTimer: null,
     chNum: channel => channel.id, escapeHtml: value => value, itemGuideTitle: item => item.title,
     // The schedule clock and cosmetic renderers are fixtures; switching and advancing

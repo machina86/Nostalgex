@@ -118,6 +118,7 @@ const Layout = ctx.NostalgexProgramRowLayout;
 // ── 2. renderGrid on a night a movie crosses midnight ──
 vm.runInContext(`
   let CHANNELS = [];
+  let sharedTuner;
   let currentChannel = null;
   let guideVisible = false, guidePromoKey = null, guideFocusIndex = 0, guideSlotOffset = 0;
   const WATERSHED_GUIDE_LABEL = 'HELD';
@@ -130,6 +131,8 @@ vm.runInContext(`
   function isWatershedHold() { return false; }
   function addStripeCells() {}
   function applyGuideCursor() {}
+  ${fn("tunerNowSec")}
+  ${fn("getEnabledChannels")}
   ${fn("renderGrid")}
   this.grid = { set(c) { CHANNELS = c; }, offset(n) { guideSlotOffset = n; }, renderGrid };
 `, ctx);

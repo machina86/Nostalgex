@@ -41,7 +41,8 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
   try {
     state = await storage.read();
     if (state !== null) {
-      if (state.schemaVersion !== 1 || !uuid.test(state.configRevision) || !uuid.test(state.scopeEpoch) ||
+      if (state.schemaVersion !== 1 || !uuid.test(state.configRevision) ||
+          (state.indexRevision !== undefined && !uuid.test(state.indexRevision)) || !uuid.test(state.scopeEpoch) ||
           !uuid.test(state.consentId) || !state.draft || !Array.isArray(state.omittedPackagedStockIds) ||
           !state.omittedPackagedStockIds.every(id => Number.isSafeInteger(id) && id > 0)) throw unavailable();
       try { state.draft = validate(state.draft); }
@@ -66,6 +67,9 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
     available();
     return { configRevision: state?.configRevision ?? null, scopeEpoch: state?.scopeEpoch ?? null };
   }
+  function indexBase() {
+    return { ...base(), configRevision: state?.indexRevision ?? state?.configRevision ?? null };
+  }
   function status() {
     return { state: state === null ? 'not_configured' : state.retirement ?? (catalogMismatch ? 'catalog_mismatch' : 'published'),
       ...base(), verificationRequired: !currentVerification() };
@@ -75,6 +79,12 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
     const operation = tail.then(mutate);
     tail = operation.catch(() => {});
     return operation;
+  }
+  function omittedStockIds(draft) {
+    const submitted = new Set(draft.lineup.channels.filter(channel => channel.stock).map(channel => channel.id));
+    const enabled = new Set(draft.lineup.enabledBundleIds);
+    return [...new Set(catalog.bundles.filter(bundle => enabled.has(bundle.id))
+      .flatMap(bundle => bundle.channelIDs))].filter(id => !submitted.has(id)).sort((a, b) => a - b);
   }
   async function commit(next, authorize) {
     let renamed = false;
@@ -99,12 +109,8 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
       if (state?.consentId === verified.verificationId) throw new LineupDraftError('lineup_consent_already_published', 409);
       const draft = validate(verified.draft);
       const consent = consentSnapshot(draft, { accountToken: verified.proof.accountToken, sources: verified.sources });
-      const submitted = new Set(draft.lineup.channels.filter(channel => channel.stock).map(channel => channel.id));
-      const enabled = new Set(draft.lineup.enabledBundleIds);
-      const omittedPackagedStockIds = [...new Set(catalog.bundles.filter(bundle => enabled.has(bundle.id))
-        .flatMap(bundle => bundle.channelIDs))].filter(id => !submitted.has(id)).sort((a, b) => a - b);
       const next = { schemaVersion: 1, configRevision: isDeepStrictEqual(state?.draft, draft) ? current.configRevision : randomUUID(),
-        scopeEpoch: randomUUID(), consentId: verified.verificationId, draft, omittedPackagedStockIds, consent };
+        scopeEpoch: randomUUID(), consentId: verified.verificationId, draft, omittedPackagedStockIds: omittedStockIds(draft), consent };
       await commit(next, () => {
         const fresh = readVerified();
         if (fresh.verificationId !== verified.verificationId || fresh.proof.expiresAt <= now()) {
@@ -113,6 +119,34 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
       });
       catalogMismatch = false;
       // Shutdown may already be draining accepted publications. Return the commit result.
+      return { state: 'published', configRevision: next.configRevision, scopeEpoch: next.scopeEpoch, verificationRequired: true };
+    });
+  }
+
+  function updateLineup(expected, input, authorize) {
+    return enqueue(async () => {
+      const check = () => {
+        authorize();
+        if (!isDeepStrictEqual(base(), expected)) throw new LineupDraftError('lineup_revision_conflict', 409);
+      };
+      check();
+      if (!state?.consent || catalogMismatch) throw new LineupDraftError('lineup_not_configured', 409);
+      const draft = validate(input);
+      const sameLibraries = state.draft.sources.length === draft.sources.length && state.draft.sources.every(source => {
+        const updated = draft.sources.find(row => row.providerServerId === source.providerServerId);
+        return updated && updated.libraryIds.length === source.libraryIds.length &&
+          source.libraryIds.every(id => updated.libraryIds.includes(id));
+      });
+      if (!sameLibraries || draft.providerKind !== state.draft.providerKind) {
+        throw new LineupDraftError('lineup_scope_requires_consent', 409);
+      }
+      draft.sources = state.draft.sources;
+      if (isDeepStrictEqual(state.draft, draft)) return status();
+      const configRevision = randomUUID();
+      const sameCollections = isDeepStrictEqual(state.draft.lineup.collections, draft.lineup.collections);
+      const indexRevision = sameCollections ? indexBase().configRevision : configRevision;
+      const next = { ...state, draft, omittedPackagedStockIds: omittedStockIds(draft), configRevision, indexRevision };
+      await commit(next, check);
       return { state: 'published', configRevision: next.configRevision, scopeEpoch: next.scopeEpoch, verificationRequired: true };
     });
   }
@@ -146,7 +180,12 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
     },
     invalidateVerification(generation) { if (confirmed?.generation === generation) confirmed = undefined; },
   };
-  return { base, status, publish, verificationStorage,
+  return { base, indexBase, status, publish, updateLineup, verificationStorage,
+    editor() {
+      available();
+      if (!state?.consent || catalogMismatch) throw new LineupDraftError('lineup_not_configured', 409);
+      return structuredClone({ ...base(), draft: state.draft });
+    },
     confirmVerification(previous, sources) {
       if (writing || !isGeneration(previous.generation) || !isDeepStrictEqual(base(), previous.base)) {
         throw new LineupDraftError('lineup_revision_conflict', 409);

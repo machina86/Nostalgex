@@ -10,6 +10,8 @@ import { openChannelSchedule } from '../server/channel-schedule.mjs';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
 import { createGuideReader } from '../server/guide-reader.mjs';
 import { createGuideHandler } from '../server/guide-http.mjs';
+import { createAdminSessions } from '../server/admin-sessions.mjs';
+import { createAdministratorAuthorizer } from '../server/admin-authorization.mjs';
 import { createIngressPolicy } from '../server/ingress.mjs';
 import { openLibraryIndex } from '../server/library-index.mjs';
 import { plexGuidePlaybackReference } from '../server/plex-library-scan.mjs';
@@ -180,7 +182,10 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  handle = createGuideHandler({ ingress: createIngressPolicy({ origins: [origin], allowLanHttp: true }), credentials: store, readGuide: guide });
+  const sessions = createAdminSessions({ credentials: store });
+  const administratorAuthorization = createAdministratorAuthorizer({ credentials: store, sessions });
+  handle = createGuideHandler({ ingress: createIngressPolicy({ origins: [origin], allowLanHttp: true }), credentials: store,
+    readGuide: guide, sessions, administratorAuthorization });
   const ask = (token, body = dense, { path = '/api/v1/guide', method = 'POST', headers } = {}) => fetch(origin + path, {
     method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }), ...headers },
     body: method === 'POST' ? JSON.stringify(body) : undefined,
@@ -200,6 +205,36 @@ try {
   const automaticResponse = await ask(first.token, automatic);
   equal(automaticResponse.status, 200);
   equal((await automaticResponse.json()).airings, replacement.airings);
+
+  const adminPath = { path: '/api/v1/admin/guide' };
+  const browser = sessions.start({ administratorSecret: admin, origin, encrypted: false });
+  const browserHeaders = { Origin: origin, Cookie: 'nostalgex_admin=' + browser.sessionToken, 'X-Nostalgex-CSRF': browser.csrfToken };
+  equal((await ask(null, dense, { ...adminPath, headers: { Origin: origin } })).status, 401);
+  equal((await ask(null, dense, { ...adminPath, headers: { ...browserHeaders, 'X-Nostalgex-CSRF': '' } })).status, 403);
+  equal((await ask(first.token, dense, { ...adminPath, headers: browserHeaders })).status, 400);
+  equal((await ask(null, dense, { ...adminPath, headers: { ...browserHeaders, Origin: 'http://another.example' } })).status, 403);
+  const browserRead = body => ask(null, body, { ...adminPath, headers: browserHeaders });
+  const sameChannel = { ...dense, channelIds: [70002] };
+  const web = await browserRead(sameChannel);
+  const roku = await guide(first.token, sameChannel);
+  equal(web.status, 200);
+  equal(web.headers.get('cache-control'), 'no-store');
+  equal(roku.airings.length > 0, true);
+  equal(await web.json(), roku);
+  const widerWeb = await (await browserRead(dense)).json();
+  equal(JSON.stringify(widerWeb).match(/secret|https:|fixture-principal/), null);
+  equal(typeof widerWeb.nextCursor, 'string');
+  equal((await browserRead({ ...dense, cursor: widerWeb.nextCursor })).status, 200);
+  equal((await ask(first.token, { ...dense, cursor: widerWeb.nextCursor })).status, 409);
+  const anotherBrowser = sessions.start({ administratorSecret: admin, origin, encrypted: false });
+  equal((await ask(null, { ...dense, cursor: widerWeb.nextCursor }, { ...adminPath, headers: { Origin: origin,
+    Cookie: 'nostalgex_admin=' + anotherBrowser.sessionToken, 'X-Nostalgex-CSRF': anotherBrowser.csrfToken } })).status, 409);
+  confirmed = false;
+  equal((await browserRead(dense)).status, 403);
+  confirmed = true;
+  sessions.logout({ ...browser, origin, encrypted: false });
+  equal((await browserRead(dense)).status, 401);
+  sessions.close();
 
   const narrowing = await issue(grant('source-one', ['1', '2']));
   const widerPage = await guide(narrowing.token, dense);

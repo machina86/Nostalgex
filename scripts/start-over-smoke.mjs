@@ -56,6 +56,7 @@ function startOver(src, { signOutThrows = false } = {}) {
     document: { getElementById: el },
     location: { replace: (u) => calls.push(`replace ${u}`) },
     sleepTimer: { cancel() {} }, closePlaybackInfo() {}, stopVideo() {}, resetConnectScreen() {}, endScanWatch() {}, supersedeLibraryLoads() {},
+    disconnectSharedGuide() {},
     updateConfigPlexStatus() {}, hideGuide() {},
     clearLibraryCache() { calls.push("clearLibraryCache"); local.removeItem("plex90_library_cache"); },
     setLibraryPickOwed(on) { calls.push(`setLibraryPickOwed ${on}`); },   // signOut clears the library choice a sign-in owes

@@ -28,14 +28,17 @@ async function checkHttpLayout(card, copy, button, option, sideBySide) {
   }
 }
 
-async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, backend = 'plex', draft } = {}) {
+async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, publishedDraft, backend = 'plex', draft } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered;
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
   let approvalPolls = 0, verificationAttempts = 0;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
-    configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444' };
+    configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444',
+    updatedRevision: '55555555-5555-4555-8555-555555555555' };
+  if (publishedDraft) saved = { state: 'published', configRevision: ids.configRevision, scopeEpoch: ids.scopeEpoch };
+  const now = Math.floor(Date.now() / 1000);
   const fail = code => ({ error: { code } });
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -63,6 +66,7 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       if (path === 'session/restore') return reply(200, { role: 'admin', csrfToken: csrf });
       if (headers['x-nostalgex-csrf'] !== csrf) return reply(403, fail('csrf_required'));
       if (path === 'lineup/current') return reply(200, saved);
+      if (path === 'lineup/editor' && publishedDraft) return reply(200, { ...saved, draft: publishedDraft });
       if (path === 'lineup/stage') { staged = true; return reply(201, { draftId: ids.draftId }); }
       if (path === 'lineup/consent/start' && staged) {
         consentState = 'pending';
@@ -87,8 +91,23 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
         saved = { ...saved, state: 'disabled' };
         return reply(200, saved);
       }
+      if (path === 'lineup/update' && saved.state === 'published') {
+        if (body.configRevision !== saved.configRevision || body.scopeEpoch !== saved.scopeEpoch) return reply(409, fail('lineup_revision_conflict'));
+        saved = { ...saved, configRevision: ids.updatedRevision };
+        return reply(200, saved);
+      }
       if (path === 'lineup/index-status') return reply(200, { state: 'ready', items: 5 });
       if (path === 'lineup/schedule-status') return reply(200, { state: 'prepared', channels: 1 });
+      if (path === 'guide' && saved.state === 'published') {
+        const title = body.cursor ? 'The next program' : 'Live <Fixture>';
+        const revised = saved.configRevision === ids.updatedRevision;
+        const startSec = body.cursor ? now + 600 : now - 30;
+        return reply(200, { ...body, configRevision: saved.configRevision, generation: saved.configRevision,
+          serverTimeSec: now, validUntil: now + 60, nextCursor: body.cursor ? null : 'fixture-cursor',
+          airings: [{ title: revised && !body.cursor ? 'Updated program' : title,
+            channel: { id: 70012, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
+            type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }] });
+      }
       if (path === 'pairing/approve') {
         if (pauseApproval) { approvalEntered?.(); await pauseApproval; }
         return providerVerified ? reply(200, { state: 'approved' }) : reply(403, fail('provider_access_unverified'));
@@ -214,7 +233,7 @@ try {
   const localPanel = local.page.locator('#cfg-device-pairing');
   await localPanel.getByLabel('Server administrator key').fill(fixtureKey);
   const signIn = localPanel.getByRole('button', { name: 'SIGN IN' });
-  await checkHttpLayout(localPanel.locator('[data-pair-login] .cfg-row'), localPanel.locator('.cfg-sync-field'),
+  await checkHttpLayout(localPanel.locator('[data-pair-login] .cfg-row'), localPanel.locator('[data-pair-login] .cfg-sync-field'),
     signIn, localPanel.locator('[data-pair-http]'), true);
   equal(await signIn.isDisabled(), true);
   await localPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
@@ -241,7 +260,15 @@ try {
   equal(local.paths.find(row => row.path === 'lineup/stage').body, { expectedRevision: null, draft });
   equal(local.paths.find(row => row.path === 'lineup/consent/start').body, { draftId: local.ids.draftId, allowLanHttp: true });
   await local.page.goto(returned);
-  await local.page.evaluate(() => { plexConnected = true; updateConfigPlexStatus(); });
+  await local.page.evaluate(snapshot => {
+    plexConnected = true;
+    capturePlexLineupDraft = async () => snapshot;
+    globalThis.fixtureTunes = [];
+    playCurrentItem = (item, channel) => fixtureTunes.push({
+      title: item.title, channel: channel.id, offset: item.offsetSeconds, server: item.serverID, key: item.ratingKey,
+    });
+    updateConfigPlexStatus();
+  }, draft);
   await localPanel.getByText('Waiting for Plex approval…').waitFor();
   equal(await localPanel.locator('[data-pair-spinner]').isVisible(), true);
   equal(await localPanel.getByRole('button', { name: /check plex approval|verify and save|check status/i }).count(), 0);
@@ -254,14 +281,69 @@ try {
   await localPanel.getByText('The shared guide is ready on this server.').waitFor();
   equal(local.paths.filter(row => row.path === 'lineup/consent/poll').length, 2);
   equal(local.paths.filter(row => row.path === 'lineup/consent/verify').length, 2);
+  const grid = local.page.locator('#grid-body');
+  await grid.getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
+  equal(await localPanel.getByRole('button', { name: /view shared guide|use standalone/i }).count(), 0);
+  const request = local.paths.find(row => row.path === 'guide');
+  equal(request.body.toSec - request.body.fromSec, 10800);
+  equal(request.headers.authorization, undefined);
+  equal(request.headers['x-nostalgex-csrf'], csrf);
+  equal(await grid.locator('[data-channel-id="70012"] .grid-ch-num').textContent(), '12');
+  const [tuned] = await local.page.evaluate(() => fixtureTunes);
+  equal({ title: tuned.title, channel: tuned.channel, server: tuned.server, key: tuned.key },
+    { title: 'Live <Fixture>', channel: 70012, server: 'fixture-plex', key: '42' });
+  equal(tuned.offset >= 30 && tuned.offset < 32, true);
+  await grid.getByText('The next program', { exact: true }).waitFor({ state: 'attached' });
+  equal(local.paths.filter(row => row.path === 'guide').at(-1).body, { ...request.body, cursor: 'fixture-cursor' });
+  await local.page.evaluate(() => { toggleChannel(0); toggleChannel(0); });
+  await grid.getByText('Updated program', { exact: true }).waitFor({ state: 'attached' });
+  const updates = local.paths.filter(row => row.path === 'lineup/update');
+  equal(updates.length, 1);
+  equal(updates[0].body, { configRevision: local.ids.configRevision, scopeEpoch: local.ids.scopeEpoch, draft });
+  await local.page.evaluate(() => { fetchPlexLibrary = async () => {}; });
   await localPanel.getByRole('button', { name: 'DISABLE SYNC' }).click();
   await allow.waitFor();
+  await grid.getByText('Updated program', { exact: true }).waitFor({ state: 'detached' });
+  equal(await local.page.evaluate(() => localStorage.getItem('nostalgex_published_lineup')), null);
   equal(local.paths.find(row => row.path === 'lineup/publish').body, { requestId: local.ids.requestId, confirm: true });
   equal(local.paths.find(row => row.path === 'lineup/disable').body,
-    { configRevision: local.ids.configRevision, scopeEpoch: local.ids.scopeEpoch, confirm: true });
+    { configRevision: local.ids.updatedRevision, scopeEpoch: local.ids.scopeEpoch, confirm: true });
   equal(new URL(local.page.url()).hash, '');
   equal(local.errors, []);
   await local.context.close();
+  const attached = await fixture({ existingSession: true, publishedDraft: { ...draft, lineup: {
+    enabledBundleIds: ['nostalgex'], enabledFranchiseIds: [], disabledFranchiseIds: [], collections: [],
+    schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false },
+    channels: [{ id: 70012, number: 12, name: 'Published channel', colorHex: '#FF00FF', minItems: 1,
+      stock: false, enabled: true, category: 'general', rules: {} }],
+  } } });
+  await attached.page.waitForFunction(() => CHANNELS.some(ch => ch.id === 70012 && ch.name === 'Published channel'));
+  equal(attached.paths.some(row => row.path === 'lineup/editor'), true);
+  equal(attached.paths.some(row => row.path === 'lineup/update'), false);
+  const legacy = await attached.page.evaluate(async () => {
+    const before = selectedServers;
+    const oldFetch = plexLibraryFetchForServer;
+    try {
+      selectedServers = [{ url: 'https://fixture.example', machineIdentifier: '' }];
+      let probes = 0;
+      plexLibraryFetchForServer = async path => {
+        if (path !== '/identity') throw new Error('Unexpected request');
+        probes++;
+        return { MediaContainer: { machineIdentifier: 'fixture-plex' } };
+      };
+      return {
+        mismatch: await selectedSharedPlexServer('different-plex') === null,
+        matched: await selectedSharedPlexServer('fixture-plex') === selectedServers[0],
+        probes,
+      };
+    } finally {
+      selectedServers = before;
+      plexLibraryFetchForServer = oldFetch;
+    }
+  });
+  equal(legacy, { mismatch: true, matched: true, probes: 1 });
+  equal(attached.errors, []);
+  await attached.context.close();
   console.log(`pairing Settings browser smoke: ${checks} checks passed (${engine.name()}, direct approval, progress, session reuse and standalone gating)`);
 } finally {
   await browser.close();

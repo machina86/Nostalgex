@@ -24,6 +24,7 @@
 <script src="scripts/nostalgex-storage.js"></script>
 <script src="scripts/nostalgex-server-settings.js"></script>
 <script src="scripts/nostalgex-pairing-settings.js"></script>
+<script src="scripts/nostalgex-shared-guide.js"></script>
 <script src="scripts/nostalgex-library-load.js"></script>
 <script src="scripts/nostalgex-load-stall.js"></script>
 <script src="scripts/nostalgex-utf8-repair.js"></script>
@@ -3542,6 +3543,7 @@
   @keyframes cfg-sync-spin { to { transform: rotate(1turn); } }
   @media (prefers-reduced-motion: reduce) { .cfg-sync-spinner { animation: none; } }
   .cfg-sync-approval-status { flex-basis: 100%; }
+  .guide-source { padding: 6px 12px; color: var(--cyan); font-size: var(--fs-desc); }
 
   .sleep-chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .sleep-chip, .nx-btn, .nx-close {
@@ -4286,6 +4288,7 @@
 
   <!-- PREVUE-STYLE GRID GUIDE -->
   <div class="guide-grid" id="guide-grid">
+    <div class="guide-source" id="guide-source" role="status" hidden></div>
     <div class="grid-header">
       <div class="grid-channel-col">CHANNEL</div>
       <div class="grid-time-slots" id="grid-time-slots"></div>
@@ -4645,6 +4648,7 @@
       <section id="cfg-device-pairing" style="margin-top: 28px;" hidden>
         <div class="config-section-label">SERVER SYNC</div>
         <p class="cfg-row-desc" data-pair-message role="status"></p>
+        <p class="cfg-row-desc" data-pair-edit-status role="status"></p>
         <form data-pair-login hidden>
           <div class="cfg-row cfg-row--wrap">
             <div class="cfg-sync-field">
@@ -4933,6 +4937,7 @@
   function saveFranchiseChoices() {
     lsSet(ENABLED_FRANCHISES_KEY, JSON.stringify([...enabledFranchiseIDs].sort()));
     lsSet(DISABLED_FRANCHISES_KEY, JSON.stringify([...disabledFranchiseIDs].sort()));
+    queueSharedLineupEdit();
   }
 
   /** An explicit on or off. Both sets are kept so a franchise that starts on by default and
@@ -4983,10 +4988,11 @@
     renderBundleList();
     renderConfig();
     renderActiveGuide();
+    queueSharedLineupEdit();
 
     // If current channel got filtered out, select first available
     const visibleIDs = new Set(CHANNELS.map(ch => ch.id));
-    if (currentChannel && !visibleIDs.has(currentChannel)) {
+    if (!sharedTuner && currentChannel && !visibleIDs.has(currentChannel)) {
       const first = CHANNELS.find(ch => ch.enabled);
       if (first) switchChannel(first.id);
     }
@@ -5841,6 +5847,7 @@
   // removed everything in it, not because the channel has no content at all. Mirrors
   // Channel.isWatershedHold in Channel.swift.
   function isWatershedHold(channel, watershedEnabled) {
+    if (channel.shared) return false;
     if (!channel.itemPool || !channel.itemPool.length) return false;
     if (channel.timeRestrictions && channel.timeRestrictions.blockRatings) return false;
     const watershedOn = watershedEnabled != null
@@ -5949,7 +5956,10 @@
   function toggleWatershed() {
     // lsSet never throws and says whether it saved. Nothing changes if it did not: the
     // engine reads this same key, so a setting it cannot read would do nothing.
-    if (lsSet(WATERSHED_KEY, watershedOn() ? '0' : '1')) watershedChanged();
+    if (lsSet(WATERSHED_KEY, watershedOn() ? '0' : '1')) {
+      watershedChanged();
+      queueSharedLineupEdit();
+    }
     updateWatershedControls();
   }
 
@@ -6630,6 +6640,315 @@
     return (plexServerUrl || 'local').replace(/[^a-zA-Z0-9]/g, '_');
   }
 
+  const SHARED_LINEUP_KEY = 'nostalgex_published_lineup';
+  let sharedTuner;
+
+  function tunerNowSec() {
+    return sharedTuner?.snapshot?.nowSec() ?? Date.now() / 1000;
+  }
+
+  function tunerChannel(id) {
+    return (sharedTuner ? sharedTuner.snapshot?.channels || [] : CHANNELS).find(channel => channel.id === id);
+  }
+
+  function sharedAiringKey(item) {
+    return item ? JSON.stringify([item.serverID, item.ratingKey, item.startSec]) : null;
+  }
+
+  const sharedPlexIdentities = new WeakMap();
+  async function selectedSharedPlexServer(serverId) {
+    const selected = selectedServers;
+    const known = selected.find(server => (server.machineIdentifier || sharedPlexIdentities.get(server)) === serverId);
+    if (known) return known;
+    for (const server of selected) {
+      if (server.machineIdentifier || sharedPlexIdentities.has(server)) continue;
+      try {
+        // Older browser sign-ins saved a connection without its Plex resource ID.
+        const identity = await plexLibraryFetchForServer('/identity', server, { timeoutMs: 3000 });
+        const id = identity.MediaContainer.machineIdentifier;
+        if (selected !== selectedServers) return null;
+        if (validLineupId(id)) sharedPlexIdentities.set(server, id);
+        if (id === serverId) return server;
+      } catch (error) { /* Try another selected connection, never an address from the guide. */ }
+    }
+    return null;
+  }
+
+  function showSharedGuideStatus() {
+    const status = document.getElementById('guide-source');
+    status.hidden = !sharedTuner;
+    status.textContent = sharedTuner ? (sharedTuner.editMessage || sharedTuner.message || 'Shared TV guide') : '';
+    const settingsStatus = document.querySelector('[data-pair-edit-status]');
+    settingsStatus.textContent = sharedTuner?.editMessage || '';
+  }
+
+  function clearSharedListings(state) {
+    state.snapshot = undefined;
+    clearTimeout(state.expiryTimer);
+    stopVideo();
+    currentChannel = null;
+    renderActiveGuide();
+  }
+
+  function disconnectSharedGuide() {
+    if (!sharedTuner) return;
+    clearTimeout(sharedTuner.refreshTimer);
+    clearTimeout(sharedTuner.editTimer);
+    sharedTuner.controller.abort();
+    clearSharedListings(sharedTuner);
+    sharedTuner = undefined;
+    showSharedGuideStatus();
+  }
+
+  function showSharedGuide(view, read, initial = false, published = false) {
+    if (!plexConnected || mediaBackend !== 'plex' || isDemoMode) return false;
+    if (view && view.state !== 'published') {
+      try { localStorage.removeItem(SHARED_LINEUP_KEY); } catch (err) { /* Preference storage may be unavailable. */ }
+      const wasShared = Boolean(sharedTuner);
+      disconnectSharedGuide();
+      if (wasShared && !initial) void fetchPlexLibrary();
+      return false;
+    }
+    if (view) lsSet(SHARED_LINEUP_KEY, '1');
+    if (!sharedTuner) {
+      sharedTuner = { view, read, preferredChannel: currentChannel, controller: new AbortController(),
+        editVersion: 0, publishedEditVersion: 0 };
+      currentChannel = null;
+      stopVideo();
+      hideWatershedCard();
+      hideWeatherScreen();
+      resetGuideCursor();
+      guideStripeMode = false;
+      guidePromoKey = null;
+      guideFocusIndex = 0;
+      document.getElementById('plex-connect').style.display = 'none';
+      showGuide();
+      if (!configVisible) appState = 'guide';
+    }
+    const state = sharedTuner;
+    if (published) {
+      state.editBlocked = false;
+      state.publishedEditVersion = state.editVersion;
+      state.editRevision = view.configRevision;
+      state.editMessage = '';
+    }
+    const changed = view && !state.saving && view.configRevision !== state.view?.configRevision;
+    if (view && !state.saving) state.view = view;
+    if (read) {
+      const wasAuthorized = Boolean(state.read);
+      state.read = read;
+      if (!state.snapshot || changed || !wasAuthorized) void refreshSharedGuide(state);
+      if (state.view?.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
+      if (!wasAuthorized && state.editVersion > state.publishedEditVersion) queueSharedLineupEdit(false);
+    } else {
+      state.message = 'Sign in under Server Sync in Settings to load the shared guide.';
+      showSharedGuideStatus();
+    }
+    return true;
+  }
+
+  async function loadPublishedEditor(state) {
+    if (!state.read || !state.view || state.loadingEditor || state.editBlocked) return;
+    if (state.editVersion !== state.publishedEditVersion) {
+      state.editBlocked = true;
+      state.editMessage = 'Review your channel changes before using Update Sync Lineup in Settings.';
+      showSharedGuideStatus();
+      return;
+    }
+    state.loadingEditor = true;
+    const edit = state.editVersion;
+    try {
+      const { configRevision, draft } = await state.read('lineup/editor', state.controller.signal);
+      if (state !== sharedTuner || configRevision !== state.view.configRevision || configRevision === state.editRevision) return;
+      if (edit !== state.editVersion) {
+        state.editBlocked = true;
+        state.editMessage = 'Review your channel changes before using Update Sync Lineup in Settings.';
+        return;
+      }
+      const policy = draft.lineup;
+      const previous = new Map([...allChannelsUnfiltered, ...CHANNELS].map(ch => [ch.id, ch]));
+      const publishedIds = new Set(policy.channels.map(ch => ch.id));
+      const enabledBundles = new Set(policy.enabledBundleIds);
+      const publishedStock = new Set(bundles.filter(bundle => enabledBundles.has(bundle.id)).flatMap(bundle => bundle.channelIDs));
+      allChannelsUnfiltered = [
+        ...policy.channels.map(ch => {
+          const stock = ch.stock ? STOCK_CHANNELS.find(row => row.id === ch.id) : undefined;
+          return { ...stock, ...ch, color: ch.colorHex || stock?.colorHex, schedule: [], itemPool: previous.get(ch.id)?.itemPool || [] };
+        }),
+        ...STOCK_CHANNELS.filter(ch => !publishedIds.has(ch.id) && !publishedStock.has(ch.id)).map(ch =>
+          ({ ...ch, stock: true, color: ch.colorHex, enabled: ch.enabled !== false, itemPool: [], schedule: [] })),
+      ];
+      enabledBundleIDs = enabledBundles;
+      bundles.forEach(bundle => { bundle.enabled = enabledBundles.has(bundle.id); });
+      enabledFranchiseIDs = new Set(policy.enabledFranchiseIds);
+      disabledFranchiseIDs = new Set(policy.disabledFranchiseIds);
+      enabledCollectionKeys = new Set(policy.collections.map(({ providerServerId, collectionId }) => {
+        const source = selectedServers.find(row => row.machineIdentifier === providerServerId);
+        return (source?.machineIdentifier || providerServerId) + ':' + collectionId;
+      }));
+      state.timezone = policy.schedule.timezone;
+      lsSet(EPISODE_ORDER_KEY, policy.schedule.episodeOrder);
+      lsSet(WATERSHED_KEY, policy.schedule.watershed ? '1' : '0');
+      applyEpisodeOrder();
+      updateEpisodeOrderControls();
+      updateWatershedControls();
+      applyBundleFilter();
+      state.editRevision = configRevision;
+      renderConfig();
+      if (configVisible && configTab === 'bundles') renderBundleList();
+    } catch (error) {
+      if (state === sharedTuner) state.editMessage = 'The published channel settings are unavailable. Reopen Server Sync to retry.';
+    } finally {
+      state.loadingEditor = false;
+      if (state === sharedTuner) showSharedGuideStatus();
+    }
+  }
+
+  async function refreshSharedGuide(state) {
+    if (state.loading || !state.read || state !== sharedTuner) return;
+    clearTimeout(state.refreshTimer);
+    state.loading = true;
+    state.message = state.snapshot ? '' : 'Loading the shared TV guide…';
+    showSharedGuideStatus();
+    const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(40000)]);
+    let delay = 5000;
+    try {
+      const snapshot = await NostalgexSharedGuide.readWindow(state.read, signal);
+      if (state !== sharedTuner) return;
+      if (snapshot.revision !== state.view?.configRevision && !state.saving) {
+        const view = await state.read('lineup/current', signal);
+        if (state !== sharedTuner) return;
+        if (view.configRevision === snapshot.revision) showSharedGuide(view, state.read);
+      }
+      const focused = getEnabledChannels()[guideFocusIndex]?.id;
+      snapshot.channels.forEach(channel => {
+        channel.color = channel.colorHex = CHANNELS.find(ch => ch.id === channel.id)?.colorHex || '#00D4FF';
+        buildChannelSchedule(channel, snapshot.nowSec());
+      });
+      state.snapshot = snapshot;
+      state.message = snapshot.channels.length ? '' : 'No programs in the shared guide window.';
+      const remaining = snapshot.expiresAt - performance.now();
+      delay = Math.max(1000, Math.min(25000, remaining / 2));
+      clearTimeout(state.expiryTimer);
+      state.expiryTimer = setTimeout(() => {
+        if (state !== sharedTuner) return;
+        clearSharedListings(state);
+        state.message = 'The shared guide expired. Waiting for the server…';
+        showSharedGuideStatus();
+      }, remaining);
+      guideFocusIndex = Math.max(0, snapshot.channels.findIndex(ch => ch.id === focused));
+      if (!tunerChannel(currentChannel)) {
+        const channel = tunerChannel(state.preferredChannel) || snapshot.channels.find(ch => ch.schedule.length) || snapshot.channels[0];
+        currentChannel = null;
+        if (channel) {
+          switchChannel(channel.id);
+          if (configVisible) appState = 'config';
+        } else stopVideo();
+      }
+      renderActiveGuide();
+    } catch (error) {
+      if (state !== sharedTuner) return;
+      if (error.status === 401 || error.code === 'csrf_required') {
+        state.read = undefined;
+        clearSharedListings(state);
+        state.message = 'Sign in under Server Sync in Settings to resume the shared guide.';
+      } else {
+        if (error.status === 403) {
+          clearSharedListings(state);
+          const view = await state.read('lineup/current', signal).catch(() => null);
+          if (state !== sharedTuner) return;
+          if (view && view.state !== 'published') {
+            showSharedGuide(view);
+            return;
+          }
+        }
+        state.message = state.snapshot ? 'Waiting for the updated shared guide…' : 'Shared guide unavailable. Retrying…';
+      }
+    } finally {
+      state.loading = false;
+      if (state === sharedTuner) {
+        showSharedGuideStatus();
+        if (state.read) state.refreshTimer = setTimeout(() => void refreshSharedGuide(state), delay);
+      }
+    }
+  }
+
+  function queueSharedLineupEdit(changed = true) {
+    const state = sharedTuner;
+    if (!state) return;
+    if (changed) state.editVersion++;
+    clearTimeout(state.editTimer);
+    if (state.saving || state.editBlocked || state.loadingEditor) return;
+    state.editTimer = setTimeout(() => void publishSharedLineupEdit(state), 450);
+  }
+
+  async function publishSharedLineupEdit(state) {
+    if (state !== sharedTuner || state.saving || state.editVersion === state.publishedEditVersion) return;
+    if (!state.read || !state.view) {
+      state.editMessage = 'Sign in under Server Sync in Settings to publish your changes.';
+      showSharedGuideStatus();
+      return;
+    }
+    if (state.view.configRevision !== state.editRevision) {
+      state.editBlocked = true;
+      state.editMessage = 'Review your channel changes before using Update Sync Lineup in Settings.';
+      showSharedGuideStatus();
+      return;
+    }
+    state.saving = true;
+    const edit = state.editVersion;
+    state.editMessage = 'Publishing lineup changes…';
+    showSharedGuideStatus();
+    try {
+      const draft = await capturePlexLineupDraft();
+      if (state !== sharedTuner || edit !== state.editVersion) return;
+      const { configRevision, scopeEpoch } = state.view;
+      const updated = await state.read('lineup/update', state.controller.signal, { configRevision, scopeEpoch, draft });
+      if (state !== sharedTuner) return;
+      state.view = updated;
+      state.editRevision = updated.configRevision;
+      state.publishedEditVersion = edit;
+      state.editMessage = '';
+      NostalgexPairingSettings.updated(updated);
+      if (updated.configRevision !== configRevision) void refreshSharedGuide(state);
+    } catch (error) {
+      if (state !== sharedTuner || edit !== state.editVersion) return;
+      if (error.status === 401 || error.code === 'csrf_required') {
+        state.read = undefined;
+        state.editMessage = 'Sign in under Server Sync in Settings to publish your changes.';
+      } else if (error.code === 'lineup_scope_requires_consent') {
+        state.editBlocked = true;
+        state.editMessage = 'Plex libraries changed. Use Update Sync Lineup in Settings to authorize them.';
+      } else if (error.code === 'lineup_revision_conflict') {
+        state.editBlocked = true;
+        state.editMessage = 'The published lineup changed elsewhere. Review your settings before using Update Sync Lineup.';
+      } else if (error.message !== 'lineup_selection_changed') {
+        state.editBlocked = true;
+        state.editMessage = 'Lineup changes could not be published. Use Update Sync Lineup in Settings to retry.';
+      }
+    } finally {
+      state.saving = false;
+      if (state === sharedTuner) {
+        showSharedGuideStatus();
+        if (state.read && !state.editBlocked && state.editVersion !== state.publishedEditVersion) queueSharedLineupEdit(false);
+      }
+    }
+  }
+
+  async function restoreSharedGuide() {
+    if (mediaBackend !== 'plex' || !plexConnected || isDemoMode || pageMeta('nostalgex-build') !== 'selfhost') return false;
+    if (sharedTuner) return true;
+    const account = plexToken;
+    try {
+      const result = await NostalgexPairingSettings.restoreGuide(AbortSignal.timeout(5000));
+      if (!plexConnected || plexToken !== account) return true;
+      if (result) return showSharedGuide(result.view, result.read, true);
+    } catch (error) { /* Standalone builds and signed-out administrator sessions may not have a guide. */ }
+    if (!plexConnected || plexToken !== account) return true;
+    try { return localStorage.getItem(SHARED_LINEUP_KEY) === '1' && showSharedGuide(); }
+    catch (error) { return false; }
+  }
+
   // The schedule is the Apple TV's, minute for minute: the same engine
   // (scripts/nostalgex-daily-manifest.js), the same 24-hour guide window across midnight,
   // the same answer to one title on two channels, the same tune and the same next pick.
@@ -6640,7 +6959,11 @@
    * (ChannelScheduleBuilder.buildSchedule), `_manifestBlocks` its 24-hour window for the
    * guide rows, `schedule` the rows the panels read, now first, its offset from the clock.
    */
-  function buildChannelSchedule(channel, nowSec = Date.now() / 1000) {
+  function buildChannelSchedule(channel, nowSec = channel.shared ? tunerNowSec() : Date.now() / 1000) {
+    if (channel.shared) {
+      channel.schedule = NostalgexSharedGuide.atTime(channel, nowSec, formatTime);
+      return;
+    }
     if (channel.weather) { buildWeatherSchedule(channel, nowSec); return; }
     channel.itemPool = (channel.itemPool || []).filter(item => item && item.duration > 0);
     const items = getTimeFilteredPool(channel);
@@ -6720,6 +7043,7 @@
     applyEpisodeOrder();
     rebuildAllSchedules();
     renderActiveGuide();
+    queueSharedLineupEdit();
   }
 
   /**
@@ -6755,6 +7079,10 @@
    * keeps counting, so once the guide is 10 s or more into the programme a natural end starts, it joins where the clock is.
    */
   function nextAfterEnd(channel, endedItem, fromNaturalEnd) {
+    if (channel.shared) {
+      const now = tunerChannel(channel.id)?.schedule[0];
+      return now && sharedAiringKey(now) !== sharedAiringKey(endedItem) ? now : null;
+    }
     const pool = getTimeFilteredPool(channel);
     const pick = NostalgexDailyManifest.advancePick(channel, pool, endedItem ? endedItem.ratingKey : null,
       Date.now() / 1000, guideLineup(), manifestServerKey(), fromNaturalEnd, true);
@@ -6771,7 +7099,7 @@
     if (!gridBody || !timeSlots) return;
 
     // Calculate 2-hour time window starting at current half-hour
-    const now = new Date();
+    const now = new Date(tunerNowSec() * 1000);
     const nowMs = now.getTime();
     const windowStartMs = Math.floor(nowMs / 1800000) * 1800000 + guideSlotOffset * 1800000; // round down to 30 min, then the time cursor
     const windowEndMs = windowStartMs + 7200000; // 2 hours
@@ -6793,11 +7121,11 @@
 
     // Render channel rows
     gridBody.innerHTML = '';
-    const enabledChannels = CHANNELS.filter(ch => ch.enabled);
+    const enabledChannels = getEnabledChannels();
     const fragment = document.createDocumentFragment();
 
     // Seasonal invitation above channel one (mirrors SeasonalInviteRow on tvOS).
-    const offer = seasonalBundleOnOffer();
+    const offer = sharedTuner ? null : seasonalBundleOnOffer();
     if (offer) {
       const row = document.createElement('div');
       row.className = 'grid-row grid-row--promo grid-row--seasonal';
@@ -6899,13 +7227,12 @@
         bar.textContent = wxGuideLabel();
         bar.title = bar.textContent;
         progsCol.appendChild(bar);
-      } else if (ch.schedule && ch.schedule.length > 0 && ch.itemPool && ch.itemPool.length > 0) {
-        const items = getTimeFilteredPool(ch);
+      } else if (ch.shared || (ch.schedule && ch.schedule.length > 0 && ch.itemPool && ch.itemPool.length > 0)) {
         const nowSec = nowMs / 1000;
         const windowStartSec = windowStartMs / 1000;
 
         const blocks = ch._manifestBlocks || NostalgexDailyManifest.getManifestBlocks(
-          ch, items, nowMs, manifestServerKey()
+          ch, getTimeFilteredPool(ch), nowMs, manifestServerKey()
         );
 
         // ProgramRowLayout.segments: a cursor walk, so the row is never wider than the window. Since #315 an airing that
@@ -7100,7 +7427,7 @@
   // Only those are remembered for OPEN ON LAST CHANNEL; the page's own (the first channel after a load, the
   // fallback when a package goes) are not, so they never replace the channel the viewer was last on.
   function switchChannel(channelId, byViewer) {
-    const ch = CHANNELS.find(c => c.id === channelId);
+    const ch = tunerChannel(channelId);
     if (!ch || !ch.enabled) return;
     if (currentChannel === channelId) return;
 
@@ -7111,7 +7438,7 @@
     const sleepEnded = document.getElementById('sleep-ended');
     if (sleepEnded) sleepEnded.hidden = true;
     currentChannel = channelId;
-    if (byViewer === true && plexConnected) rememberLastChannel(ch);
+    if (byViewer === true && plexConnected && !ch.shared) rememberLastChannel(ch);
     appState = 'player';
     document.getElementById('player-screen').classList.add('has-channel');
     document.getElementById('key-hints').style.display = 'flex';
@@ -7119,17 +7446,25 @@
     // Rebuild schedule for this channel (clock-based position may have changed). Its first
     // row is what tuning in plays on the Apple TV (AppState.selectChannel): what is on by the
     // clock, from where it is now, even on a channel the guide shows giving a title way.
-    if (ch.weather || (ch.itemPool && ch.itemPool.length > 0)) {
+    if (ch.shared || ch.weather || (ch.itemPool && ch.itemPool.length > 0)) {
       buildChannelSchedule(ch);
     }
 
     const now = ch.schedule[0];
     const next = ch.schedule[1];
+    if (ch.shared) sharedTuner.tunedAiring = sharedAiringKey(now);
 
     // Watershed can empty a channel without it being empty: say so with the card, below,
     // rather than leave a black screen (AppState.playCurrentItem's .watershedHold).
     const watershedHeld = !now && isWatershedHold(ch);
-    if (!now && !watershedHeld) { stopVideo(); return; }
+    if (!now && !watershedHeld) {
+      stopVideo();
+      if (ch.shared) {
+        showVideoError('Nothing is airing on this channel right now.');
+        renderActiveGuide();
+      }
+      return;
+    }
 
     // Gentle tuning haze on channel change — a soft fade (via the overlay's 0.35s CSS
     // transition) at a restrained peak, not a hard full-brightness flash. Skipped when
@@ -7176,8 +7511,8 @@
     if (ch.weather) {
       startWeatherScreen(ch);
     } else if (plexConnected && now.ratingKey) {
-      playCurrentItem(now, ch);
       display.classList.remove('active');
+      playCurrentItem(now, ch);
     } else {
       // Demo mode: show text display
       display.classList.add('active');
@@ -7589,6 +7924,16 @@
       showPlaybackFailure(classifyPlaybackFailure({ noSource: true }), false);
       return;
     }
+    if (channel.shared) {
+      const server = await selectedSharedPlexServer(item.serverID);
+      if (!ownsPlaybackRequest(request)) return;
+      if (!server?.url || !server.token) {
+        showVideoError('This Plex server is not selected in Servers & Accounts.');
+        return;
+      }
+      item.serverUrl = server.url;
+      item.serverToken = server.token;
+    }
 
     clearVideoError();
     disarmPlayRetry();   // a retry armed for the outgoing program must not start this one
@@ -7961,7 +8306,7 @@
     consecutivePlaybackFailures += 1;
     console.warn('[PLEX 90] Playback failed', item && item.title,
       `(${consecutivePlaybackFailures}/${MAX_CONSECUTIVE_FAILURES})`);
-    const willSkip = consecutivePlaybackFailures < MAX_CONSECUTIVE_FAILURES;
+    const willSkip = !channel.shared && consecutivePlaybackFailures < MAX_CONSECUTIVE_FAILURES;
     showPlaybackFailure(failure, willSkip);
     if (!willSkip) return;   // five in a row points at the server or the device; park rather than spin
     // Five seconds, same as the Apple TV: long enough to read why.
@@ -7976,9 +8321,11 @@
   // A programme ended: on its own (`fromNaturalEnd`), or skipped after a stall or a failure.
   // What plays next is the Apple TV's pick (nextAfterEnd), not simply what the clock says.
   function onItemEnded(channel, endedItem, fromNaturalEnd = false) {
+    if (channel.shared) channel = tunerChannel(channel.id) || channel;
     buildChannelSchedule(channel);
     const next = nextAfterEnd(channel, endedItem, fromNaturalEnd);
     if (next && next.ratingKey) {
+      if (channel.shared) sharedTuner.tunedAiring = sharedAiringKey(next);
       playCurrentItem(next, channel);
       // Update UI
       document.getElementById('np-title').textContent = next.title.toUpperCase();
@@ -8026,7 +8373,8 @@
     // The panel shows the focused channel while the cursor is on one (the playing channel otherwise), and
     // when the guide's window has been moved later than now, the programme at its left edge.
     const focusedCh = guideVisible && !guidePromoKey ? getEnabledChannels()[guideFocusIndex] : null;
-    const playingCh = CHANNELS.find(c => c.id === currentChannel);
+    const playingCh = tunerChannel(currentChannel);
+    if (focusedCh?.shared) buildChannelSchedule(focusedCh);
     const ch = focusedCh && focusedCh.schedule && focusedCh.schedule[0] ? focusedCh : playingCh;
     if (!ch || !ch.schedule[0]) return;
 
@@ -8035,8 +8383,8 @@
     let preview = null;
     if (guideCursorTime !== null && ch._manifestBlocks) {
       const GC = NostalgexGuideCursor;
-      const cur = GC.current(ch._manifestBlocks, guideCursorTime, Date.now() / 1000);
-      if (cur && cur.startSec > Date.now() / 1000) preview = { entry: cur, next: GC.entryAfter(ch._manifestBlocks, cur) };
+      const cur = GC.current(ch._manifestBlocks, guideCursorTime, tunerNowSec());
+      if (cur && cur.startSec > tunerNowSec()) preview = { entry: cur, next: GC.entryAfter(ch._manifestBlocks, cur) };
     }
     const now = preview ? { progress: 0 } : ch.schedule[0];
     const next = preview ? (preview.next ? preview.next.item : null) : ch.schedule[1];
@@ -8069,7 +8417,7 @@
     // UP NEXT: one plain line, as on the Apple TV (all platforms, Chad 2026-11-15): the programme's title in a highlight colour, two
     // spaces, then "UP NEXT IN 24 MIN". Whole minutes from now to the next programme's start, rounded down, "UP NEXT IN LESS THAN 1
     // MIN" under a minute (scripts/nostalgex-up-next.js). A long title is cut with an ellipsis before the label is.
-    const upNextSeconds = nextStartSec !== null ? nextStartSec - Date.now() / 1000 : (now && now.endSec ? now.endSec - Date.now() / 1000 : 0);
+    const upNextSeconds = nextStartSec !== null ? nextStartSec - tunerNowSec() : (now && now.endSec ? now.endSec - tunerNowSec() : 0);
     const upNextEl = document.getElementById('info-upnext');
     upNextEl.textContent = '';
     if (next) {
@@ -8205,7 +8553,7 @@
 
 
   function getEnabledChannels() {
-    return CHANNELS.filter(ch => ch.enabled);
+    return sharedTuner ? sharedTuner.snapshot?.channels || [] : CHANNELS.filter(ch => ch.enabled);
   }
 
   function nextChannel() {
@@ -8326,7 +8674,7 @@
     if (!entries || !guideVisible || guideStripeMode) return;
     const row = document.querySelector('.grid-row.focused:not(.grid-row--promo)');
     if (!row) return;
-    const cur = NostalgexGuideCursor.current(entries, guideCursorTime, Date.now() / 1000);
+    const cur = NostalgexGuideCursor.current(entries, guideCursorTime, tunerNowSec());
     const cell = cur ? [...row.querySelectorAll('.grid-program')].find((c) => Number(c.dataset.start) === cur.startSec) : null;
     if (cell) cell.classList.add('grid-program--cursor');
     row.classList.toggle('grid-row--has-cursor', !!cell);
@@ -8340,7 +8688,7 @@
     const entries = focusedGuideEntries();
     if (!entries) return false;
     const GC = NostalgexGuideCursor;
-    const nowSec = Date.now() / 1000;
+    const nowSec = tunerNowSec();
     const target = forward ? GC.next(entries, guideCursorTime, nowSec) : GC.previous(entries, guideCursorTime, nowSec);
     if (!target) return false;
     guideCursorTime = GC.cursorFor(target, nowSec);
@@ -8463,7 +8811,7 @@
     const idx = CHANNELS.findIndex(c => c.id === channelId);
     if (idx === -1) return;
 
-    if (currentChannel === channelId) {
+    if (!sharedTuner && currentChannel === channelId) {
       const other = CHANNELS.find(c => c.enabled && c.id !== channelId);
       if (other) switchChannel(other.id);
     }
@@ -8693,10 +9041,10 @@
       });
     }
 
-    saveChannelConfig();
+    saveChannelConfig(false);
   }
 
-  function saveChannelConfig() {
+  function saveChannelConfig(publish = true) {
     // Collection and found-franchise channels are rebuilt from the server scan, the library
     // and the saved switches (nostalgex_enabled_collections, nostalgex_enabled_franchises);
     // restoring one here would bring it back as a custom channel with no rules.
@@ -8717,6 +9065,7 @@
     // storage failure must never reach fetchPlexLibrary(): this write used to throw
     // QuotaExceededError out of it and the page called a healthy server "unreachable" (#152).
     lsSet('plex90_channel_config', JSON.stringify(config));
+    if (publish) queueSharedLineupEdit();
   }
 
   const CONFIG_VERSION = 11;
@@ -9166,7 +9515,7 @@
   function chooseTrack(kind, value) {
     if (kind === 'audio') {
       const item = currentPlayingItem;
-      const ch = CHANNELS.find(c => c.id === currentChannel);
+      const ch = tunerChannel(currentChannel);
       if (!item || !ch) return;
       item._audioChoice = Number(value);
       playCurrentItem(item, ch);
@@ -9806,7 +10155,7 @@
     lsSet('plex90_audio_language', val);
     // Restart playback on current item so the new audio track takes effect
     if (currentPlayingItem && currentChannel) {
-      const ch = CHANNELS.find(c => c.id === currentChannel);
+      const ch = tunerChannel(currentChannel);
       if (ch) playCurrentItem(currentPlayingItem, ch);
     }
   }
@@ -9844,7 +10193,7 @@
     const burning = !!(activePlaybackRequest && activePlaybackRequest.burnedSubtitleIndex != null);
     const wanted = (subtitlesEnabled || shouldAutoEnableSubs(currentPlayingItem.audioStreams || [])) && pick && !pick.external;
     if (!!wanted !== burning || (wanted && activePlaybackRequest.burnedSubtitleIndex !== pick.index)) {
-      const ch = CHANNELS.find(c => c.id === currentChannel);
+      const ch = tunerChannel(currentChannel);
       if (ch) playCurrentItem(currentPlayingItem, ch);
     }
   }
@@ -9886,7 +10235,7 @@
 
   function updateFsOverlay() {
     if (!currentChannel) return;
-    const ch = CHANNELS.find(c => c.id === currentChannel);
+    const ch = tunerChannel(currentChannel);
     if (!ch || !ch.schedule || !ch.schedule[0]) return;
     const now = ch.schedule[0];
     document.getElementById('fs-overlay-channel').textContent = `CH ${String(chNum(ch)).padStart(2,'0')} · ${ch.name}`;
@@ -10525,7 +10874,8 @@
     if (main) main.scrollTop = 0;
     if (tab === 'bundles') { showChannelsPage('list'); }
     if (tab === 'server' && plexConnected && !isDemoMode && mediaBackend === 'plex') {
-      globalThis.NostalgexPairingSettings?.show(capturePlexLineupDraft);
+      globalThis.NostalgexPairingSettings?.show(capturePlexLineupDraft,
+        (view, read, published) => showSharedGuide(view, read, false, published));
     } else globalThis.NostalgexPairingSettings?.hide();
     if (opts && opts.enter) enterConfigContent();
   }
@@ -10677,7 +11027,7 @@
   }
 
   function readLineupDraftPolicy() {
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timezone = sharedTuner?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
     if (!Number.isSafeInteger(channelCatalogVersion) || channelCatalogVersion < 1 || !timezone) {
       throw new Error('lineup_catalog_unavailable');
     }
@@ -10924,7 +11274,8 @@
     setLibraryPickOwed(false);   // a choice made in Settings is the choice: nothing is owed at the next launch
     clearLibraryCache();
     renderLibraryRows(LSEL.sectionId(sec.serverId, sec.key));
-    rescanLibrary({ cause: 'switch' });
+    if (sharedTuner) queueSharedLineupEdit();
+    else rescanLibrary({ cause: 'switch' });
   }
 
   // ══════════════════════════════════════
@@ -10957,7 +11308,7 @@
   async function refreshLibraryIfChanged() {
     const LR = NostalgexLibraryRefresh;
     const loader = document.getElementById('loading-library');
-    if (!plexConnected || rescanRunning || libraryRefreshRunning || (loader && loader.style.display === 'flex')) return;
+    if (sharedTuner || !plexConnected || rescanRunning || libraryRefreshRunning || (loader && loader.style.display === 'flex')) return;
     const nowSec = Date.now() / 1000;
     if (!LR.isDue(nowSec, lastLibraryLoadAt / 1000, lastLibraryCheckAt / 1000)) return;
     lastLibraryCheckAt = Date.now();
@@ -11903,6 +12254,7 @@
     document.getElementById('config-overlay').classList.remove('open');
     configVisible = false;
     globalThis.NostalgexPairingSettings?.hide();
+    disconnectSharedGuide();
     sleepTimer.cancel();
     closePlaybackInfo();
     supersedeLibraryLoads();   // a read still running for the account that left must not save or build
@@ -12083,6 +12435,10 @@
     ssSet('plex90_selected_servers', JSON.stringify(selectedServers));
     updateConfigPlexStatus();
     supersedeLibraryLoads();   // a read of the old server set must not save or build
+    if (sharedTuner) {
+      queueSharedLineupEdit();
+      return;
+    }
 
     // Rebuild library from updated server set
     try {
@@ -12565,6 +12921,7 @@
 
   function saveEnabledCollectionKeys() {
     lsSet(ENABLED_COLLECTIONS_KEY, JSON.stringify([...enabledCollectionKeys]));
+    queueSharedLineupEdit();
   }
 
   // Collection ids are `${serverKey}:${ratingKey}`, saved as the viewer's switches, so the
@@ -12750,7 +13107,7 @@
     renderConfig();
     if (guideVisible) renderActiveGuide();
     if (configVisible && configTab === 'bundles') renderBundleList();
-    if (currentChannel && !CHANNELS.some(ch => ch.id === currentChannel)) {
+    if (!sharedTuner && currentChannel && !CHANNELS.some(ch => ch.id === currentChannel)) {
       const first = CHANNELS.find(ch => ch.enabled);
       if (first) switchChannel(first.id);
     }
@@ -13723,6 +14080,7 @@
   // content, say so (issue #129). Without this the screen stayed black with nothing to press.
   const emptyGuideShown = () => document.getElementById('plex-empty').style.display === 'flex';
   function tuneFirstOrShowEmpty() {
+    if (sharedTuner) return;
     // A load that ends while Settings is open (a server switch) leaves the viewer in Settings: the channel is tuned and the empty state is
     // set behind it, but the app state stays 'config' (a tune sets it to 'player', and the keys read it), and closing Settings sets it right.
     const inSettings = configVisible && appState === 'config';
@@ -13849,6 +14207,7 @@
     const LL = globalThis.NostalgexLibraryLoad;
     // First setup: CHOOSE YOUR LIBRARIES, between the server step and the scan. Back goes to the server list.
     if (await maybeChooseLibraries() === 'back') return;
+    if (await restoreSharedGuide()) return;
     document.getElementById('plex-connect').style.display = 'none';
     document.getElementById('plex-waiting').classList.remove('active');
     document.getElementById('server-picker').classList.remove('active');
@@ -13967,15 +14326,23 @@
   function tickProgress() {
     // 9 PM and midnight move the Watershed gate with no one touching a control; a card
     // whose hold has lifted (new titles, the switch) clears here too.
-    watershedChanged();
-    if (watershedHeldChannel !== null) releaseWatershedHold();
+    if (!sharedTuner) {
+      watershedChanged();
+      if (watershedHeldChannel !== null) releaseWatershedHold();
+    }
     if (!currentChannel) return;
 
-    const ch = CHANNELS.find(c => c.id === currentChannel);
+    const ch = tunerChannel(currentChannel);
     if (!ch) return;
 
     // Rebuild schedule for the current channel only (cheap)
     buildChannelSchedule(ch);
+    if (ch.shared && sharedTuner.tunedAiring !== sharedAiringKey(ch.schedule[0]) && !sleepStoppedPlayback) {
+      currentChannel = null;
+      switchChannel(ch.id);
+      if (configVisible) appState = 'config';
+      return;
+    }
     if (!ch.schedule[0]) return;
 
     const now = ch.schedule[0];
@@ -13984,7 +14351,7 @@
     const itemKey = now.ratingKey || now.title;
     if (itemKey !== _lastTickItemKey) {
       _lastTickItemKey = itemKey;
-      rebuildAllSchedules();
+      if (!ch.shared) rebuildAllSchedules();
       renderActiveGuide();
     }
 
@@ -14340,7 +14707,7 @@
     // Number keys for direct channel tuning
     const num = parseInt(key);
     if (num >= 1 && num <= 9) {
-      const ch = CHANNELS.find(c => c.id === num && c.enabled);
+      const ch = getEnabledChannels().find(c => chNum(c) === num);
       if (ch) switchChannel(ch.id, true);
       e.preventDefault();
       return;
