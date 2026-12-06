@@ -4,6 +4,10 @@
     <field id="origin" type="string" />
     <field id="providerServerId" type="string" />
     <field id="useTestCa" type="boolean" />
+    <field id="manualOrigin" type="boolean" />
+    <field id="discover" type="boolean" />
+    <field id="discovered" type="array" alwaysNotify="true" />
+    <field id="advertisedServerId" type="string" />
     <field id="cancel" type="boolean" />
     <field id="disconnect" type="boolean" />
     <field id="status" type="string" />

@@ -52,6 +52,17 @@ try {
   await rejects(() => createServerRuntime({ env }));
   await rejects(() => readdir(env.NOSTALGEX_SERVER_DATA_DIR)); // No remote bootstrap.
   equal(!!readRuntimeConfiguration({ ...env, NOSTALGEX_SERVER_ORIGINS: '["https://nostalgex.example.test"]', NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.1"]' }).ingress, true);
+  const origin = 'https://nostalgex.example.test';
+  const otherOrigin = 'https://other.example.test:8443';
+  const discovery = { ...env, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin]),
+    NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.1"]', NOSTALGEX_PROVIDER_MODE: 'on',
+    NOSTALGEX_PROVIDER_KEY_FILE: join(temporary, 'fixture.key'), NOSTALGEX_ROKU_PAIRING: 'on', NOSTALGEX_ROKU_DISCOVERY: 'on' };
+  equal(readRuntimeConfiguration(discovery).rokuDiscoveryOrigin, origin);
+  const severalOrigins = { ...discovery, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, otherOrigin]) };
+  await rejects(async () => readRuntimeConfiguration(severalOrigins));
+  equal(readRuntimeConfiguration({ ...severalOrigins, NOSTALGEX_ROKU_DISCOVERY_ORIGIN: otherOrigin }).rokuDiscoveryOrigin, otherOrigin);
+  await rejects(async () => readRuntimeConfiguration({ ...discovery, NOSTALGEX_ROKU_DISCOVERY_ORIGIN: otherOrigin }));
+  await rejects(async () => readRuntimeConfiguration({ ...discovery, NOSTALGEX_ROKU_PAIRING: 'off' }));
   const tokenFile = join(temporary, 'admin.key');
   await bootstrapAdministrator({ dataDirectory: env.NOSTALGEX_SERVER_DATA_DIR, tokenFile });
   const secret = (await readFile(tokenFile, 'utf8')).trim();

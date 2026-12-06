@@ -296,7 +296,7 @@ try {
     return new Promise((resolve, reject) => {
       const req = request({ host: '127.0.0.1', port: runtime.server.address().port, path, method, agent: false,
         // The editor and administrator model separate ingress peers.
-        localAddress: headers.Host === 'localhost:8080' ? '127.0.0.2' : '127.0.0.1',
+        localAddress: headers['X-Forwarded-Proto'] ? '127.0.0.3' : headers.Host === 'localhost:8080' ? '127.0.0.2' : '127.0.0.1',
         headers: { Host: 'nostalgex.example.test:8080', Origin: origin, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
         let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(text), text }));
@@ -359,8 +359,11 @@ try {
   const consentWeb = await fixture(); useLineupProvider(consentWeb);
   await consentWeb.setup.close(); consentWeb.sessions.close(); await consentWeb.vault.close(); await consentWeb.credentials.close();
   const loopback = { Host: 'localhost:8080', Origin: 'http://localhost:8080' };
+  const rokuOrigin = 'https://sync.example.test';
+  const rokuIngress = { Host: 'sync.example.test', Origin: rokuOrigin, 'X-Forwarded-For': '192.168.1.10', 'X-Forwarded-Proto': 'https' };
   const consentEnv = { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
-    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, loopback.Origin]), NOSTALGEX_PROVIDER_MODE: 'on',
+    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, loopback.Origin, rokuOrigin]),
+    NOSTALGEX_PROVIDER_MODE: 'on', NOSTALGEX_ROKU_PAIRING: 'on', NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.3"]',
     NOSTALGEX_PROVIDER_KEY_FILE: consentWeb.keyFile };
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
   runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
@@ -371,6 +374,9 @@ try {
   }
   const consentHeaders = await webLogin(), foreignHeaders = await webLogin(), consentPath = '/api/v1/admin/lineup/consent/';
   const currentPath = '/api/v1/admin/lineup/current', publishPath = '/api/v1/admin/lineup/publish';
+  const setupStatus = await ask('/api/v1/status', rokuIngress, undefined, 'GET');
+  equal(setupStatus.body.capabilities, ['roku_pairing']);
+  equal(setupStatus.body.pairing.available, false);
   const indexPath = '/api/v1/admin/lineup/index-status';
   const schedulePath = '/api/v1/admin/lineup/schedule-status';
   equal((await ask(currentPath)).status, 401);
@@ -424,6 +430,10 @@ try {
     await delay(500);
   }
   equal(scheduled.state, 'prepared'); equal(scheduled.channels, 1);
+  const readyStatus = await ask('/api/v1/status', rokuIngress, undefined, 'GET');
+  equal(readyStatus.body.server.id, setupStatus.body.server.id);
+  equal(readyStatus.body.pairing.available, true);
+  equal(readyStatus.body.readiness, { state: 'ready', ready: true });
   await runtime.close(); runtime = undefined;
   const startupCalls = consentWeb.calls.length;
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
@@ -499,6 +509,7 @@ try {
   equal((await ask(schedulePath, afterRestart)).body, { state: 'index_required' });
   equal((await ask('/api/v1/admin/lineup/revalidate', afterRestart)).status, 409);
   equal((await ask('/api/v1/status', {}, undefined, 'GET')).body.pairing.available, false);
+  equal((await ask('/api/v1/status', rokuIngress, undefined, 'GET')).body.pairing.available, false);
   await runtime.close(); runtime = undefined;
   console.log(`server-provider-setup smoke: ${checks} checks passed (independent consent, registered choices, real runtime API, fixture Plex)`);
 } finally {

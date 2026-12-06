@@ -4,8 +4,8 @@ The running service exposes status by default and reports pairing unavailable.
 Explicit
 [administration opt-in](SERVER-RUNTIME-ADMIN.md) adds browser session operations
 after local bootstrap. Separate [provider opt-in](SERVER-PROVIDER-SETUP.md)
-mounts HTTPS enrollment, renewal and the protected guide. Roku client onboarding
-remains pending.
+mounts HTTPS enrollment, renewal and the protected guide. An optional Roku
+pairing setting enables manual setup in the regular app.
 
 ## Configure the sync lineup in web Settings
 
@@ -25,6 +25,36 @@ step needs attention. **Disable sync** retires the shared lineup.
 On an opted-in LAN HTTP deployment, acknowledge the unencrypted administrator
 connection before entering the server key. Plex consent takes place on
 `app.plex.tv`, and the backend obtains its Plex credential directly from Plex.
+
+## Connect the regular Roku app
+
+With the provider Compose overlay, set `NOSTALGEX_ROKU_PAIRING=on` and
+configure a trusted HTTPS ingress for the Nostalgex server. The HTTPS status
+endpoint advertises Roku pairing when this option is enabled and reports it
+available once the shared guide is prepared.
+
+Sign in to Plex and select one Plex server on the Roku. Choose **Enter Server
+Address** before the local library scan, or open **Settings → Servers &
+Accounts → Server Sync** from an existing standalone guide. Enter the address
+of Nostalgex Server, including the HTTPS port when needed, then confirm the
+address and approve the TV code in web Settings. The Roku uses its built-in
+certificate trust and saves the address and server identity after pairing.
+An IPv4 address works when the certificate is trusted and covers that address.
+**Continue Standalone** keeps the local library flow available.
+
+### Find servers on the local network
+
+After the provider overlay, add `docker/compose.discovery.yaml`. It publishes
+UDP port 8328 for broadcast discovery and advertises the configured HTTPS
+origin. If you configure several HTTPS origins, set
+`NOSTALGEX_ROKU_DISCOVERY_ORIGIN` to the one that the Roku can reach. When no
+servers respond, manual address entry remains available. Broadcasts may not
+reach another VLAN or cross the Docker host's networking boundary.
+
+The Roku shows the advertised address and asks the user to confirm it.
+Before submitting account proof, the app checks the server identity again
+through its certificate-verified HTTPS status endpoint. Protected pairing
+for HTTP-only servers remains pending.
 
 ## Protected guide read
 

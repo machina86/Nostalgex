@@ -1,11 +1,15 @@
 ' Copyright (c) 2026 nostalgex-roku contributors, MIT License.
-' Pair the dev build once and keep its shared guide current while it runs.
+' Pair to the selected server and keep its shared guide current while it runs.
 ' Credentials stay on the Task thread and never go into SceneGraph fields.
 sub init()
     m.top.functionName = "runPairingPreview"
 end sub
 
 sub runPairingPreview()
+    if m.top.discover = true then
+        m.top.discovered = NxDiscoverSyncServers()
+        return
+    end if
     origin = m.top.origin
     if not CreateObject("roRegex", "^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$", "").IsMatch(origin) then
         m.top.status = "unavailable"
@@ -25,6 +29,19 @@ sub runPairingPreview()
         end if
     end if
     saved = NxPreviewSavedToken(origin, m.top.providerServerId)
+    m.previewServerId = ""
+    if m.top.manualOrigin = true then
+        m.top.status = "checking_server"
+        status = checkSyncServer(origin, saved <> "")
+        if status <> "" then
+            if m.top.disconnect then
+                NxPreviewForgetToken()
+                status = "cleanup_failed"
+            end if
+            m.top.status = status
+            return
+        end if
+    end if
     if m.top.disconnect then
         if saved = "" then
             m.top.status = "disconnected"
@@ -67,6 +84,26 @@ sub runPairingPreview()
     end if
     m.top.status = NxPreviewPairingSession(origin, code, proof, started.json, clock)
 end sub
+
+function checkSyncServer(origin as String, hasPairing as Boolean) as String
+    if NxNormalizeSyncOrigin(origin) <> origin then return "unavailable"
+    reply = NxServerRequest("GET", origin + "/api/v1/status", { "Accept": "application/json" }, "", 5000, false, "common:/certs/ca-bundle.crt")
+    if m.top.cancel then return "cancelled"
+    if reply.code <> 200 then return "unavailable"
+    id = NxSyncServerId(reply.json)
+    if id = "" then return "unavailable"
+    advertised = NxToStr(m.top.advertisedServerId)
+    if advertised <> "" and id <> advertised then return "discovery_mismatch"
+    if hasPairing then
+        saved = NxSavedSyncLink()
+        if saved = invalid or saved.serverId <> id then return "server_changed"
+    else
+        if type(reply.json.pairing) <> "roAssociativeArray" then return "unavailable"
+        if reply.json.pairing.available <> true then return "server_not_ready"
+    end if
+    m.previewServerId = id
+    return ""
+end function
 
 ' Standalone resolves the selected server in LibraryTask before playback.
 ' The preview starts earlier, so run the same address check without a scan.
@@ -135,7 +172,7 @@ function NxPreviewFinishPairing(origin as String, code as String, proof as Strin
     issued = NxPreviewRequest(origin, base + "token-managed-authorization", code)
     if issued.code = 201 and type(issued.json) = "roAssociativeArray" and not m.top.cancel then
         token = NxToStr(issued.json.token)
-        if NxPreviewValidToken(token) and NxPreviewSaveToken(origin, m.top.providerServerId, token) then
+        if NxPreviewValidToken(token) and NxPreviewSaveToken(origin, m.top.providerServerId, token, m.previewServerId) then
             return NxPreviewUseGuide(origin, token, proof)
         end if
     end if

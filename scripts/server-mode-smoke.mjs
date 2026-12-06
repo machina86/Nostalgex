@@ -7,9 +7,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { request } from 'node:http';
+import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { loadIdentity } from '../server/identity.mjs';
 import { createStatusServer } from '../server/server.mjs';
+import { openRokuDiscovery } from '../server/roku-discovery.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temporary = await mkdtemp(join(tmpdir(), 'nx-server-mode-'));
@@ -94,6 +96,37 @@ try {
   equal(restarted.server, { id: ids[0], name: 'Renamed Server' });
   equal(await readFile(join(data, 'identity.json'), 'utf8'), original);
   await close();
+
+  const origin = 'https://nostalgex.example.test:8443';
+  const nonce = '1'.repeat(32);
+  let ready = false;
+  const discovery = await openRokuDiscovery({ origin, id: ids[0], name: 'Nostalgex Server', ready: () => ready, port: 0 });
+  const client = createSocket('udp4');
+  function probe(packet, address = '127.0.0.1') {
+    return new Promise((resolve, reject) => {
+      function finish(error, result) {
+        clearTimeout(timer);
+        client.off('message', onMessage);
+        if (error) reject(error);
+        else resolve(result);
+      }
+      const onMessage = bytes => finish(null, JSON.parse(bytes));
+      const timer = setTimeout(() => finish(null, null), 250);
+      client.once('message', onMessage);
+      client.send(packet, discovery.port, address, error => { if (error) finish(error); });
+    });
+  }
+  try {
+    equal(await probe('NOSTALGEX-DISCOVER/1 bad-nonce'), null);
+    const expected = { service: 'nostalgex', apiVersion: 1, nonce, origin, name: 'Nostalgex Server', id: ids[0], ready: false };
+    equal(await probe('NOSTALGEX-DISCOVER/1 ' + nonce), expected);
+    ready = true;
+    client.setBroadcast(true);
+    equal(await probe('NOSTALGEX-DISCOVER/1 ' + nonce, '127.255.255.255'), { ...expected, ready: true });
+  } finally {
+    client.close();
+    await discovery.close();
+  }
 
   // A disabled/invalid opt-in must not create state or start a listener.
   for (const mode of ['', 'off', 'typo']) {

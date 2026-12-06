@@ -2,7 +2,7 @@
 import { createServer } from 'node:http';
 import { loadIdentity } from './identity.mjs';
 
-export async function createStatusServer({ dataDirectory, name = 'Nostalgex Server', now = Date.now, handler }) {
+export async function createStatusServer({ dataDirectory, name = 'Nostalgex Server', now = Date.now, handler, rokuStatus }) {
   if (typeof name !== 'string' || !name.trim() || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)) {
     throw new Error('Invalid server name');
   }
@@ -33,13 +33,14 @@ export async function createStatusServer({ dataDirectory, name = 'Nostalgex Serv
         return fail(405, 'method_not_allowed', { Allow: 'GET, HEAD' });
       }
       if (request.url === '/api/v1/status') {
+        const roku = rokuStatus?.(request);
         return send(200, {
           service: 'nostalgex', apiVersion: 1,
           server: { id, name: name.trim() },
           serverTime: Math.floor(now() / 1000),
-          readiness: { state: 'setup_required', ready: false },
-          pairing: { required: true, available: false },
-          capabilities: [],
+          readiness: { state: roku?.ready ? 'ready' : 'setup_required', ready: Boolean(roku?.ready) },
+          pairing: { required: true, available: Boolean(roku?.ready) },
+          capabilities: roku ? ['roku_pairing'] : [],
         });
       }
       if (request.url.startsWith('/api/v1/status?')) return fail(400, 'query_not_allowed');

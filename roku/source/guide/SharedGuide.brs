@@ -63,20 +63,109 @@ function NxPreviewValidToken(token as String) as Boolean
     return CreateObject("roRegex", "^nx_device_[A-Za-z0-9_-]{43}$", "").IsMatch(token)
 end function
 
-function NxPreviewSavedToken(origin as String, sourceId as String) as String
+function NxNormalizeSyncOrigin(value as String) as String
+    address = LCase(value.Trim())
+    if Len(address) > 270 then return ""
+    if Left(address, 8) = "https://" then address = Mid(address, 9)
+    if Right(address, 1) = "/" then address = Left(address, Len(address) - 1)
+    label = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+    pattern = CreateObject("roRegex", "^" + label + "([.]" + label + ")*(:[1-9][0-9]{0,4})?$", "")
+    if not pattern.IsMatch(address) then return ""
+    parts = address.Split(":")
+    if Len(parts[0]) > 253 then return ""
+    if parts.Count() = 2 then
+        portNumber = Val(parts[1])
+        if portNumber > 65535 then return ""
+        if portNumber = 443 then address = parts[0]
+    end if
+    return "https://" + address
+end function
+
+function NxSyncServerId(status as Dynamic) as String
+    if type(status) <> "roAssociativeArray" then return ""
+    if status.service <> "nostalgex" or status.apiVersion <> 1 then return ""
+    if type(status.server) <> "roAssociativeArray" or type(status.capabilities) <> "roArray" then return ""
+    if not NxHasValue(status.capabilities, "roku_pairing") then return ""
+    id = NxToStr(status.server.id)
+    if not NxSyncValidServerId(id) then return ""
+    return id
+end function
+
+function NxSyncValidServerId(id as String) as Boolean
+    return CreateObject("roRegex", "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "").IsMatch(id)
+end function
+
+function NxSyncDiscoveryReply(text as String, nonce as String) as Dynamic
+    reply = ParseJson(text)
+    if type(reply) <> "roAssociativeArray" then return invalid
+    if reply.service <> "nostalgex" or reply.apiVersion <> 1 or reply.nonce <> nonce then return invalid
+    origin = NxToStr(reply.origin)
+    if origin = "" or NxNormalizeSyncOrigin(origin) <> origin then return invalid
+    name = NxToStr(reply.name)
+    id = NxToStr(reply.id)
+    if Len(name) = 0 or Len(name) > 64 or not NxSyncValidServerId(id) then return invalid
+    if CreateObject("roRegex", "[[:cntrl:]]", "").IsMatch(name) then return invalid
+    return { origin: origin, name: name, id: id, ready: reply.ready = true }
+end function
+
+function NxDiscoverSyncServers() as Object
+    found = []
+    socket = CreateObject("roDatagramSocket")
+    if socket = invalid then return found
+    nonce = LCase(CreateObject("roDeviceInfo").GetRandomUUID().Replace("-", ""))
+    port = CreateObject("roMessagePort")
+    destination = CreateObject("roSocketAddress")
+    destination.SetAddress("255.255.255.255:8328")
+    socket.SetMessagePort(port)
+    socket.SetBroadcast(true)
+    socket.SetSendToAddress(destination)
+    socket.NotifyReadable(true)
+    socket.SendStr("NOSTALGEX-DISCOVER/1 " + nonce)
+    clock = CreateObject("roTimespan")
+    seen = {}
+    while found.Count() < 6
+        remaining = 2000 - clock.TotalMilliseconds()
+        if remaining <= 0 then exit while
+        msg = Wait(remaining, port)
+        if msg = invalid then exit while
+        if type(msg) = "roSocketEvent" and socket.IsReadable() then
+            reply = NxSyncDiscoveryReply(socket.ReceiveStr(1024), nonce)
+            if reply <> invalid and not seen.DoesExist(reply.origin) then
+                seen[reply.origin] = true
+                found.Push(reply)
+            end if
+        end if
+    end while
+    socket.Close()
+    return found
+end function
+
+function NxSavedSyncLink() as Dynamic
     stored = NxServerSyncRegistry().Read("device")
-    if stored = "" then return ""
+    if stored = "" then return invalid
     saved = ParseJson(stored)
-    if type(saved) <> "roAssociativeArray" then return ""
+    if type(saved) <> "roAssociativeArray" then return invalid
+    return saved
+end function
+
+function NxSavedSyncOrigin() as String
+    saved = NxSavedSyncLink()
+    if saved = invalid or NxToStr(saved.serverId) = "" then return ""
+    return NxNormalizeSyncOrigin(NxToStr(saved.origin))
+end function
+
+function NxPreviewSavedToken(origin as String, sourceId as String) as String
+    saved = NxSavedSyncLink()
+    if saved = invalid then return ""
     if saved.origin <> origin or saved.sourceId <> sourceId then return ""
     token = NxToStr(saved.token)
     if NxPreviewValidToken(token) then return token
     return ""
 end function
 
-function NxPreviewSaveToken(origin as String, sourceId as String, token as String) as Boolean
+function NxPreviewSaveToken(origin as String, sourceId as String, token as String, serverId = "" as String) as Boolean
     reg = NxServerSyncRegistry()
-    if not reg.Write("device", FormatJson({ origin: origin, sourceId: sourceId, token: token })) then return false
+    if not reg.Write("device", FormatJson({ origin: origin, sourceId: sourceId, token: token, serverId: serverId })) then return false
     if reg.Flush() then return true
     reg.Delete("device")
     reg.Flush()

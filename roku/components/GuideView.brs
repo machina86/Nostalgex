@@ -3203,6 +3203,10 @@ sub onSettingsResult()
         m.weather.reload = true
         refreshWeatherRow()
     end if
+    if result = "serverSyncSetup" or result = "serverSyncSetupRebuild" then
+        m.top.action = result
+        return
+    end if
     if result = "rebuild" or result = "signOut" then
         NxTuneDrop(m.tuneQueue)
         stopTracker()

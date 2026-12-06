@@ -27,6 +27,7 @@ import { openChannelSchedule } from './channel-schedule.mjs';
 import { createGuideReader } from './guide-reader.mjs';
 import { createGuideHandler } from './guide-http.mjs';
 import { createBrowserGuideSessions } from './browser-guide-sessions.mjs';
+import { openRokuDiscovery } from './roku-discovery.mjs';
 import { createPlexPairingAdapters } from './plex-pairing.mjs';
 import { createDeviceRenewalHandler } from './device-renewal-http.mjs';
 import { createPairingHandler } from './pairing-http.mjs';
@@ -54,10 +55,11 @@ export function readRuntimeConfiguration(env = process.env) {
   if (typeof name !== 'string' || !name.trim() || name.length > 64 || /[\x00-\x1f\x7f]/.test(name)
       || typeof dataDirectory !== 'string') throw new Error('Invalid runtime configuration');
   let ingress = null;
+  let origins = [];
   let hasHttpsOrigin = false;
   const browserLocalOrigin = env.NOSTALGEX_BROWSER_LOOPBACK_ORIGIN || undefined;
   if (flag(env.NOSTALGEX_ADMIN_MODE)) {
-    const origins = list(env.NOSTALGEX_SERVER_ORIGINS);
+    origins = list(env.NOSTALGEX_SERVER_ORIGINS);
     const trustedProxyAddresses = list(env.NOSTALGEX_TRUSTED_PROXY_ADDRESSES || '[]');
     const allowLanHttp = flag(env.NOSTALGEX_ALLOW_LAN_HTTP);
     if (browserLocalOrigin && (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(browserLocalOrigin) ||
@@ -77,18 +79,27 @@ export function readRuntimeConfiguration(env = process.env) {
     provider = { kind, keyFile };
   }
   const rokuPairingPreview = flag(env.NOSTALGEX_ROKU_PAIRING_PREVIEW);
-  if (rokuPairingPreview && (!provider || !hasHttpsOrigin)) throw new Error('Roku pairing preview requires Plex and HTTPS ingress');
-  return { dataDirectory, name, ingress, provider, rokuPairingPreview, browserLocalOrigin };
+  const rokuPairing = flag(env.NOSTALGEX_ROKU_PAIRING);
+  if ((rokuPairing || rokuPairingPreview) && (!provider || !hasHttpsOrigin)) throw new Error('Roku pairing requires Plex and HTTPS ingress');
+  let rokuDiscoveryOrigin = '';
+  if (flag(env.NOSTALGEX_ROKU_DISCOVERY)) {
+    const advertised = origins.filter(origin => /^https:\/\/[a-z0-9.-]{1,253}(?::[1-9][0-9]{0,4})?$/.test(origin));
+    rokuDiscoveryOrigin = env.NOSTALGEX_ROKU_DISCOVERY_ORIGIN || (advertised.length === 1 ? advertised[0] : '');
+    if (!rokuPairing || !advertised.includes(rokuDiscoveryOrigin)) {
+      throw new Error('Roku discovery requires a configured HTTPS Roku pairing origin');
+    }
+  }
+  return { dataDirectory, name, ingress, provider, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin };
 }
 
 export async function createServerRuntime({ env = process.env, fetch = createPlexFetch() } = {}) {
   const config = readRuntimeConfiguration(env);
   let credentials, sessions, vault, maintenance, setup, staging, lineupConsent, canonical, lineupMaintenance, libraryIndex, channelSchedule;
-  let devicePairing, server, closePromise, closing = false;
+  let devicePairing, discovery, server, closePromise, closing = false;
   const pending = new Set();
   async function closeStores() {
     const results = [];
-    for (const close of [() => devicePairing?.close(), () => channelSchedule?.close(), () => libraryIndex?.close(), () => lineupMaintenance?.close(), () => canonical?.close(), () => lineupConsent?.close(),
+    for (const close of [() => discovery?.close(), () => devicePairing?.close(), () => channelSchedule?.close(), () => libraryIndex?.close(), () => lineupMaintenance?.close(), () => canonical?.close(), () => lineupConsent?.close(),
       () => setup?.close(), () => maintenance?.close(), () => vault?.close(), () => credentials?.close()]) {
       try { await close(); } catch (error) { results.push(error); }
     }
@@ -124,9 +135,9 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         const provider = providerFactories[config.provider.kind];
         devicePairing = provider.pairing({ credentials, canonical, plex: { clientId }, fetch, administratorAuthorization });
         renewalHandler = createDeviceRenewalHandler({ ingress: config.ingress, credentials, renew: devicePairing.renew,
-          enableAuthorizationRenewal: config.rokuPairingPreview });
+          enableAuthorizationRenewal: config.rokuPairing || config.rokuPairingPreview });
         pairingHandler = createPairingHandler({ ingress: config.ingress, sessions, pairing: devicePairing.pairing, credentials,
-          enableAuthorizationPairing: config.rokuPairingPreview });
+          enableAuthorizationPairing: config.rokuPairing || config.rokuPairingPreview });
         setup = provider.setup({ credentials, vault, fetch, clientId, administratorAuthorization });
         lineupConsent = provider.consent({ credentials, fetch, clientId, staging, administratorAuthorization });
         libraryIndex = await openLibraryIndex({ dataDirectory: config.dataDirectory, canonical, scan: provider.libraryScan({ clientId, fetch }),
@@ -166,7 +177,21 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         return operation;
       };
     }
-    server = await createStatusServer({ dataDirectory: config.dataDirectory, name: config.name, handler });
+    function rokuStatus(request) {
+      try {
+        if (!config.ingress.authorize(request).encrypted) return;
+      } catch { return; }
+      const ready = channelSchedule.status().state === 'prepared';
+      return { ready };
+    }
+    server = await createStatusServer({ dataDirectory: config.dataDirectory, name: config.name, handler,
+      rokuStatus: config.rokuPairing ? rokuStatus : undefined });
+    if (config.rokuDiscoveryOrigin) {
+      discovery = await openRokuDiscovery({
+        origin: config.rokuDiscoveryOrigin, id: await loadIdentity(config.dataDirectory), name: config.name.trim(),
+        ready: () => !closing && channelSchedule.status().state === 'prepared',
+      });
+    }
     return Object.freeze({
       server,
       readGuide,

@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Discover Nostalgex servers during Roku setup)
+
+**Changed.** The regular Roku app looks for compatible servers before offering manual entry. A discovered server still needs a user confirmation and a matching identity from trusted HTTPS. The optional Docker overlay advertises the configured address on the local network.
+
+**Validation.** Full `npm test` passed. The server fixture exercised real UDP requests, including a local broadcast, and the Roku fixture checked discovery replies and HTTPS identity mismatches. The new build still needs a physical discovery test. A separate known-answer crypto probe is ready for the HTTP-only pairing work.
+
+## 2026-12-05 (Enter a Nostalgex server address on Roku)
+
+**Changed.** The regular Roku app can pair through a typed HTTPS address before its local scan or from standalone Settings. It checks the server's pairing status before sending Plex proof, saves the paired server identity, and checks that identity again on relaunch. Server operators enable the flow with the Roku pairing option. The development preview still supports its packaged test address.
+
+**Validation.** Full `npm test` passed, including 327 provider setup checks. The Roku pairing fixture passed normal address entry, pairing, reconnection and rejection of a changed server identity. Verified a test package without an embedded address or certificate. The manual flow still needs a physical Roku test.
+
 ## 2026-12-05 (Publish routine lineup edits with the existing Plex sign-in)
 
 **Changed.** The publishing Plex account can change channels, bundles, collections and scheduling from the normal web tuner. The server issues a short-lived editor bearer alongside the read-only guide bearer and checks the current Plex scope before saving. Revision checks and explicit consent for library changes still apply.

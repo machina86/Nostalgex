@@ -2,6 +2,36 @@
 ' Load Values.brs, SharedGuide.brs, GuideNav.brs and PairingPreviewTask.brs with the brs interpreter.
 sub Main()
     g = GetGlobalAA()
+    for each address in [
+        { input: " HTTPS://Nostalgex.Example:443/ ", expected: "https://nostalgex.example" }
+        { input: "192.168.1.10:8443", expected: "https://192.168.1.10:8443" }
+        { input: "http://example.test", expected: "" }
+        { input: "https://user@example.test", expected: "" }
+        { input: "example.test/api/v1/status", expected: "" }
+        { input: "example.test:65536", expected: "" }
+    ]
+        if NxNormalizeSyncOrigin(address.input) <> address.expected then
+            print "PREVIEW FAILED address normalization"
+            return
+        end if
+    end for
+    nonce = "123456781234432183211234567890ab"
+    advert = { service: "nostalgex", apiVersion: 1, nonce: nonce, name: "Fixture Sync",
+        origin: "https://preview.example.test", id: "12345678-1234-4123-8123-123456789abc", ready: true }
+    parsedAdvert = NxSyncDiscoveryReply(FormatJson(advert), nonce)
+    if parsedAdvert = invalid or parsedAdvert.origin <> advert.origin or parsedAdvert.ready <> true then
+        print "PREVIEW FAILED valid discovery reply"
+        return
+    end if
+    if NxSyncDiscoveryReply(FormatJson(advert), "different") <> invalid then
+        print "PREVIEW FAILED accepted unrelated discovery reply"
+        return
+    end if
+    advert.origin = "http://preview.example.test"
+    if NxSyncDiscoveryReply(FormatJson(advert), nonce) <> invalid then
+        print "PREVIEW FAILED accepted insecure discovery origin"
+        return
+    end if
     for each test in [
         { name: "ok", expected: "closed", cleanup: "", saved: true }
         { name: "cached-server", expected: "closed", cleanup: "", saved: true }
@@ -14,6 +44,12 @@ sub Main()
         { name: "wrong-proof", expected: "proof_failed", cleanup: "cancel", saved: false }
         { name: "lost-issuance", expected: "issue_failed", cleanup: "recover", saved: false }
         { name: "unsecured", expected: "unavailable", cleanup: "", saved: false }
+        { name: "manual-first", expected: "closed", cleanup: "", saved: true, manual: true }
+        { name: "manual-resume", expected: "closed", cleanup: "", saved: true, manual: true }
+        { name: "manual-not-ready", expected: "server_not_ready", cleanup: "", saved: false, manual: true }
+        { name: "manual-incompatible", expected: "unavailable", cleanup: "", saved: false, manual: true }
+        { name: "manual-server-changed", expected: "server_changed", cleanup: "", saved: true, manual: true }
+        { name: "discovery-mismatch", expected: "discovery_mismatch", cleanup: "", saved: false, manual: true }
     ]
         NxPreviewForgetToken()
         g.previewTest = { name: test.name, cleanup: "", requests: 0, guideReads: 0, resolved: false, begins: 0 }
@@ -29,13 +65,18 @@ sub Main()
         g.previewTest.servers = FormatJson(servers)
         origin = "https://preview.example.test"
         if test.name = "unsecured" then origin = "http://preview.example.test"
-        if test.name = "resume" or test.name = "disconnect" or test.name = "revoked-device" then
-            if not NxPreviewSaveToken(origin, "fixture-plex", "nx_device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") then
+        resume = test.name = "resume" or test.name = "manual-resume"
+        if resume or test.name = "disconnect" or test.name = "revoked-device" or test.name = "manual-server-changed" then
+            knownId = ""
+            if test.manual = true then knownId = "12345678-1234-4123-8123-123456789abc"
+            if test.name = "manual-server-changed" then knownId = "98765432-1234-4123-8123-123456789abc"
+            if not NxPreviewSaveToken(origin, "fixture-plex", "nx_device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", knownId) then
                 print "PREVIEW FAILED save"
                 return
             end if
         end if
-        m.top = { origin: origin, providerServerId: "fixture-plex", cancel: false, disconnect: test.name = "disconnect" }
+        m.top = { origin: origin, providerServerId: "fixture-plex", cancel: false, disconnect: test.name = "disconnect", manualOrigin: test.manual = true }
+        if test.name = "discovery-mismatch" then m.top.advertisedServerId = "98765432-1234-4123-8123-123456789abc"
         g.previewTest.top = m.top
         runPairingPreview()
         if m.top.status <> test.expected or g.previewTest.cleanup <> test.cleanup then
@@ -54,8 +95,18 @@ sub Main()
             print "PREVIEW FAILED pairing started without a usable connection"
             return
         end if
+        if test.manual = true then
+            if test.expected <> "closed" and g.previewTest.requests <> 1 then
+                print "PREVIEW FAILED sent a request after rejecting manual server"
+                return
+            end if
+            if test.expected = "closed" and NxSavedSyncOrigin() <> origin then
+                print "PREVIEW FAILED manual address was not saved"
+                return
+            end if
+        end if
         if test.expected = "closed" then
-            if (test.name <> "cached-server") <> g.previewTest.resolved or (test.name <> "resume") <> (g.previewTest.begins = 1) then
+            if (test.name <> "cached-server") <> g.previewTest.resolved or (not resume) <> (g.previewTest.begins = 1) then
                 print "PREVIEW FAILED incorrect Plex lookup or duplicate pairing"
                 return
             end if
@@ -137,6 +188,16 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
     code = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     token = "nx_device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     auth = headers["Authorization"]
+    if method = "GET" and Instr(1, url, "/api/v1/status") > 0 then
+        if test.requests <> 1 or auth <> invalid or body <> "" or certificates <> "common:/certs/ca-bundle.crt" then
+            return { code: 400, json: invalid }
+        end if
+        capabilities = ["roku_pairing"]
+        if test.name = "manual-incompatible" then capabilities = []
+        return { code: 200, json: { service: "nostalgex", apiVersion: 1, capabilities: capabilities,
+            server: { id: "12345678-1234-4123-8123-123456789abc" },
+            pairing: { available: test.name <> "manual-not-ready" } } }
+    end if
     if method <> "POST" or headers.DoesExist("X-Plex-Token") or certificates <> "common:/certs/ca-bundle.crt" then return { code: 400, json: invalid }
     if Instr(1, url, "/requests") > 0 then
         test.begins = test.begins + 1

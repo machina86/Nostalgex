@@ -5,11 +5,17 @@ function NxPairingPreviewOrigin() as String
     return NxToStr(info.GetValue("nx_pairing_preview_origin"))
 end function
 
-function offerPairingPreview() as Boolean
-    if m.pairingPreviewOffered = true or m.library <> invalid or m.pairingPreviewTask <> invalid then return false
+function offerPairingPreview(fromSettings = false as Boolean) as Boolean
+    if NxSignedInKind() <> "plex" or m.pairingPreviewTask <> invalid then return false
+    if not fromSettings and (m.pairingPreviewOffered = true or m.library <> invalid) then return false
     origin = NxPairingPreviewOrigin()
-    if origin = "" then return false
+    m.pairingManual = origin = "" or fromSettings
+    if m.pairingManual then origin = NxSavedSyncOrigin()
+    if not fromSettings and origin = "" and NxServerSyncRegistry().Read("standalone") = "1" then return false
     m.pairingPreviewOffered = true
+    m.pairingPreviewOrigin = origin
+    m.pairingAdvertisedId = ""
+    m.pairingAddressEdit = false
     servers = ParseJson(NxPlexRegistry().Read("servers"))
     if type(servers) <> "roArray" then return false
     enabled = NxServersOn(servers, NxSavedServerChoices())
@@ -18,15 +24,21 @@ function offerPairingPreview() as Boolean
         if enabled[i] then sources.Push(i)
     end for
     if sources.Count() <> 1 then
+        if not fromSettings and origin = "" then return false
+        saved = NxSavedSyncLink()
+        if saved <> invalid and saved.origin = origin then m.pairingPreviewSource = NxToStr(saved.sourceId)
         m.pairingPreviewFinished = true
         showPairingPreviewDialog(["Server Sync needs exactly one enabled Plex server."], ["CONTINUE STANDALONE"])
         launchComplete()
         return true
     end if
-    m.pairingPreviewOrigin = origin
+    m.pairingPreviewFinished = false
+    m.pairingPreviewExit = false
     m.pairingPreviewSource = NxToStr(servers[sources[0]].machineIdentifier)
     if m.pairingPreviewSource = "" then return false
-    if NxPreviewSavedToken(origin, m.pairingPreviewSource) <> "" then
+    if m.pairingManual and (fromSettings or origin = "") then
+        startSyncDiscovery()
+    else if NxPreviewSavedToken(origin, m.pairingPreviewSource) <> "" then
         startPairingPreview()
     else
         showPairingPreviewDialog(["Use the shared TV guide from " + origin + " with your current Plex sign-in."], ["CONNECT", "CONTINUE STANDALONE"])
@@ -34,6 +46,79 @@ function offerPairingPreview() as Boolean
     launchComplete()
     return true
 end function
+
+sub startSyncDiscovery()
+    task = CreateObject("roSGNode", "PairingPreviewTask")
+    task.discover = true
+    task.ObserveField("discovered", "onSyncDiscovery")
+    m.syncDiscoveryTask = task
+    m.syncDiscoveryChoices = []
+    m.pairingAddressChoice = true
+    showPairingPreviewDialog(["Looking for Nostalgex servers on this network…"], ["ENTER SERVER ADDRESS", "CONTINUE STANDALONE"])
+    task.control = "run"
+end sub
+
+sub stopSyncDiscovery()
+    task = m.syncDiscoveryTask
+    if task = invalid then return
+    task.UnobserveField("discovered")
+    task.control = "stop"
+    m.syncDiscoveryTask = invalid
+end sub
+
+sub onSyncDiscovery()
+    task = m.syncDiscoveryTask
+    if task = invalid then return
+    m.syncDiscoveryChoices = task.discovered
+    task.UnobserveField("discovered")
+    m.syncDiscoveryTask = invalid
+    buttons = []
+    for each candidate in m.syncDiscoveryChoices
+        label = candidate.name + " (" + Mid(candidate.origin, 9) + ")"
+        if not candidate.ready then label = label + " — NOT READY"
+        buttons.Push(label)
+    end for
+    message = "Choose a Nostalgex server, enter an address, or continue standalone."
+    if buttons.Count() = 0 then message = "No servers found. Enter your server's address or continue standalone."
+    buttons.Push("ENTER SERVER ADDRESS")
+    buttons.Push("CONTINUE STANDALONE")
+    showPairingPreviewDialog([message], buttons)
+end sub
+
+sub showSyncAddressKeyboard(message as String)
+    m.pairingAdvertisedId = ""
+    closePairingPreviewDialog()
+    kb = CreateObject("roSGNode", "StandardKeyboardDialog")
+    kb.title = "NOSTALGEX SERVER ADDRESS"
+    kb.message = [message]
+    kb.text = m.pairingPreviewOrigin
+    kb.buttons = ["CONTINUE", "CANCEL"]
+    kb.ObserveField("buttonSelected", "onSyncAddress")
+    kb.ObserveField("wasClosed", "onPairingPreviewClosed")
+    m.pairingPreviewDialog = kb
+    m.top.dialog = kb
+end sub
+
+sub onSyncAddress()
+    kb = m.pairingPreviewDialog
+    if kb = invalid then return
+    if kb.buttonSelected <> 0 then
+        continueAfterServerSync()
+        return
+    end if
+    origin = NxNormalizeSyncOrigin(kb.text)
+    if origin = "" then
+        showSyncAddressKeyboard("Enter an HTTPS address, such as nostalgex.example:8443. Use the address of Nostalgex Server.")
+        return
+    end if
+    showSyncConfirmation(origin)
+end sub
+
+sub showSyncConfirmation(origin as String)
+    m.pairingPreviewOrigin = origin
+    m.pairingAddressEdit = true
+    showPairingPreviewDialog(["Connect to " + origin + "?", "Only continue if you trust this Nostalgex server with your Plex sign-in."], ["CONNECT", "EDIT ADDRESS", "CONTINUE STANDALONE"])
+end sub
 
 sub onPairingPreviewButton()
     dialog = m.pairingPreviewDialog
@@ -45,7 +130,24 @@ sub onPairingPreviewButton()
     else if m.pairingPreviewTask <> invalid then
         m.pairingPreviewTask.cancel = true
         dialog.message = ["Closing Server Sync…"]
-    else if m.pairingPreviewFinished = true or dialog.buttonSelected <> 0 then
+    else if m.pairingPreviewFinished = true then
+        finishPairingPreview()
+    else if m.pairingAddressChoice = true then
+        stopSyncDiscovery()
+        m.pairingAddressChoice = false
+        choice = dialog.buttonSelected
+        if choice >= 0 and choice < m.syncDiscoveryChoices.Count() then
+            candidate = m.syncDiscoveryChoices[choice]
+            m.pairingAdvertisedId = candidate.id
+            showSyncConfirmation(candidate.origin)
+        else if choice = m.syncDiscoveryChoices.Count() then
+            showSyncAddressKeyboard("Enter the HTTPS address of your Nostalgex Server, including its port if needed.")
+        else
+            finishPairingPreview()
+        end if
+    else if m.pairingAddressEdit = true and dialog.buttonSelected = 1 then
+        showSyncAddressKeyboard("Enter the HTTPS address of your Nostalgex Server, including its port if needed.")
+    else if dialog.buttonSelected <> 0 then
         finishPairingPreview()
     else
         startPairingPreview()
@@ -53,10 +155,17 @@ sub onPairingPreviewButton()
 end sub
 
 sub startPairingPreview(disconnect = false as Boolean)
+    if m.guide <> invalid then
+        m.pairingReturnRebuild = false
+        m.resumeId = m.guide.callFunc("tunedChannelId", invalid)
+        dropGuide()
+    end if
     task = CreateObject("roSGNode", "PairingPreviewTask")
     task.origin = m.pairingPreviewOrigin
     task.providerServerId = m.pairingPreviewSource
-    task.useTestCa = CreateObject("roAppInfo").GetValue("nx_pairing_preview_test_ca") = "1"
+    task.manualOrigin = m.pairingManual = true
+    task.advertisedServerId = m.pairingAdvertisedId
+    task.useTestCa = not task.manualOrigin and CreateObject("roAppInfo").GetValue("nx_pairing_preview_test_ca") = "1"
     task.disconnect = disconnect
     task.ObserveField("status", "onPairingPreviewStatus")
     task.ObserveField("sharedGuide", "onPairingPreviewGuide")
@@ -121,6 +230,10 @@ sub onPairingPreviewStatus()
     dialog = m.pairingPreviewDialog
     task = m.pairingPreviewTask
     if task = invalid then return
+    if task.status = "checking_server" then
+        if dialog <> invalid and not task.cancel then dialog.message = ["Checking your Nostalgex server…"]
+        return
+    end if
     if task.status = "resolving" then return
     if task.status = "approval" then
         if dialog <> invalid and not task.cancel then dialog.message = ["Open Server Sync in web Settings and approve the TV code " + task.userCode + "."]
@@ -168,7 +281,10 @@ sub onPairingPreviewStatus()
         guide_failed: "This Roku could not load the complete shared guide."
         issue_failed: "The server could not finish pairing this Roku."
         cleanup_failed: "The Roku cleared its pairing locally. The server could not confirm removal."
-        unavailable: "Server Sync is unavailable at this HTTPS address."
+        unavailable: "Could not reach a compatible Nostalgex server at this HTTPS address. Check the address and certificate."
+        server_not_ready: "The server is reachable. Enable Server Sync in the web app and wait for its guide to be ready."
+        server_changed: "This address belongs to a different Nostalgex server. Continue standalone to clear the old pairing before connecting again."
+        discovery_mismatch: "The server at this address differs from the discovery reply. Check the address and choose again."
     }
     m.pairingPreviewMessage = messages[task.status]
     if m.pairingPreviewGuide <> invalid then
@@ -179,7 +295,10 @@ sub onPairingPreviewStatus()
 end sub
 
 sub showPairingPreviewResult()
-    showPairingPreviewDialog([m.pairingPreviewMessage], ["CONNECT AGAIN", "CONTINUE STANDALONE"])
+    buttons = ["CONNECT AGAIN", "CONTINUE STANDALONE"]
+    m.pairingAddressEdit = m.pairingManual and NxPreviewSavedToken(m.pairingPreviewOrigin, m.pairingPreviewSource) = ""
+    if m.pairingAddressEdit then buttons = ["CONNECT AGAIN", "EDIT ADDRESS", "CONTINUE STANDALONE"]
+    showPairingPreviewDialog([m.pairingPreviewMessage], buttons)
     m.pairingPreviewMessage = invalid
 end sub
 
@@ -192,6 +311,8 @@ sub onPairingPreviewClosed()
     if m.pairingPreviewTask <> invalid then
         m.pairingPreviewTask.cancel = true
         showPairingPreviewDialog(["Closing Server Sync…"], [])
+    else if m.pairingManual then
+        continueAfterServerSync()
     else
         m.top.leave = true
     end if
@@ -215,7 +336,20 @@ end sub
 
 sub continueAfterServerSync()
     m.pairingPreviewStandalone = false
+    m.pairingAddressChoice = false
     closePairingPreview()
+    reg = NxServerSyncRegistry()
+    reg.Write("standalone", "1")
+    reg.Flush()
+    if m.guide <> invalid then
+        m.guide.SetFocus(true)
+        if m.pairingReturnRebuild = true then
+            m.pairingReturnRebuild = false
+            m.guide.callFunc("enterChanging", invalid)
+            startLibrary(true, true)
+        end if
+        return
+    end if
     m.top.SetFocus(true)
     afterSignIn()
 end sub
@@ -227,6 +361,7 @@ sub closePairingPreviewMenu()
 end sub
 
 sub closePairingPreview()
+    stopSyncDiscovery()
     if m.pairingPreviewTask <> invalid then m.pairingPreviewTask.cancel = true
     if m.pairingPreviewGuide <> invalid then
         m.pairingPreviewGuide.callFunc("closeServerPreview")

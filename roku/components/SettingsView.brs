@@ -358,6 +358,7 @@ sub addLineupRows()
     end if
     ' Upstream's RESCAN LIBRARY, after the servers.
     add({ kind: "rescan" })
+    if NxSignedInKind() = "plex" then add({ kind: "serverSync" })
     add({ kind: "signOut" })
 
 end sub
@@ -1049,6 +1050,11 @@ sub drawRow(page as Object, i as Integer, row as Object, y as Float)
                 state = ""
             end if
         end if
+    else if row.kind = "serverSync" then
+        label = "SERVER SYNC"
+        detail = "Connect to a shared guide from Nostalgex Server"
+        state = "SET UP  >"
+        stateColor = m.accent + "FF"
     else if row.kind = "rescan" then
         ' Upstream's subtitle, a line each: what the app holds, when it last
         ' loaded and what the row does, then the last playback failure.
@@ -1594,6 +1600,8 @@ sub pressRow()
         NxSqSave(row.code)
         print "settings: stream quality set to "; row.code
         foldLanguage()
+    else if row.kind = "serverSync" then
+        leave("serverSyncSetup")
     else if row.kind = "signOut" then
         if m.signOutArmed then
             m.top.result = "signOut"
@@ -1619,7 +1627,7 @@ sub saveLibraryChoices()
     print "settings: libraries changed, "; NxSectionsOnCount(m.libs, m.libOff, m.libIncl); " of "; m.libs.Count(); " on, saved before the rescan"
 end sub
 
-sub leave()
+sub leave(nextAction = "close" as String)
     if m.top.sharedGuide then
         m.top.result = "close"
         return
@@ -1656,15 +1664,19 @@ sub leave()
     end if
     if m.needRebuild or m.serversChanged then
         print "settings: rebuilding the guide on the way out: packages "; m.needRebuild; ", franchises "; m.franchisesChanged; ", collections "; m.collectionsChanged; ", servers "; m.serversChanged
-        m.top.result = "rebuild"
+        if nextAction = "serverSyncSetup" then
+            m.top.result = "serverSyncSetupRebuild"
+        else
+            m.top.result = "rebuild"
+        end if
     else if m.franchisesChanged or m.collectionsChanged then
         ' Built behind the guide from the library in memory, as a package
         ' switch is: the guide and the channel on stay up.
         print "settings: building in place on the way out: franchises "; m.franchisesChanged; ", collections "; m.collectionsChanged
         m.top.bundleChange = true
-        m.top.result = "close"
+        m.top.result = nextAction
     else
-        m.top.result = "close"
+        m.top.result = nextAction
     end if
 end sub
 

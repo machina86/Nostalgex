@@ -75,7 +75,7 @@ sub launchLoad()
     end if
     ' With a server or library pick still owed, nothing loads yet: the sign-in's
     ' "ready" shows the server picker, or asks for the libraries (onSignInState).
-    if NxLaunchReadsLibrary(reg, kind, NxPlexLoadToken()) and NxPairingPreviewOrigin() = "" then startLibrary(true)
+    if NxLaunchReadsLibrary(reg, kind, NxPlexLoadToken()) and NxPairingPreviewOrigin() = "" and NxSavedSyncOrigin() = "" then startLibrary(true)
     startSignIn()
 end sub
 
@@ -726,6 +726,11 @@ end sub
 sub onGuideAction()
     if m.guide = invalid then return
     action = m.guide.action
+    if action = "serverSyncSetup" or action = "serverSyncSetupRebuild" then
+        m.pairingReturnRebuild = action = "serverSyncSetupRebuild"
+        offerPairingPreview(true)
+        return
+    end if
     if action = "rebuild" then
         ' The guide stays where it is and says CHANNEL GUIDE IS CHANGING in its
         ' own empty area, with how far the new library has been read; the
@@ -755,9 +760,13 @@ sub signOut()
     closeLibPicker()
     if m.pairingPreviewTask <> invalid then m.pairingPreviewTask.disconnect = true
     closePairingPreview()
-    if NxDataSpace() = "nxtest" then NxPreviewForgetToken()
+    NxPreviewForgetToken()
+    syncReg = NxServerSyncRegistry()
+    syncReg.Delete("standalone")
+    syncReg.Flush()
     m.pairingPreviewOffered = false
     m.pairingPreviewFinished = false
+    m.pairingAddressChoice = false
     dropGuide()
     closeConnect()
     NxPlexClearAuth()
