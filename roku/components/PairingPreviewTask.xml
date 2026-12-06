@@ -8,6 +8,7 @@
     <field id="discover" type="boolean" />
     <field id="discovered" type="array" alwaysNotify="true" />
     <field id="advertisedServerId" type="string" />
+    <field id="httpInvite" type="string" />
     <field id="cancel" type="boolean" />
     <field id="disconnect" type="boolean" />
     <field id="status" type="string" />
@@ -20,5 +21,6 @@
   <script type="text/brightscript" uri="pkg:/source/plex/ServerResolve.brs" />
   <script type="text/brightscript" uri="pkg:/source/guide/SharedGuide.brs" />
   <script type="text/brightscript" uri="pkg:/source/guide/SharedGuideRegistry.brs" />
+  <script type="text/brightscript" uri="pkg:/source/guide/RokuHttpChannel.brs" />
   <script type="text/brightscript" uri="pkg:/components/PairingPreviewTask.brs" />
 </component>

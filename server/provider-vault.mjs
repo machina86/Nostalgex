@@ -1,6 +1,6 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 // Internal single-backend provider-secret storage. Never serialize to clients.
-import { randomBytes, randomUUID, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, randomUUID, createHash, createHmac, createCipheriv, createDecipheriv } from 'node:crypto';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { constants, renameSync } from 'node:fs';
@@ -177,6 +177,10 @@ export async function openProviderVault({ dataDirectory, keyFile, now = () => Ma
   }
   return {
     openLineupStorage,
+    rokuHttpTicketKey() {
+      if (!available()) fail('provider_vault_unavailable');
+      return createHmac('sha256', key).update('nostalgex-roku-http-ticket-v1').digest();
+    },
     isAvailable() { return available(); },
     isGeneration(generation) { return available() && state.generation === generation; },
     invalidateVerification(generation) { if (available() && state.generation === generation) confirmed = false; },

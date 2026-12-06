@@ -7,7 +7,7 @@ Commits carry the detail of *what*; this carries the *why*.
 
 **Changed.** The regular Roku app looks for compatible servers before offering manual entry. A discovered server still needs a user confirmation and a matching identity from trusted HTTPS. The optional Docker overlay advertises the configured address on the local network.
 
-**Validation.** Full `npm test` passed. The server fixture exercised real UDP requests, including a local broadcast, and the Roku fixture checked discovery replies and HTTPS identity mismatches. The new build still needs a physical discovery test. A separate known-answer crypto probe is ready for the HTTP-only pairing work.
+**Validation.** Full `npm test` passed. The server fixture exercised real UDP requests, including a local broadcast, and the Roku fixture checked discovery replies and HTTPS identity mismatches. The new build still needs a physical discovery test. The physical Roku passed the AES-128-CBC and HMAC-SHA-256 known-answer tests for the HTTP-only pairing work.
 
 ## 2026-12-05 (Enter a Nostalgex server address on Roku)
 

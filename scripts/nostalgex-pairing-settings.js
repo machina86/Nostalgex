@@ -71,6 +71,8 @@
     const encrypted = global.location.protocol === 'https:';
     const $ = name => panel.querySelector(`[data-pair-${name}]`);
     const login = $('login'), approval = $('approval'), message = $('message');
+    const invite = $('invite'), inviteButton = invite.querySelector('button'), inviteStatus = $('invite-status');
+    const secureInvite = encrypted || ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
     const secret = login.querySelector('input'), code = approval.querySelector('input'), approve = approval.querySelector('button');
     const approvalStatus = $('approval-status'), approvalSpinner = $('approval-spinner'), approvalMessage = $('approval-message');
     const lineupPanel = $('lineup'), lineupState = $('lineup-state'), mediaHttp = $('media-http'), consentHint = $('consent-hint');
@@ -78,7 +80,7 @@
     const progress = $('progress'), progressText = $('progress-text'), spinner = $('spinner');
     const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
     let visit, available = false, restoring = false, busy = false, csrf, lineup, pending, captureDraft, approvingDevice = false;
-    let timer, monitoring = false, paused = false, phase = '';
+    let timer, inviteTimer, httpOrigin, monitoring = false, paused = false, phase = '';
     let onLineup;
 
     const api = (path, signal, body) => request(path, signal, body, csrf);
@@ -93,6 +95,8 @@
       approvalSpinner.hidden = !approvingDevice;
       lineupPanel.hidden = restoring || !csrf || !lineup;
       const saved = lineup?.state === 'published';
+      invite.hidden = restoring || !csrf || !saved || !secureInvite || !httpOrigin;
+      inviteButton.disabled = busy;
       lineupState.textContent = pending ? 'Plex approval for the selected libraries' : saved ? 'Sync lineup saved' : 'Share this Plex lineup';
       start.textContent = saved ? 'UPDATE SYNC LINEUP' : 'ALLOW SYNC';
       start.hidden = mediaHttp.hidden = Boolean(pending);
@@ -120,6 +124,7 @@
       const view = await api('lineup/current', signal);
       if (signal.aborted) return;
       lineup = view;
+      httpOrigin = view.rokuHttpOrigin;
       notify(view);
       const consent = await api('lineup/consent/resume', signal);
       if (!signal.aborted) {
@@ -348,6 +353,18 @@
       }, true, approvalMessage);
     });
 
+    inviteButton.addEventListener('click', () => {
+      void run(async signal => {
+        const result = await api('roku/invite', signal);
+        if (signal.aborted) return;
+        if (!/^[0-9a-f]{32}$/.test(result.code) || result.origin !== httpOrigin) throw new Error('Invalid HTTP setup code');
+        const code = result.code.toUpperCase().match(/.{4}/g).join('-');
+        inviteStatus.textContent = `Enter ${code} on the Roku after selecting ${result.origin}. The code expires in 10 minutes.`;
+        clearTimeout(inviteTimer);
+        inviteTimer = setTimeout(() => { inviteStatus.textContent = 'The HTTP setup code expired.'; }, 600000);
+      }, true, inviteStatus);
+    });
+
     return {
       updated(view) {
         if (lineup?.scopeEpoch !== view.scopeEpoch || pending) return;
@@ -389,6 +406,9 @@
         if (!visit) return;
         visit.abort();
         clearTimeout(timer);
+        clearTimeout(inviteTimer);
+        inviteStatus.textContent = '';
+        httpOrigin = undefined;
         visit = csrf = lineup = pending = undefined;
         restoring = busy = approvingDevice = false;
         monitoring = paused = false;

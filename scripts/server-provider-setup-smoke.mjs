@@ -2,6 +2,7 @@
 // Actual setup/vault/runtime with deterministic provider fixtures, never accounts.
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -15,6 +16,7 @@ import { createPlexIndexerSetup } from '../server/plex-indexer.mjs';
 import { createPlexProfileRevalidator } from '../server/plex-profile.mjs';
 import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
 import { createServerRuntime } from '../server/runtime.mjs';
+import { openRokuMessage, sealRokuMessage } from '../server/roku-http-channel.mjs';
 import { createLineupDraftValidator } from '../server/lineup-draft.mjs';
 import { createLineupStaging } from '../server/lineup-staging.mjs';
 import { createPlexLineupConsent } from '../server/plex-lineup-consent.mjs';
@@ -296,7 +298,9 @@ try {
     return new Promise((resolve, reject) => {
       const req = request({ host: '127.0.0.1', port: runtime.server.address().port, path, method, agent: false,
         // The editor and administrator model separate ingress peers.
-        localAddress: headers['X-Forwarded-Proto'] ? '127.0.0.3' : headers.Host === 'localhost:8080' ? '127.0.0.2' : '127.0.0.1',
+        localAddress: headers['X-Forwarded-Proto'] ? '127.0.0.3' :
+          headers.Host === 'localhost:8080' ? '127.0.0.2' :
+          headers.Host === '192.168.40.2:8080' ? '127.0.0.4' : '127.0.0.1',
         headers: { Host: 'nostalgex.example.test:8080', Origin: origin, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers } }, (res) => {
         let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(text), text }));
@@ -361,8 +365,11 @@ try {
   const loopback = { Host: 'localhost:8080', Origin: 'http://localhost:8080' };
   const rokuOrigin = 'https://sync.example.test';
   const rokuIngress = { Host: 'sync.example.test', Origin: rokuOrigin, 'X-Forwarded-For': '192.168.1.10', 'X-Forwarded-Proto': 'https' };
+  const httpOrigin = 'http://192.168.40.2:8080';
+  const httpHeaders = { Host: '192.168.40.2:8080', Origin: httpOrigin };
   const consentEnv = { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
-    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, loopback.Origin, rokuOrigin]),
+    NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, loopback.Origin, rokuOrigin, httpOrigin]),
+    NOSTALGEX_ROKU_HTTP_ORIGIN: httpOrigin,
     NOSTALGEX_PROVIDER_MODE: 'on', NOSTALGEX_ROKU_PAIRING: 'on', NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.3"]',
     NOSTALGEX_PROVIDER_KEY_FILE: consentWeb.keyFile };
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
@@ -434,6 +441,58 @@ try {
   equal(readyStatus.body.server.id, setupStatus.body.server.id);
   equal(readyStatus.body.pairing.available, true);
   equal(readyStatus.body.readiness, { state: 'ready', ready: true });
+  const httpStatus = await ask('/api/v1/status', httpHeaders, undefined, 'GET');
+  equal(httpStatus.body.capabilities, ['roku_http_pairing']);
+  equal(httpStatus.body.pairing.available, true);
+  const operator = await ask('/api/v1/admin/session', rokuIngress, { administratorSecret: consentWeb.secret });
+  equal(operator.status, 201);
+  const operatorHeaders = { ...rokuIngress, Cookie: operator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': operator.body.csrfToken };
+  const invite = await ask('/api/v1/admin/roku/invite', operatorHeaders);
+  equal(invite.status, 201);
+  equal(invite.body.origin, httpOrigin);
+  const insecureOperator = await ask('/api/v1/admin/session', httpHeaders, { administratorSecret: consentWeb.secret });
+  equal(insecureOperator.status, 201);
+  const insecureInvite = await ask('/api/v1/admin/roku/invite', { ...httpHeaders,
+    Cookie: insecureOperator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': insecureOperator.body.csrfToken });
+  equal(insecureInvite.body.error.code, 'roku_invite_requires_secure_admin');
+  const inviteKey = createHash('sha256').update('nostalgex-http-key:' + invite.body.code).digest();
+  const inviteHandle = createHash('sha256').update('nostalgex-http-id:' + invite.body.code).digest('hex').slice(0, 32);
+  const httpSession = { key: inviteKey, handle: inviteHandle };
+  const exchangePath = '/api/v1/roku/http-exchange';
+  async function encryptedPacket(transport, path, authorization, body) {
+    const nonce = transport.next ?? (await ask('/api/v1/roku/http-challenge', httpHeaders, {})).body.nonce;
+    return { handle: transport.handle, nonce, sealed: sealRokuMessage(transport.key, {
+      direction: 'request', origin: httpOrigin, serverId: httpStatus.body.server.id, nonce, path, authorization, body,
+    }) };
+  }
+  async function exchange(transport, path, authorization = '', body = {}) {
+    const packet = await encryptedPacket(transport, path, authorization, body);
+    const result = await ask(exchangePath, httpHeaders, packet);
+    equal(result.status, 200);
+    const data = openRokuMessage(transport.key, result.body.sealed);
+    equal(data.direction, 'response');
+    equal(data.nonce, packet.nonce);
+    transport.next = data.next;
+    return { ...data, packet, raw: result.text };
+  }
+  const httpStarted = await exchange(httpSession, '/api/v1/pairing/requests', '', { providerServerId: 'server-fixture', label: 'Roku fixture' });
+  equal(httpStarted.code, 201);
+  equal((await ask(exchangePath, httpHeaders, httpStarted.packet)).status, 401);
+  const httpProof = httpStarted.value.deviceCode + '.fixture-account-token';
+  const altered = await encryptedPacket(httpSession, '/api/v1/pairing/proof-authorization', httpProof, {});
+  const offset = altered.sealed.lastIndexOf('.') + 1;
+  altered.sealed = altered.sealed.slice(0, offset) + (altered.sealed[offset] === 'A' ? 'B' : 'A') + altered.sealed.slice(offset + 1);
+  equal((await ask(exchangePath, httpHeaders, altered)).status, 401);
+  equal((await ask('/api/v1/pairing/proof-authorization', { ...httpHeaders, Authorization: 'Bearer ' + httpProof }, {})).status, 403);
+  const proved = await exchange(httpSession, '/api/v1/pairing/proof-authorization', httpProof);
+  equal(proved.code, 200);
+  equal(proved.packet.sealed.includes('fixture-account-token'), false);
+  equal((await ask('/api/v1/admin/pairing/approve', operatorHeaders, { userCode: httpStarted.value.userCode })).status, 200);
+  const enrolled = await exchange(httpSession, '/api/v1/pairing/token-managed-authorization', httpStarted.value.deviceCode);
+  equal(enrolled.code, 201);
+  equal(enrolled.raw.includes(enrolled.value.token), false);
+  const pairedHttp = { key: Buffer.from(enrolled.value.httpKey, 'hex'), handle: enrolled.value.httpTicket };
+  const pairedToken = enrolled.value.token;
   await runtime.close(); runtime = undefined;
   const startupCalls = consentWeb.calls.length;
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });
@@ -445,8 +504,16 @@ try {
     if (afterVerification.verificationState === 'verified') break;
     await delay(25);
   }
-  equal(afterVerification, { ...published.body, verificationRequired: false, verificationState: 'verified' });
+  equal(afterVerification, { ...published.body, verificationRequired: false, verificationState: 'verified', rokuHttpOrigin: httpOrigin });
   equal(consentWeb.calls.slice(startupCalls).filter(c => new URL(c.url).pathname === '/library/sections').length, 2);
+  const renewal = await exchange(pairedHttp, '/api/v1/device/renew-authorization', pairedToken + '.fixture-account-token');
+  equal(renewal.code, 200);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const read = await exchange(pairedHttp, '/api/v1/guide', pairedToken, { fromSec: nowSec, toSec: nowSec + 1800, allChannels: true });
+  equal(read.code, 200);
+  equal(read.value.airings.length > 0, true);
+  equal((await exchange(pairedHttp, '/api/v1/device/revoke-authorization', pairedToken)).code, 200);
+  equal((await exchange(pairedHttp, '/api/v1/guide', pairedToken, { fromSec: nowSec, toSec: nowSec + 1800 })).code, 401);
   equal((await ask(indexPath, afterRestart)).body, indexed);
   equal((await ask(schedulePath, afterRestart)).body, scheduled);
   equal(consentWeb.calls.slice(startupCalls).some(c => new URL(c.url).pathname.endsWith('/all')), false);

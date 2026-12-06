@@ -28,7 +28,7 @@ async function checkHttpLayout(card, copy, button, option, sideBySide) {
   }
 }
 
-async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof, guideChannelId = 70012 } = {}) {
+async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof, guideChannelId = 70012, httpOrigin } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered;
@@ -101,7 +101,8 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       if (!authenticated) return reply(401, fail('admin_authentication_required'));
       if (path === 'session/restore') return reply(200, { role: 'admin', csrfToken: csrf });
       if (headers['x-nostalgex-csrf'] !== csrf) return reply(403, fail('csrf_required'));
-      if (path === 'lineup/current') return reply(200, saved);
+      if (path === 'lineup/current') return reply(200, { ...saved, ...(httpOrigin && { rokuHttpOrigin: httpOrigin }) });
+      if (path === 'roku/invite' && httpOrigin) return reply(201, { origin: httpOrigin, code: 'ab12'.repeat(8) });
       if (path === 'lineup/editor' && publishedDraft) return reply(200, { ...saved, draft: publishedDraft });
       if (path === 'lineup/stage') { staged = true; return reply(201, { draftId: ids.draftId }); }
       if (path === 'lineup/consent/start' && staged) {
@@ -350,7 +351,8 @@ try {
     channels: [{ id: 70012, number: 12, name: 'Published channel', colorHex: '#FF00FF', minItems: 1,
       stock: false, enabled: true, category: 'general', rules: {} }],
   } };
-  const locked = await fixture({ publishedDraft, origin: 'http://tuner-fixture.example' });
+  const httpOrigin = 'http://192.168.40.2:8080';
+  const locked = await fixture({ publishedDraft, origin: 'http://tuner-fixture.example', httpOrigin });
   equal(await locked.page.evaluate(async () => {
     sessionStorage.setItem('plex90_user_token', 'fixture-plex-account');
     const restored = await restoreSharedGuide();
@@ -372,6 +374,7 @@ try {
   await recoveryPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
   await recoveryPanel.getByRole('button', { name: 'SIGN IN' }).click();
   await locked.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
+  equal(await recoveryPanel.getByRole('button', { name: 'CREATE HTTP SETUP CODE' }).count(), 0);
   equal(await recovery.isHidden(), true);
   equal(locked.errors, []);
   await locked.context.close();
@@ -438,8 +441,11 @@ try {
   equal(viewer.paths.some(row => row.path.startsWith('session') || row.path === 'lineup/current'), false);
   equal(viewer.errors, []);
   await viewer.context.close();
-  const attached = await fixture({ existingSession: true, publishedDraft });
+  const attached = await fixture({ existingSession: true, publishedDraft, httpOrigin });
   await attached.page.waitForFunction(() => CHANNELS.some(ch => ch.id === 70012 && ch.name === 'Published channel'));
+  await attached.page.getByRole('button', { name: 'CREATE HTTP SETUP CODE' }).click();
+  await attached.page.getByText(/Enter AB12-AB12-AB12.*192\.168\.40\.2:8080/).waitFor();
+  equal(attached.paths.find(row => row.path === 'roku/invite').headers['x-nostalgex-csrf'], csrf);
   equal(attached.paths.some(row => row.path === 'lineup/editor'), true);
   equal(attached.paths.some(row => row.path === 'lineup/update'), false);
   const legacy = await attached.page.evaluate(async () => {

@@ -51,7 +51,7 @@ export function createPairingHandler({ ingress, sessions, pairing, credentials, 
     approve: [{ userCode }, 200, (body, authorization) => pairing.approve(body.userCode, authorization)],
     deny: [{ userCode }, 200, (body, authorization) => pairing.deny(body.userCode, authorization)],
   };
-  return async function handle(request, response) {
+  return async function handle(request, response, sealedContext) {
     const path = request.url?.split('?')[0];
     const browser = path?.startsWith(adminPrefix);
     const routes = browser ? adminRoutes : deviceRoutes;
@@ -67,11 +67,11 @@ export function createPairingHandler({ ingress, sessions, pairing, credentials, 
       response.end(text);
     }
     try {
-      const { context, authorization } = browser ? authorizeAdmin(request) : { context: ingress.authorize(request) };
+      const { context, authorization } = browser ? authorizeAdmin(request) : { context: sealedContext ?? ingress.authorize(request) };
       if (request.method !== 'POST') throw new IngressError(405, 'method_not_allowed');
       // Browser decisions carry a human code and use the existing opt-in
       // administrator session. Device proof and bearer delivery require TLS.
-      if (!browser && !context.encrypted) throw new IngressError(403, 'pairing_requires_https');
+      if (!browser && !context.encrypted && !sealedContext) throw new IngressError(403, 'pairing_requires_https');
       if (!browser && (request.headers.cookie !== undefined ||
           (!credentialHeader && request.headers.authorization !== undefined) ||
           (credentialHeader && request.headers['x-plex-token'] !== undefined))) {

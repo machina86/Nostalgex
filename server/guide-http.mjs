@@ -14,7 +14,7 @@ const guideStatus = new Map([['invalid_guide_window', 400], ['guide_access_requi
 
 export function createGuideHandler({ ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions }) {
   const authorizeAdmin = sessions && createAdminRequestAuthorizer({ ingress, sessions });
-  return async function handle(request, response) {
+  return async function handle(request, response, sealedContext) {
     const path = request.url?.split('?')[0];
     const browser = path === adminRoute && authorizeAdmin;
     const viewer = browserSessions && (path === browserRoute || path === browserSessionRoute);
@@ -28,7 +28,7 @@ export function createGuideHandler({ ingress, credentials, readGuide, sessions, 
     }
     try {
       const authorization = browser ? authorizeAdmin(request).authorization : undefined;
-      const context = !browser && ingress.authorize(request, { browser: Boolean(viewer) });
+      const context = !browser && (sealedContext ?? ingress.authorize(request, { browser: Boolean(viewer) }));
       if (request.method !== 'POST') throw new IngressError(405, 'method_not_allowed');
       let actor, token;
       if (viewer) {

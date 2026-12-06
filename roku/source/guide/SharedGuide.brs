@@ -66,6 +66,11 @@ end function
 function NxNormalizeSyncOrigin(value as String) as String
     address = LCase(value.Trim())
     if Len(address) > 270 then return ""
+    scheme = "https://"
+    if Left(address, 7) = "http://" then
+        scheme = "http://"
+        address = Mid(address, 8)
+    end if
     if Left(address, 8) = "https://" then address = Mid(address, 9)
     if Right(address, 1) = "/" then address = Left(address, Len(address) - 1)
     label = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
@@ -73,19 +78,33 @@ function NxNormalizeSyncOrigin(value as String) as String
     if not pattern.IsMatch(address) then return ""
     parts = address.Split(":")
     if Len(parts[0]) > 253 then return ""
+    defaultPort = 443
+    if scheme = "http://" then
+        octets = parts[0].Split(".")
+        if octets.Count() <> 4 then return ""
+        for each octet in octets
+            if not CreateObject("roRegex", "^(0|[1-9][0-9]{0,2})$", "").IsMatch(octet) or Val(octet) > 255 then return ""
+        end for
+        a = Val(octets[0])
+        b = Val(octets[1])
+        if not (a = 10 or (a = 192 and b = 168) or (a = 172 and b >= 16 and b <= 31)) then return ""
+        defaultPort = 80
+    end if
     if parts.Count() = 2 then
         portNumber = Val(parts[1])
         if portNumber > 65535 then return ""
-        if portNumber = 443 then address = parts[0]
+        if portNumber = defaultPort then address = parts[0]
     end if
-    return "https://" + address
+    return scheme + address
 end function
 
-function NxSyncServerId(status as Dynamic) as String
+function NxSyncServerId(status as Dynamic, protectedHttp = false as Boolean) as String
     if type(status) <> "roAssociativeArray" then return ""
     if status.service <> "nostalgex" or status.apiVersion <> 1 then return ""
     if type(status.server) <> "roAssociativeArray" or type(status.capabilities) <> "roArray" then return ""
-    if not NxHasValue(status.capabilities, "roku_pairing") then return ""
+    capability = "roku_pairing"
+    if protectedHttp then capability = "roku_http_pairing"
+    if not NxHasValue(status.capabilities, capability) then return ""
     id = NxToStr(status.server.id)
     if not NxSyncValidServerId(id) then return ""
     return id
@@ -163,9 +182,10 @@ function NxPreviewSavedToken(origin as String, sourceId as String) as String
     return ""
 end function
 
-function NxPreviewSaveToken(origin as String, sourceId as String, token as String, serverId = "" as String) as Boolean
+function NxPreviewSaveToken(origin as String, sourceId as String, token as String, serverId = "" as String, httpKey = "" as String, httpTicket = "" as String) as Boolean
     reg = NxServerSyncRegistry()
-    if not reg.Write("device", FormatJson({ origin: origin, sourceId: sourceId, token: token, serverId: serverId })) then return false
+    if not reg.Write("device", FormatJson({ origin: origin, sourceId: sourceId, token: token, serverId: serverId,
+        httpKey: httpKey, httpTicket: httpTicket })) then return false
     if reg.Flush() then return true
     reg.Delete("device")
     reg.Flush()

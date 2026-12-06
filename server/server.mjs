@@ -40,7 +40,7 @@ export async function createStatusServer({ dataDirectory, name = 'Nostalgex Serv
           serverTime: Math.floor(now() / 1000),
           readiness: { state: roku?.ready ? 'ready' : 'setup_required', ready: Boolean(roku?.ready) },
           pairing: { required: true, available: Boolean(roku?.ready) },
-          capabilities: roku ? ['roku_pairing'] : [],
+          capabilities: roku ? [roku.capability] : [],
         });
       }
       if (request.url.startsWith('/api/v1/status?')) return fail(400, 'query_not_allowed');

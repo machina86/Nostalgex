@@ -11,7 +11,8 @@ sub runPairingPreview()
         return
     end if
     origin = m.top.origin
-    if not CreateObject("roRegex", "^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$", "").IsMatch(origin) then
+    protectedHttp = Left(origin, 7) = "http://"
+    if origin = "" or NxNormalizeSyncOrigin(origin) <> origin or (protectedHttp and m.top.manualOrigin <> true) then
         m.top.status = "unavailable"
         return
     end if
@@ -30,6 +31,7 @@ sub runPairingPreview()
     end if
     saved = NxPreviewSavedToken(origin, m.top.providerServerId)
     m.previewServerId = ""
+    m.previewHttpChannel = invalid
     if m.top.manualOrigin = true then
         m.top.status = "checking_server"
         status = checkSyncServer(origin, saved <> "")
@@ -41,6 +43,27 @@ sub runPairingPreview()
             m.top.status = status
             return
         end if
+    end if
+    if protectedHttp then
+        if saved <> "" then
+            link = NxSavedSyncLink()
+            key = NxToStr(link.httpKey)
+            handle = NxToStr(link.httpTicket)
+        else
+            invite = NxToStr(m.top.httpInvite)
+            m.top.httpInvite = ""
+            if not NxRokuHttpHex(invite, 32) then
+                m.top.status = "http_invite_required"
+                return
+            end if
+            key = NxRokuHttpHash("nostalgex-http-key:" + invite)
+            handle = Left(NxRokuHttpHash("nostalgex-http-id:" + invite), 32)
+        end if
+        if not NxRokuHttpHex(key, 64) or handle = "" then
+            m.top.status = "http_invite_required"
+            return
+        end if
+        m.previewHttpChannel = { key: key, handle: handle }
     end if
     if m.top.disconnect then
         if saved = "" then
@@ -90,7 +113,7 @@ function checkSyncServer(origin as String, hasPairing as Boolean) as String
     reply = NxServerRequest("GET", origin + "/api/v1/status", { "Accept": "application/json" }, "", 5000, false, "common:/certs/ca-bundle.crt")
     if m.top.cancel then return "cancelled"
     if reply.code <> 200 then return "unavailable"
-    id = NxSyncServerId(reply.json)
+    id = NxSyncServerId(reply.json, Left(origin, 7) = "http://")
     if id = "" then return "unavailable"
     advertised = NxToStr(m.top.advertisedServerId)
     if advertised <> "" and id <> advertised then return "discovery_mismatch"
@@ -172,7 +195,11 @@ function NxPreviewFinishPairing(origin as String, code as String, proof as Strin
     issued = NxPreviewRequest(origin, base + "token-managed-authorization", code)
     if issued.code = 201 and type(issued.json) = "roAssociativeArray" and not m.top.cancel then
         token = NxToStr(issued.json.token)
-        if NxPreviewValidToken(token) and NxPreviewSaveToken(origin, m.top.providerServerId, token, m.previewServerId) then
+        key = NxToStr(issued.json.httpKey)
+        ticket = NxToStr(issued.json.httpTicket)
+        transportReady = m.previewHttpChannel = invalid or (NxRokuHttpHex(key, 64) and Len(ticket) >= 100)
+        if transportReady and NxPreviewValidToken(token) and NxPreviewSaveToken(origin, m.top.providerServerId, token, m.previewServerId, key, ticket) then
+            if m.previewHttpChannel <> invalid then m.previewHttpChannel = { key: key, handle: ticket }
             return NxPreviewUseGuide(origin, token, proof)
         end if
     end if
@@ -299,6 +326,7 @@ function NxPreviewBoundSeconds(value as Dynamic, fallback as Integer, maximum as
 end function
 
 function NxPreviewRequest(origin as String, path as String, credential = "" as String, body = "{}" as String, timeoutMs = 5000 as Integer) as Object
+    if m.previewHttpChannel <> invalid then return NxRokuHttpRequest(origin, m.previewServerId, m.previewHttpChannel, path, credential, body, timeoutMs)
     headers = { "Content-Type": "application/json" }
     if credential <> "" then headers["Authorization"] = "Bearer " + credential
     return NxServerRequest("POST", origin + path, headers, body, timeoutMs, false, m.previewCertificates)

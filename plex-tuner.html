@@ -4681,11 +4681,18 @@
           </div>
           <label class="cfg-sync-http" data-pair-media-http hidden><input type="checkbox"> <span>Allow the server to contact Plex over LAN HTTP when required</span></label>
         </div>
+        <div class="cfg-row cfg-row--wrap" data-pair-invite hidden>
+          <div>
+            <div class="cfg-row-title">LAN HTTP pairing</div>
+            <div class="cfg-row-desc" data-pair-invite-status role="status"></div>
+          </div>
+          <button class="plex-btn" type="button">CREATE HTTP SETUP CODE</button>
+        </div>
         <form data-pair-approval hidden>
           <div class="cfg-row cfg-row--wrap">
             <div>
               <label class="cfg-row-title" for="cfg-pair-code">Code shown on the TV</label>
-              <div class="cfg-row-desc">The TV connects over HTTPS to prove Plex access.</div>
+              <div class="cfg-row-desc">The TV uses a protected connection to prove Plex access.</div>
             </div>
             <input id="cfg-pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" required>
             <button class="plex-btn" type="submit">APPROVE</button>

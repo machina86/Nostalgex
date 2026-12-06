@@ -13,7 +13,7 @@ const errors = new Map([
 ]);
 
 export function createDeviceRenewalHandler({ ingress, credentials, renew, enableAuthorizationRenewal = false }) {
-  return async function handle(request, response) {
+  return async function handle(request, response, sealedContext) {
     const path = request.url?.split('?')[0];
     const authorizationProof = enableAuthorizationRenewal && path === authorizationRoute;
     const revoking = enableAuthorizationRenewal && path === revokeRoute;
@@ -26,9 +26,9 @@ export function createDeviceRenewalHandler({ ingress, credentials, renew, enable
       response.end(text);
     }
     try {
-      const context = ingress.authorize(request);
+      const context = sealedContext ?? ingress.authorize(request);
       if (request.method !== 'POST') throw new IngressError(405, 'method_not_allowed');
-      if (!context.encrypted) throw new IngressError(403, 'provider_proof_requires_https');
+      if (!context.encrypted && !sealedContext) throw new IngressError(403, 'provider_proof_requires_https');
       if ((authorizationProof || revoking) && (request.headers.cookie !== undefined || request.headers['x-plex-token'] !== undefined)) {
         throw new IngressError(400, 'device_renewal_headers_not_allowed');
       }

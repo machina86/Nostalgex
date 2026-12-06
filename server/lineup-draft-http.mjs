@@ -20,7 +20,7 @@ function staged({ draftId, expectedRevision, expiresUtc, draft }) {
   return { state: 'staged', draftId, expectedRevision, expiresAt: expiresUtc, ...summary(draft) };
 }
 
-export function createLineupDraftHandler({ ingress, sessions, validate, staging, canonical, lineupConsent, maintenance, libraryIndex, channelSchedule, browserSessions }) {
+export function createLineupDraftHandler({ ingress, sessions, validate, staging, canonical, lineupConsent, maintenance, libraryIndex, channelSchedule, browserSessions, rokuHttpOrigin }) {
   const authorize = createAdminRequestAuthorizer({ ingress, sessions });
   return async function handle(request, response) {
     const path = request.url?.split('?')[0];
@@ -72,7 +72,10 @@ export function createLineupDraftHandler({ ingress, sessions, validate, staging,
         else if (operation === 'schedule-status') send(200, channelSchedule.status());
         else {
           const status = canonical.status();
-          if (status.state === 'published') status.verificationState = maintenance.status().state;
+          if (status.state === 'published') {
+            status.verificationState = maintenance.status().state;
+            if (rokuHttpOrigin) status.rokuHttpOrigin = rokuHttpOrigin;
+          }
           send(200, status);
         }
         return true;

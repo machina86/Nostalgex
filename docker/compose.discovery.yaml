@@ -1,0 +1,8 @@
+# Optional local broadcast discovery after compose.provider.yaml.
+services:
+  nostalgex-server:
+    environment:
+      NOSTALGEX_ROKU_DISCOVERY: "on"
+      NOSTALGEX_ROKU_DISCOVERY_ORIGIN: "${NOSTALGEX_ROKU_DISCOVERY_ORIGIN:-}"
+    ports:
+      - "8328:8328/udp"

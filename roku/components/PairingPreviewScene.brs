@@ -74,7 +74,7 @@ sub onSyncDiscovery()
     m.syncDiscoveryTask = invalid
     buttons = []
     for each candidate in m.syncDiscoveryChoices
-        label = candidate.name + " (" + Mid(candidate.origin, 9) + ")"
+        label = candidate.name + " (" + candidate.origin + ")"
         if not candidate.ready then label = label + " — NOT READY"
         buttons.Push(label)
     end for
@@ -108,7 +108,7 @@ sub onSyncAddress()
     end if
     origin = NxNormalizeSyncOrigin(kb.text)
     if origin = "" then
-        showSyncAddressKeyboard("Enter an HTTPS address, such as nostalgex.example:8443. Use the address of Nostalgex Server.")
+        showSyncAddressKeyboard("Use the address of Nostalgex Server. For private LAN HTTP, enter the full address starting with http://.")
         return
     end if
     showSyncConfirmation(origin)
@@ -117,7 +117,9 @@ end sub
 sub showSyncConfirmation(origin as String)
     m.pairingPreviewOrigin = origin
     m.pairingAddressEdit = true
-    showPairingPreviewDialog(["Connect to " + origin + "?", "Only continue if you trust this Nostalgex server with your Plex sign-in."], ["CONNECT", "EDIT ADDRESS", "CONTINUE STANDALONE"])
+    detail = "Only continue if you trust this Nostalgex server with your Plex sign-in."
+    if Left(origin, 7) = "http://" then detail = "A one-time setup code from trusted web Settings protects the Plex sign-in."
+    showPairingPreviewDialog(["Connect to " + origin + "?", detail], ["CONNECT", "EDIT ADDRESS", "CONTINUE STANDALONE"])
 end sub
 
 sub onPairingPreviewButton()
@@ -141,12 +143,12 @@ sub onPairingPreviewButton()
             m.pairingAdvertisedId = candidate.id
             showSyncConfirmation(candidate.origin)
         else if choice = m.syncDiscoveryChoices.Count() then
-            showSyncAddressKeyboard("Enter the HTTPS address of your Nostalgex Server, including its port if needed.")
+            showSyncAddressKeyboard("Enter the address of your Nostalgex Server, including its port if needed. For LAN HTTP, include http://.")
         else
             finishPairingPreview()
         end if
     else if m.pairingAddressEdit = true and dialog.buttonSelected = 1 then
-        showSyncAddressKeyboard("Enter the HTTPS address of your Nostalgex Server, including its port if needed.")
+        showSyncAddressKeyboard("Enter the address of your Nostalgex Server, including its port if needed. For LAN HTTP, include http://.")
     else if dialog.buttonSelected <> 0 then
         finishPairingPreview()
     else
@@ -154,7 +156,41 @@ sub onPairingPreviewButton()
     end if
 end sub
 
-sub startPairingPreview(disconnect = false as Boolean)
+sub showRokuHttpInvite()
+    closePairingPreviewDialog()
+    kb = CreateObject("roSGNode", "StandardKeyboardDialog")
+    kb.title = "LAN HTTP SETUP CODE"
+    kb.message = ["In Nostalgex web Settings, open Server Sync and choose Create HTTP Setup Code. Enter that code here."]
+    kb.buttons = ["CONNECT", "CANCEL"]
+    kb.ObserveField("buttonSelected", "onRokuHttpInvite")
+    kb.ObserveField("wasClosed", "onPairingPreviewClosed")
+    m.pairingPreviewDialog = kb
+    m.top.dialog = kb
+end sub
+
+sub onRokuHttpInvite()
+    kb = m.pairingPreviewDialog
+    if kb = invalid then return
+    if kb.buttonSelected <> 0 then
+        continueAfterServerSync()
+        return
+    end if
+    invite = LCase(kb.text.Trim().Replace("-", "").Replace(" ", ""))
+    kb.text = ""
+    if not CreateObject("roRegex", "^[0-9a-f]{32}$", "").IsMatch(invite) then
+        showRokuHttpInvite()
+        return
+    end if
+    startPairingPreview(false, invite)
+end sub
+
+sub startPairingPreview(disconnect = false as Boolean, httpInvite = "" as String)
+    if Left(m.pairingPreviewOrigin, 7) = "http://" and httpInvite = "" and not disconnect then
+        if NxPreviewSavedToken(m.pairingPreviewOrigin, m.pairingPreviewSource) = "" then
+            showRokuHttpInvite()
+            return
+        end if
+    end if
     if m.guide <> invalid then
         m.pairingReturnRebuild = false
         m.resumeId = m.guide.callFunc("tunedChannelId", invalid)
@@ -165,6 +201,7 @@ sub startPairingPreview(disconnect = false as Boolean)
     task.providerServerId = m.pairingPreviewSource
     task.manualOrigin = m.pairingManual = true
     task.advertisedServerId = m.pairingAdvertisedId
+    task.httpInvite = httpInvite
     task.useTestCa = not task.manualOrigin and CreateObject("roAppInfo").GetValue("nx_pairing_preview_test_ca") = "1"
     task.disconnect = disconnect
     task.ObserveField("status", "onPairingPreviewStatus")
@@ -281,7 +318,8 @@ sub onPairingPreviewStatus()
         guide_failed: "This Roku could not load the complete shared guide."
         issue_failed: "The server could not finish pairing this Roku."
         cleanup_failed: "The Roku cleared its pairing locally. The server could not confirm removal."
-        unavailable: "Could not reach a compatible Nostalgex server at this HTTPS address. Check the address and certificate."
+        unavailable: "Could not connect to Nostalgex Server. Check the address, certificate or LAN HTTP setup code."
+        http_invite_required: "This server needs a new HTTP setup code. Create one from trusted web Settings."
         server_not_ready: "The server is reachable. Enable Server Sync in the web app and wait for its guide to be ready."
         server_changed: "This address belongs to a different Nostalgex server. Continue standalone to clear the old pairing before connecting again."
         discovery_mismatch: "The server at this address differs from the discovery reply. Check the address and choose again."
