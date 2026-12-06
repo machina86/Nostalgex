@@ -89,11 +89,13 @@ export function createPairingManager({
       current(entry);
       decision(credential);
       entry.grant = grant; entry.state = 'approved';
+      entry.nextPoll = 0;
       return { state: 'approved' };
     },
     async deny(userCode, credential) {
       const entry = await forAdmin(userCode, credential);
       current(entry); decision(credential); entry.state = 'denied';
+      entry.nextPoll = 0;
       return { state: 'denied' };
     },
     cancel(deviceCode) { remove(fromDevice(deviceCode)); },

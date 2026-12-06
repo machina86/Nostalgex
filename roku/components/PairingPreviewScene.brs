@@ -118,7 +118,7 @@ sub showSyncConfirmation(origin as String)
     m.pairingPreviewOrigin = origin
     m.pairingAddressEdit = true
     detail = "Only continue if you trust this Nostalgex server with your Plex sign-in."
-    if Left(origin, 7) = "http://" then detail = "A one-time setup code from trusted web Settings protects the Plex sign-in."
+    if Left(origin, 7) = "http://" then detail = "This TV shows a one-time setup code to enter in trusted web Settings."
     showPairingPreviewDialog(["Connect to " + origin + "?", detail], ["CONNECT", "EDIT ADDRESS", "CONTINUE STANDALONE"])
 end sub
 
@@ -156,41 +156,7 @@ sub onPairingPreviewButton()
     end if
 end sub
 
-sub showRokuHttpInvite()
-    closePairingPreviewDialog()
-    kb = CreateObject("roSGNode", "StandardKeyboardDialog")
-    kb.title = "LAN HTTP SETUP CODE"
-    kb.message = ["In Nostalgex web Settings, open Server Sync and choose Create HTTP Setup Code. Enter that code here."]
-    kb.buttons = ["CONNECT", "CANCEL"]
-    kb.ObserveField("buttonSelected", "onRokuHttpInvite")
-    kb.ObserveField("wasClosed", "onPairingPreviewClosed")
-    m.pairingPreviewDialog = kb
-    m.top.dialog = kb
-end sub
-
-sub onRokuHttpInvite()
-    kb = m.pairingPreviewDialog
-    if kb = invalid then return
-    if kb.buttonSelected <> 0 then
-        continueAfterServerSync()
-        return
-    end if
-    invite = LCase(kb.text.Trim().Replace("-", "").Replace(" ", ""))
-    kb.text = ""
-    if not CreateObject("roRegex", "^[0-9a-f]{32}$", "").IsMatch(invite) then
-        showRokuHttpInvite()
-        return
-    end if
-    startPairingPreview(false, invite)
-end sub
-
-sub startPairingPreview(disconnect = false as Boolean, httpInvite = "" as String)
-    if Left(m.pairingPreviewOrigin, 7) = "http://" and httpInvite = "" and not disconnect then
-        if NxPreviewSavedToken(m.pairingPreviewOrigin, m.pairingPreviewSource) = "" then
-            showRokuHttpInvite()
-            return
-        end if
-    end if
+sub startPairingPreview(disconnect = false as Boolean)
     if m.guide <> invalid then
         m.pairingReturnRebuild = false
         m.resumeId = m.guide.callFunc("tunedChannelId", invalid)
@@ -201,7 +167,6 @@ sub startPairingPreview(disconnect = false as Boolean, httpInvite = "" as String
     task.providerServerId = m.pairingPreviewSource
     task.manualOrigin = m.pairingManual = true
     task.advertisedServerId = m.pairingAdvertisedId
-    task.httpInvite = httpInvite
     task.useTestCa = not task.manualOrigin and CreateObject("roAppInfo").GetValue("nx_pairing_preview_test_ca") = "1"
     task.disconnect = disconnect
     task.ObserveField("status", "onPairingPreviewStatus")
@@ -272,6 +237,14 @@ sub onPairingPreviewStatus()
         return
     end if
     if task.status = "resolving" then return
+    if task.status = "http_setup" then
+        if dialog <> invalid and not task.cancel then dialog.message = ["Enter this HTTP setup code in web Server Sync and select APPROVE TV:", task.httpCode]
+        return
+    end if
+    if task.status = "verifying" then
+        if dialog <> invalid and not task.cancel then dialog.message = ["Verifying the selected Plex server…"]
+        return
+    end if
     if task.status = "approval" then
         if dialog <> invalid and not task.cancel then dialog.message = ["Open Server Sync in web Settings and approve the TV code " + task.userCode + "."]
         return
@@ -317,9 +290,9 @@ sub onPairingPreviewStatus()
         renewal_failed: "The server could not reverify this Roku’s Plex access."
         guide_failed: "This Roku could not load the complete shared guide."
         issue_failed: "The server could not finish pairing this Roku."
+        http_approval_failed: "The web approval expired or the shared lineup changed. Connect again for a new HTTP setup code."
         cleanup_failed: "The Roku cleared its pairing locally. The server could not confirm removal."
         unavailable: "Could not connect to Nostalgex Server. Check the address, certificate or LAN HTTP setup code."
-        http_invite_required: "This server needs a new HTTP setup code. Create one from trusted web Settings."
         server_not_ready: "The server is reachable. Enable Server Sync in the web app and wait for its guide to be ready."
         server_changed: "This address belongs to a different Nostalgex server. Continue standalone to clear the old pairing before connecting again."
         discovery_mismatch: "The server at this address differs from the discovery reply. Check the address and choose again."

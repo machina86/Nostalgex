@@ -3,6 +3,38 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-06 (Use one TV approval field in Server Sync)
+
+**Changed.** The same web field accepts the TV's eight-character approval code or 32-character HTTP setup code. The web app normalizes case and separators, then selects the corresponding approval endpoint. Long codes continue to require trusted web Settings with HTTP pairing enabled.
+
+**Validation.** Chromium and Firefox each passed 109 Settings checks, including using the same input for both code formats and blocking long codes on a LAN HTTP browser origin. Rebuilt the development web container and verified it serves the single field.
+
+**Physical Roku.** The operator confirmed that the long HTTP code paired the Roku, opened the shared guide, and started playing the first channel. Relaunch and backend restart recovery still need a live check.
+
+## 2026-12-06 (Approve an HTTP-only Roku with its setup code)
+
+**Changed.** Entering the Roku's setup code in administrator Settings now authorizes pairing once Plex access is verified. The server binds approval to the same administrator session and device request. The Roku collects its credential directly after proof. Separate approval flows also receive a newly recorded decision without waiting out the prior polling delay.
+
+**Validation.** The real-runtime fixture verified one-code approval, blocked issuance before Plex proof, rejected issuance after administrator logout, and exercised the paired guide, renewal and revocation. Full `npm test` passed on Node 22.23.5. Chromium and Firefox each passed 104 web Settings checks. The updated Docker stack reports ready, and the isolated build launched on the physical Roku. Live guide display remains to be confirmed.
+
+## 2026-12-06 (Keep browser approval available during Roku polling)
+
+**Changed.** Roku LAN HTTP exchanges and browser approval have separate request budgets. Behind a shared nginx proxy, Roku polling could exhaust the limit used for administrator approval. The Roku now backs off when the proxy limits an approval poll. Web Settings distinguishes an already-recorded decision, an inactive code and a busy server.
+
+**Validation.** The shared-proxy fixture reproduced HTTP 429 before the change and verified browser approval, device polling and credential issuance afterward. Full `npm test` passed on Node 22.23.5. Chromium and Firefox each passed 104 Settings checks. The updated Docker stack reports ready and the new development build launched on the physical Roku. Live approval and guide display still need confirmation.
+
+## 2026-12-06 (Preserve Roku HTTP request field names)
+
+**Changed.** Use a case-sensitive associative array for the encrypted request envelope. The physical Roku serialized `serverId` as `serverid`, so the server rejected the request after setup-code registration. Initial enrollment now also backs off when the HTTP endpoint asks it to slow down.
+
+**Validation.** A synthetic request reproduced the rejection on a physical Roku. The corrected app received an authenticated response from the Docker stack, and a second request confirmed the nested Plex server field reached pairing validation. The fixed build launched on the Roku. Live Plex pairing and playback still need confirmation.
+
+## 2026-12-06 (Exercise Roku pairing over LAN HTTP)
+
+**Changed.** The Roku displays the LAN HTTP setup code. An administrator enters it in web Settings, and the Roku waits for registration before sending protected Plex proof. The setup code keeps its full key length and requires no remote keyboard. The pairing fixture uses the source that owns its collection channel so it checks a guide airing within the paired device's grant.
+
+**Validation.** Full `npm test` passed on Node 22.23.5. Chromium and Firefox each passed 102 pairing Settings checks. The BrightScript pairing fixture passed. The rebuilt development stack rejected a synthetic encrypted request before loopback code registration and accepted it after registration. The isolated development build launched on the physical Roku. Live pairing and playback still need confirmation.
+
 ## 2026-12-05 (Discover Nostalgex servers during Roku setup)
 
 **Changed.** The regular Roku app looks for compatible servers before offering manual entry. A discovered server still needs a user confirmation and a matching identity from trusted HTTPS. The optional Docker overlay advertises the configured address on the local network.

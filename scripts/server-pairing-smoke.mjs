@@ -55,7 +55,9 @@ throws(() => manager.poll(pair.userCode), 'invalid_device_code');
 await rejects(() => manager.approve(pair.userCode, 'not-admin'), 'admin_required');
 equal(await manager.approve(pair.userCode.toLowerCase(), 'fixture-admin'), { state: 'approved' });
 await rejects(() => manager.deny(pair.userCode, 'fixture-admin'), 'already_decided');
-time = 20; equal(manager.poll(pair.deviceCode), { state: 'approved', interval: 10 });
+equal(manager.poll(pair.deviceCode), { state: 'approved', interval: 10 });
+throws(() => manager.poll(pair.deviceCode), 'slow_down');
+time = 20;
 equal(manager.consume(pair.deviceCode), grant());
 throws(() => manager.consume(pair.deviceCode), 'invalid_device_code');
 await rejects(() => manager.approve(pair.userCode, 'fixture-admin'), 'invalid_user_code');
@@ -78,6 +80,7 @@ await rejects(() => adminFailure.deny('unknown', 'fixture-admin'), 'admin_requir
 const cancelled = manager.begin({ label: 'Cancelled' }); manager.cancel(cancelled.deviceCode);
 throws(() => manager.poll(cancelled.deviceCode), 'invalid_device_code');
 const denied = manager.begin({ label: 'Denied' });
+equal(manager.poll(denied.deviceCode).state, 'pending');
 equal(await manager.deny(denied.userCode, 'fixture-admin'), { state: 'denied' });
 equal(manager.poll(denied.deviceCode).state, 'denied');
 throws(() => manager.consume(denied.deviceCode), 'access_denied');

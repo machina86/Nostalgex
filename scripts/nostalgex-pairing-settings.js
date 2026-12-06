@@ -71,7 +71,6 @@
     const encrypted = global.location.protocol === 'https:';
     const $ = name => panel.querySelector(`[data-pair-${name}]`);
     const login = $('login'), approval = $('approval'), message = $('message');
-    const invite = $('invite'), inviteButton = invite.querySelector('button'), inviteStatus = $('invite-status');
     const secureInvite = encrypted || ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
     const secret = login.querySelector('input'), code = approval.querySelector('input'), approve = approval.querySelector('button');
     const approvalStatus = $('approval-status'), approvalSpinner = $('approval-spinner'), approvalMessage = $('approval-message');
@@ -80,7 +79,7 @@
     const progress = $('progress'), progressText = $('progress-text'), spinner = $('spinner');
     const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
     let visit, available = false, restoring = false, busy = false, csrf, lineup, pending, captureDraft, approvingDevice = false;
-    let timer, inviteTimer, httpOrigin, monitoring = false, paused = false, phase = '';
+    let timer, httpOrigin, monitoring = false, paused = false, phase = '';
     let onLineup;
 
     const api = (path, signal, body) => request(path, signal, body, csrf);
@@ -95,8 +94,6 @@
       approvalSpinner.hidden = !approvingDevice;
       lineupPanel.hidden = restoring || !csrf || !lineup;
       const saved = lineup?.state === 'published';
-      invite.hidden = restoring || !csrf || !saved || !secureInvite || !httpOrigin;
-      inviteButton.disabled = busy;
       lineupState.textContent = pending ? 'Plex approval for the selected libraries' : saved ? 'Sync lineup saved' : 'Share this Plex lineup';
       start.textContent = saved ? 'UPDATE SYNC LINEUP' : 'ALLOW SYNC';
       start.hidden = mediaHttp.hidden = Boolean(pending);
@@ -156,8 +153,14 @@
         } else if (error.code === 'provider_access_unverified' || error.code === 'approval_in_progress') {
           feedback.textContent = 'Finish connecting the TV, then try approval again.';
           focus = code;
-        } else if (error.code === 'invalid_user_code' || error.code === 'authorization_changed' || error.code === 'already_decided') {
-          feedback.textContent = 'This pairing request is no longer available. Check the code shown on the TV.';
+        } else if (error.code === 'already_decided' && feedback === approvalMessage) {
+          feedback.textContent = 'A decision was already recorded for this code. Check the TV.';
+          focus = code;
+        } else if (error.code === 'invalid_user_code' || error.code === 'authorization_changed') {
+          feedback.textContent = 'This pairing request is no longer available. Start pairing again on the TV for a new code.';
+          focus = code;
+        } else if (error.status === 429 && feedback === approvalMessage) {
+          feedback.textContent = 'The server is busy. Wait a moment, then try Approve again.';
           focus = code;
         } else if (feedback === approvalMessage) {
           feedback.textContent = 'Could not approve this TV. Try again.';
@@ -334,9 +337,17 @@
     });
     approval.addEventListener('submit', event => {
       event.preventDefault();
-      const userCode = code.value.trim().toUpperCase();
-      if (!/^[2-9A-HJ-NP-Z]{4}-?[2-9A-HJ-NP-Z]{4}$/.test(userCode)) {
-        approvalMessage.textContent = 'Enter the eight-character code shown on the TV.';
+      const enteredCode = code.value.replace(/[\s-]/g, '').toUpperCase();
+      const httpCode = /^[0-9A-F]{32}$/.test(enteredCode);
+      if (!httpCode && !/^[2-9A-HJ-NP-Z]{8}$/.test(enteredCode)) {
+        approvalMessage.textContent = 'Enter the complete 8- or 32-character code shown on the TV.';
+        render();
+        return;
+      }
+      if (httpCode && (!secureInvite || !httpOrigin || lineup?.state !== 'published')) {
+        approvalMessage.textContent = secureInvite
+          ? 'Long setup codes are available when this server has a published lineup and HTTP pairing is enabled.'
+          : 'Open Server Sync at the server’s localhost address or over trusted HTTPS to use a long setup code.';
         render();
         return;
       }
@@ -344,25 +355,21 @@
         approvingDevice = true;
         approvalMessage.textContent = 'Checking the TV code and approving the device…';
         render();
-        const view = await api('pairing/approve', signal, { userCode });
-        if (signal.aborted) return;
-        if (view.state !== 'approved') throw new Error('Invalid approval response');
+        if (httpCode) {
+          const view = await api('roku/invite', signal, { code: enteredCode.toLowerCase() });
+          if (signal.aborted) return;
+          if (view.state !== 'registered' || view.origin !== httpOrigin) throw new Error('Invalid HTTP approval response');
+          approvalMessage.textContent = 'Setup code accepted. The TV will finish pairing after verifying Plex access.';
+        } else {
+          const userCode = enteredCode.slice(0, 4) + '-' + enteredCode.slice(4);
+          const view = await api('pairing/approve', signal, { userCode });
+          if (signal.aborted) return;
+          if (view.state !== 'approved') throw new Error('Invalid approval response');
+          approvalMessage.textContent = 'Device approved. Continue on the TV.';
+        }
         code.value = '';
-        approvalMessage.textContent = 'Device approved. Continue on the TV.';
         return code;
       }, true, approvalMessage);
-    });
-
-    inviteButton.addEventListener('click', () => {
-      void run(async signal => {
-        const result = await api('roku/invite', signal);
-        if (signal.aborted) return;
-        if (!/^[0-9a-f]{32}$/.test(result.code) || result.origin !== httpOrigin) throw new Error('Invalid HTTP setup code');
-        const code = result.code.toUpperCase().match(/.{4}/g).join('-');
-        inviteStatus.textContent = `Enter ${code} on the Roku after selecting ${result.origin}. The code expires in 10 minutes.`;
-        clearTimeout(inviteTimer);
-        inviteTimer = setTimeout(() => { inviteStatus.textContent = 'The HTTP setup code expired.'; }, 600000);
-      }, true, inviteStatus);
     });
 
     return {
@@ -406,8 +413,6 @@
         if (!visit) return;
         visit.abort();
         clearTimeout(timer);
-        clearTimeout(inviteTimer);
-        inviteStatus.textContent = '';
         httpOrigin = undefined;
         visit = csrf = lineup = pending = undefined;
         restoring = busy = approvingDevice = false;

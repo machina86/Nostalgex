@@ -1,6 +1,6 @@
 ' Copyright (c) 2026 nostalgex-roku contributors, MIT License.
 ' Pair to the selected server and keep its shared guide current while it runs.
-' Credentials stay on the Task thread and never go into SceneGraph fields.
+' Plex credentials and device bearers stay on the Task thread.
 sub init()
     m.top.functionName = "runPairingPreview"
 end sub
@@ -44,23 +44,12 @@ sub runPairingPreview()
             return
         end if
     end if
-    if protectedHttp then
-        if saved <> "" then
-            link = NxSavedSyncLink()
-            key = NxToStr(link.httpKey)
-            handle = NxToStr(link.httpTicket)
-        else
-            invite = NxToStr(m.top.httpInvite)
-            m.top.httpInvite = ""
-            if not NxRokuHttpHex(invite, 32) then
-                m.top.status = "http_invite_required"
-                return
-            end if
-            key = NxRokuHttpHash("nostalgex-http-key:" + invite)
-            handle = Left(NxRokuHttpHash("nostalgex-http-id:" + invite), 32)
-        end if
+    if protectedHttp and saved <> "" then
+        link = NxSavedSyncLink()
+        key = NxToStr(link.httpKey)
+        handle = NxToStr(link.httpTicket)
         if not NxRokuHttpHex(key, 64) or handle = "" then
-            m.top.status = "http_invite_required"
+            m.top.status = "pair_again"
             return
         end if
         m.previewHttpChannel = { key: key, handle: handle }
@@ -95,7 +84,12 @@ sub runPairingPreview()
     base = "/api/v1/pairing/"
     startBody = FormatJson({ "label": "Roku Server Sync", "providerServerId": m.top.providerServerId })
     clock = CreateObject("roTimespan")
-    started = NxPreviewRequest(origin, base + "requests", "", startBody)
+    if protectedHttp then
+        started = NxPreviewWaitForHttpSetup(origin, startBody, clock)
+        if started = invalid then return
+    else
+        started = NxPreviewRequest(origin, base + "requests", "", startBody)
+    end if
     if started.code <> 201 or type(started.json) <> "roAssociativeArray" then
         m.top.status = "unavailable"
         return
@@ -107,6 +101,48 @@ sub runPairingPreview()
     end if
     m.top.status = NxPreviewPairingSession(origin, code, proof, started.json, clock)
 end sub
+
+function NxPreviewWaitForHttpSetup(origin as String, body as String, pairingClock as Object) as Dynamic
+    device = CreateObject("roDeviceInfo")
+    invite = Left(NxRokuHttpHash(device.GetRandomUUID() + device.GetRandomUUID()), 32)
+    key = NxRokuHttpHash("nostalgex-http-key:" + invite)
+    handle = Left(NxRokuHttpHash("nostalgex-http-id:" + invite), 32)
+    if not NxRokuHttpHex(invite, 32) or not NxRokuHttpHex(key, 64) or not NxRokuHttpHex(handle, 32) then
+        m.top.status = "unavailable"
+        return invalid
+    end if
+    m.previewHttpChannel = { key: key, handle: handle }
+    groups = []
+    for i = 1 to 32 step 4
+        groups.Push(UCase(Mid(invite, i, 4)))
+    end for
+    m.top.httpCode = groups.Join("-")
+    m.top.status = "http_setup"
+    waitClock = CreateObject("roTimespan")
+    nextAttempt = 0
+    while not m.top.cancel and waitClock.TotalMilliseconds() < 300000
+        if waitClock.TotalMilliseconds() >= nextAttempt then
+            pairingClock.Mark()
+            reply = NxPreviewRequest(origin, "/api/v1/pairing/requests", "", body)
+            if reply.code <> 401 and reply.code <> 429 then
+                m.top.httpCode = ""
+                if reply.code = 201 then m.top.status = "verifying"
+                return reply
+            end if
+            delayMs = 5000
+            if reply.code = 429 then delayMs = 15000
+            nextAttempt = waitClock.TotalMilliseconds() + delayMs
+        end if
+        Sleep(100)
+    end while
+    m.top.httpCode = ""
+    if m.top.cancel then
+        m.top.status = "cancelled"
+    else
+        m.top.status = "expired"
+    end if
+    return invalid
+end function
 
 function checkSyncServer(origin as String, hasPairing as Boolean) as String
     if NxNormalizeSyncOrigin(origin) <> origin then return "unavailable"
@@ -161,7 +197,13 @@ function NxPreviewPairingSession(origin as String, code as String, accountProof 
     if verified.code <> 200 or type(verified.json) <> "roAssociativeArray" or verified.json.state <> "provider_verified" or m.top.cancel then
         NxPreviewRequest(origin, base + "cancel-authorization", code)
         if m.top.cancel then return "cancelled"
+        if verified.code = 409 and type(verified.json) = "roAssociativeArray" and type(verified.json.error) = "roAssociativeArray" then
+            if verified.json.error.code = "roku_approval_failed" then return "http_approval_failed"
+        end if
         return "proof_failed"
+    end if
+    if m.previewHttpChannel <> invalid and verified.json.approved = true then
+        return NxPreviewFinishPairing(origin, code, accountProof)
     end if
     m.top.userCode = userCode
     m.top.status = "approval"
@@ -181,7 +223,8 @@ function NxPreviewPairingSession(origin as String, code as String, accountProof 
             else if polled.code = 404 or polled.code = 410 then
                 return "expired"
             end if
-            nextPoll = clock.TotalMilliseconds() + interval * 1000
+            ' Leave room for the server's independent clock and request timing.
+            nextPoll = clock.TotalMilliseconds() + interval * 1000 + 1000
         end if
         Sleep(100)
     end while

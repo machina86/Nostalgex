@@ -7,6 +7,7 @@ import { IngressError, readJsonBody } from './ingress.mjs';
 
 const header = Buffer.from('{"alg":"dir","enc":"A128CBC-HS256"}').toString('base64url');
 const hex32 = /^[0-9a-f]{32}$/;
+const inviteLifetimeMs = 300000;
 const ticketPattern = /^[A-Za-z0-9_-]{100,1024}$/;
 const hash = text => createHash('sha256').update(text).digest();
 const invitationId = secret => hash('nostalgex-http-id:' + secret).toString('hex').slice(0, 32);
@@ -42,7 +43,7 @@ export function openRokuMessage(key, message) {
   return JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8'));
 }
 
-export function createRokuHttpHandler({ ingress, sessions, origin, serverId, localOrigin, ticketKey, pairing, renew, guide, ready, now = Date.now }) {
+export function createRokuHttpHandler({ ingress, deviceIngress, sessions, origin, serverId, localOrigin, ticketKey, pairing, approve, renew, guide, ready, now = Date.now }) {
   const invitations = new Map(), challenges = new Map();
   const authorizeAdmin = createAdminRequestAuthorizer({ ingress, sessions });
   const isLoopback = value => value === '::1' || /^127\./.test(value);
@@ -92,21 +93,27 @@ export function createRokuHttpHandler({ ingress, sessions, origin, serverId, loc
     if (!['/api/v1/admin/roku/invite', '/api/v1/roku/http-challenge', '/api/v1/roku/http-exchange'].includes(path)) return false;
     try {
       if (path === '/api/v1/admin/roku/invite') {
-        const { context } = authorizeAdmin(request);
+        const { context, authorization } = authorizeAdmin(request);
         if (request.method !== 'POST') fail(405, 'method_not_allowed');
         const loopbackOrigin = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(context.origin);
         if (!context.encrypted && !(loopbackOrigin && (isLoopback(context.remoteAddress) || context.origin === localOrigin))) {
           fail(403, 'roku_invite_requires_secure_admin');
         }
         if (!ready()) fail(409, 'roku_guide_not_ready');
+        const body = await readJsonBody(request);
+        if (Object.keys(body).join(',') !== 'code' || typeof body.code !== 'string' || !hex32.test(body.code)) {
+          fail(400, 'invalid_roku_setup_code');
+        }
         prune(invitations);
-        if (invitations.size >= 16) fail(429, 'roku_invite_busy');
-        const secret = randomBytes(16).toString('hex');
-        invitations.set(invitationId(secret), { key: invitationKey(secret), until: now() + 600000 });
-        reply(response, 201, { origin, code: secret, expiresIn: 600 });
+        const id = invitationId(body.code);
+        if (!invitations.has(id)) {
+          if (invitations.size >= 16) fail(429, 'roku_invite_busy');
+          invitations.set(id, { key: invitationKey(body.code), authorization, until: now() + inviteLifetimeMs });
+        }
+        reply(response, 201, { origin, state: 'registered' });
         return true;
       }
-      const context = ingress.authorize(request);
+      const context = deviceIngress.authorize(request);
       if (request.method !== 'POST') fail(405, 'method_not_allowed');
       if (context.origin !== origin || request.headers.cookie || request.headers.authorization || request.headers['x-plex-token']) {
         fail(403, 'roku_http_transport_denied');
@@ -139,8 +146,19 @@ export function createRokuHttpHandler({ ingress, sessions, origin, serverId, loc
       if (invitation && transport.busy) fail(429, 'roku_exchange_busy');
       if (invitation) transport.busy = true;
       try {
-        const result = await dispatch(context, message);
-        if (invitation && result.code === 201 && message.path === '/api/v1/pairing/requests') transport.deviceCode = result.value.deviceCode;
+        let result = await dispatch(context, message);
+        if (invitation && result.code === 201 && message.path === '/api/v1/pairing/requests') {
+          transport.deviceCode = result.value.deviceCode;
+          transport.userCode = result.value.userCode;
+        }
+        if (invitation && result.code === 200 && message.path === '/api/v1/pairing/proof-authorization') {
+          try {
+            await approve(transport.userCode, transport.authorization);
+            result.value.approved = true;
+          } catch {
+            result = { code: 409, value: { error: { code: 'roku_approval_failed' } } };
+          }
+        }
         if (invitation && result.code === 201 && message.path === '/api/v1/pairing/token-managed-authorization') {
           const key = randomBytes(32);
           result.value.httpKey = key.toString('hex');

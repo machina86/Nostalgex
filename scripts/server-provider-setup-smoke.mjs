@@ -447,16 +447,25 @@ try {
   const operator = await ask('/api/v1/admin/session', rokuIngress, { administratorSecret: consentWeb.secret });
   equal(operator.status, 201);
   const operatorHeaders = { ...rokuIngress, Cookie: operator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': operator.body.csrfToken };
-  const invite = await ask('/api/v1/admin/roku/invite', operatorHeaders);
+  const setupCode = 'a1b2c3d4'.repeat(4);
+  const proxiedRoku = { ...httpHeaders, 'X-Forwarded-For': '192.168.40.8', 'X-Forwarded-Proto': 'http' };
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const challenge = await ask('/api/v1/roku/http-challenge', proxiedRoku, {});
+    if (challenge.status === 429) break;
+    equal(challenge.status, 200);
+  }
+  equal((await ask('/api/v1/roku/http-challenge', proxiedRoku, {})).status, 429);
+  equal((await ask('/api/v1/admin/roku/invite', operatorHeaders, { code: '123456' })).status, 400);
+  const invite = await ask('/api/v1/admin/roku/invite', operatorHeaders, { code: setupCode });
   equal(invite.status, 201);
-  equal(invite.body.origin, httpOrigin);
+  equal(invite.body, { origin: httpOrigin, state: 'registered' });
   const insecureOperator = await ask('/api/v1/admin/session', httpHeaders, { administratorSecret: consentWeb.secret });
   equal(insecureOperator.status, 201);
   const insecureInvite = await ask('/api/v1/admin/roku/invite', { ...httpHeaders,
-    Cookie: insecureOperator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': insecureOperator.body.csrfToken });
+    Cookie: insecureOperator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': insecureOperator.body.csrfToken }, { code: setupCode });
   equal(insecureInvite.body.error.code, 'roku_invite_requires_secure_admin');
-  const inviteKey = createHash('sha256').update('nostalgex-http-key:' + invite.body.code).digest();
-  const inviteHandle = createHash('sha256').update('nostalgex-http-id:' + invite.body.code).digest('hex').slice(0, 32);
+  const inviteKey = createHash('sha256').update('nostalgex-http-key:' + setupCode).digest();
+  const inviteHandle = createHash('sha256').update('nostalgex-http-id:' + setupCode).digest('hex').slice(0, 32);
   const httpSession = { key: inviteKey, handle: inviteHandle };
   const exchangePath = '/api/v1/roku/http-exchange';
   async function encryptedPacket(transport, path, authorization, body) {
@@ -475,7 +484,8 @@ try {
     transport.next = data.next;
     return { ...data, packet, raw: result.text };
   }
-  const httpStarted = await exchange(httpSession, '/api/v1/pairing/requests', '', { providerServerId: 'server-fixture', label: 'Roku fixture' });
+  // The published collection channel uses the second source's library.
+  const httpStarted = await exchange(httpSession, '/api/v1/pairing/requests', '', { providerServerId: 'second-source', label: 'Roku fixture' });
   equal(httpStarted.code, 201);
   equal((await ask(exchangePath, httpHeaders, httpStarted.packet)).status, 401);
   const httpProof = httpStarted.value.deviceCode + '.fixture-account-token';
@@ -484,15 +494,36 @@ try {
   altered.sealed = altered.sealed.slice(0, offset) + (altered.sealed[offset] === 'A' ? 'B' : 'A') + altered.sealed.slice(offset + 1);
   equal((await ask(exchangePath, httpHeaders, altered)).status, 401);
   equal((await ask('/api/v1/pairing/proof-authorization', { ...httpHeaders, Authorization: 'Bearer ' + httpProof }, {})).status, 403);
+  const waiting = await exchange(httpSession, '/api/v1/pairing/poll-authorization', httpStarted.value.deviceCode);
+  equal(waiting.code, 200);
+  equal(waiting.value.state, 'pending');
+  equal((await exchange(httpSession, '/api/v1/pairing/token-managed-authorization', httpStarted.value.deviceCode)).code, 409);
   const proved = await exchange(httpSession, '/api/v1/pairing/proof-authorization', httpProof);
   equal(proved.code, 200);
+  equal(proved.value, { state: 'provider_verified', approved: true });
   equal(proved.packet.sealed.includes('fixture-account-token'), false);
-  equal((await ask('/api/v1/admin/pairing/approve', operatorHeaders, { userCode: httpStarted.value.userCode })).status, 200);
+  const approved = await exchange(httpSession, '/api/v1/pairing/poll-authorization', httpStarted.value.deviceCode);
+  equal(approved.code, 200);
+  equal(approved.value.state, 'approved');
   const enrolled = await exchange(httpSession, '/api/v1/pairing/token-managed-authorization', httpStarted.value.deviceCode);
   equal(enrolled.code, 201);
   equal(enrolled.raw.includes(enrolled.value.token), false);
   const pairedHttp = { key: Buffer.from(enrolled.value.httpKey, 'hex'), handle: enrolled.value.httpTicket };
   const pairedToken = enrolled.value.token;
+  const leaving = await ask('/api/v1/admin/session', rokuIngress, { administratorSecret: consentWeb.secret });
+  equal(leaving.status, 201);
+  const leavingHeaders = { ...rokuIngress, Cookie: leaving.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': leaving.body.csrfToken };
+  const revokedCode = 'd4c3b2a1'.repeat(4);
+  equal((await ask('/api/v1/admin/roku/invite', leavingHeaders, { code: revokedCode })).status, 201);
+  const revokedInvite = { key: createHash('sha256').update('nostalgex-http-key:' + revokedCode).digest(),
+    handle: createHash('sha256').update('nostalgex-http-id:' + revokedCode).digest('hex').slice(0, 32) };
+  const revokedPair = await exchange(revokedInvite, '/api/v1/pairing/requests', '', { providerServerId: 'second-source', label: 'Roku fixture' });
+  equal(revokedPair.code, 201);
+  equal((await ask('/api/v1/admin/session', leavingHeaders, undefined, 'DELETE')).status, 200);
+  const revokedProof = await exchange(revokedInvite, '/api/v1/pairing/proof-authorization', revokedPair.value.deviceCode + '.fixture-account-token');
+  equal(revokedProof.code, 409);
+  equal(revokedProof.value.error.code, 'roku_approval_failed');
+  equal((await exchange(revokedInvite, '/api/v1/pairing/token-managed-authorization', revokedPair.value.deviceCode)).code, 409);
   await runtime.close(); runtime = undefined;
   const startupCalls = consentWeb.calls.length;
   runtime = await createServerRuntime({ env: consentEnv, fetch: consentWeb.fetch });

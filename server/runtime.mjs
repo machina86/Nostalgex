@@ -59,6 +59,7 @@ export function readRuntimeConfiguration(env = process.env) {
       || typeof dataDirectory !== 'string') throw new Error('Invalid runtime configuration');
   let ingress = null;
   let origins = [];
+  let ingressOptions;
   let hasHttpsOrigin = false;
   const browserLocalOrigin = env.NOSTALGEX_BROWSER_LOOPBACK_ORIGIN || undefined;
   if (flag(env.NOSTALGEX_ADMIN_MODE)) {
@@ -67,7 +68,8 @@ export function readRuntimeConfiguration(env = process.env) {
     const allowLanHttp = flag(env.NOSTALGEX_ALLOW_LAN_HTTP);
     if (browserLocalOrigin && (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(browserLocalOrigin) ||
         !origins.includes(browserLocalOrigin))) throw new Error('Browser guide loopback origin must match configured ingress');
-    ingress = createIngressPolicy({ origins, trustedProxyAddresses, allowLanHttp });
+    ingressOptions = { origins, trustedProxyAddresses, allowLanHttp };
+    ingress = createIngressPolicy(ingressOptions);
     hasHttpsOrigin = origins.some((value) => value.toLowerCase().startsWith('https:'));
     // This process serves HTTP only. HTTPS must be attested by an explicitly
     // trusted TLS terminator, never an arbitrary forwarded header or downgrade.
@@ -102,7 +104,10 @@ export function readRuntimeConfiguration(env = process.env) {
       throw new Error('Roku discovery requires a configured Roku pairing origin');
     }
   }
-  return { dataDirectory, name, ingress, provider, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin, rokuHttpOrigin };
+  // Device polling and browser approval have independent limits even when
+  // both arrive at the backend through the same nginx socket peer.
+  const rokuHttpIngress = rokuHttpOrigin ? createIngressPolicy(ingressOptions) : null;
+  return { dataDirectory, name, ingress, provider, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin, rokuHttpOrigin, rokuHttpIngress };
 }
 
 export async function createServerRuntime({ env = process.env, fetch = createPlexFetch() } = {}) {
@@ -161,8 +166,9 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         const browserSessions = createBrowserGuideSessions({ canonical, clientId, fetch, localOrigin: config.browserLocalOrigin });
         guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions });
         if (config.rokuHttpOrigin) {
-          rokuHttpHandler = createRokuHttpHandler({ ingress: config.ingress, sessions, origin: config.rokuHttpOrigin,
+          rokuHttpHandler = createRokuHttpHandler({ ingress: config.ingress, deviceIngress: config.rokuHttpIngress, sessions, origin: config.rokuHttpOrigin,
             serverId, localOrigin: config.browserLocalOrigin, ticketKey: vault.rokuHttpTicketKey(), pairing: pairingHandler,
+            approve: (code, authorization) => devicePairing.pairing.approve(code, authorization),
             renew: renewalHandler, guide: guideHandler, ready: () => channelSchedule.status().state === 'prepared' });
         }
         const lineupRevalidator = provider.lineupRevalidator({ credentials, canonical, clientId, fetch, onVerified: () => {

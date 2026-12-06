@@ -100,21 +100,32 @@ end function
 function NxRokuHttpRequest(origin as String, serverId as String, channel as Object, path as String, credential as String, body as String, timeoutMs as Integer) as Object
     failed = { code: 503, json: invalid }
     headers = { "Content-Type": "application/json" }
+    starting = path = "/api/v1/pairing/requests"
     nonce = NxToStr(channel.next)
     if not NxRokuHttpHex(nonce, 32) or channel.clock = invalid or channel.clock.TotalMilliseconds() >= 24000 then
         challenge = NxServerRequest("POST", origin + "/api/v1/roku/http-challenge", headers, "{}", 5000)
+        if challenge.code = 429 then return { code: 429, json: invalid }
         if challenge.code <> 200 or type(challenge.json) <> "roAssociativeArray" then return failed
         nonce = NxToStr(challenge.json.nonce)
         if not NxRokuHttpHex(nonce, 32) then return failed
     end if
     channel.next = ""
-    payload = { direction: "request", origin: origin, serverId: serverId, nonce: nonce, path: path,
-        authorization: credential, body: ParseJson(body) }
+    ' The default Roku associative array lowercases keys when serialized.
+    payload = CreateObject("roAssociativeArray")
+    payload.SetModeCaseSensitive()
+    payload["direction"] = "request"
+    payload["origin"] = origin
+    payload["serverId"] = serverId
+    payload["nonce"] = nonce
+    payload["path"] = path
+    payload["authorization"] = credential
+    payload["body"] = ParseJson(body)
     iv = LCase(CreateObject("roDeviceInfo").GetRandomUUID().Replace("-", ""))
     sealed = NxRokuHttpSeal(channel.key, payload, iv)
     if sealed = "" then return failed
     packet = FormatJson({ handle: channel.handle, nonce: nonce, sealed: sealed })
     result = NxServerRequest("POST", origin + "/api/v1/roku/http-exchange", headers, packet, timeoutMs)
+    if result.code = 429 or (starting and result.code = 401) then return { code: result.code, json: invalid }
     if result.code <> 200 or type(result.json) <> "roAssociativeArray" then return failed
     response = NxRokuHttpOpen(channel.key, NxToStr(result.json.sealed))
     if type(response) <> "roAssociativeArray" then return failed
