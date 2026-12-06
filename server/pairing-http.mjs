@@ -43,6 +43,8 @@ export function createPairingHandler({ ingress, sessions, pairing, credentials, 
     }
     deviceRoutes['token-authorization'] = [{}, 201, (_body, _authorization, proof) =>
       pairing.issue(proof.deviceCode, { expiresIn: 150 }), deviceCodeHeader];
+    deviceRoutes['token-managed-authorization'] = [{}, 201, (_body, _authorization, proof) =>
+      pairing.issue(proof.deviceCode), deviceCodeHeader];
   }
   const adminRoutes = {
     review: [{ userCode }, 200, (body, authorization) => pairing.review(body.userCode, authorization)],

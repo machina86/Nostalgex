@@ -753,7 +753,9 @@ sub signOut()
     end if
     closePicker()
     closeLibPicker()
+    if m.pairingPreviewTask <> invalid then m.pairingPreviewTask.disconnect = true
     closePairingPreview()
+    if NxDataSpace() = "nxtest" then NxPreviewForgetToken()
     m.pairingPreviewOffered = false
     m.pairingPreviewFinished = false
     dropGuide()

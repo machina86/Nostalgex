@@ -41,7 +41,9 @@ export function createPlexPairingAdapters({ credentials, plex, canonical, admini
         const expected = credentials.getScopedDevice(secret, { forRenewal: true });
         if (!expected) throw new PlexAccessError('device_authentication_required');
         const scope = scopeAuthority.capture(expected.grant);
-        if (closed || !scope || scope.scopeEpoch !== expected.scopeEpoch) throw new PlexAccessError('device_scope_changed');
+        const unavailable = () => new PlexAccessError(canonical.base().scopeEpoch === expected.scopeEpoch &&
+          credentials.getScopedDevice(secret, { forRenewal: true }) ? 'device_renewal_unavailable' : 'device_scope_changed');
+        if (closed || !scope || scope.scopeEpoch !== expected.scopeEpoch) throw unavailable();
         if (renewals.has(expected.id) || renewals.size >= 8) throw new PlexAccessError('device_renewal_busy');
         const current = () => {
           const device = credentials.getScopedDevice(secret, { forRenewal: true });
@@ -50,15 +52,16 @@ export function createPlexPairingAdapters({ credentials, plex, canonical, admini
         };
         const operation = (async () => {
           const verified = await verifyDeviceAccess({ requestId: randomUUID(), scope }, { accountToken }, current).catch(error => {
-            if (!current()) throw new PlexAccessError('device_scope_changed');
+            if (!current()) throw unavailable();
             throw error;
           });
-          if (!current()) throw new PlexAccessError('device_scope_changed');
+          if (!current()) throw unavailable();
           const result = await credentials.renewScopedGrant(secret, expected, verified.grant, verified.verifiedUntil, current).catch(error => {
-            if (!current()) throw new PlexAccessError('device_scope_changed');
+            if (!current()) throw unavailable();
             throw error;
           });
-          if (!current() || result.validUntil <= now()) throw new PlexAccessError('device_scope_changed');
+          if (!current()) throw unavailable();
+          if (result.validUntil <= now()) throw new PlexAccessError('device_authentication_required');
           return result;
         })();
         renewals.set(expected.id, operation);

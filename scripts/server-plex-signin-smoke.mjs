@@ -194,6 +194,7 @@ if (process.platform === 'linux') {
     const scope = { configRevision: randomUUID(), scopeEpoch: randomUUID() };
     let verified = true;
     const canonical = {
+      base: () => ({ ...scope }),
       getVerifiedLineup: () => verified ? { ...scope, consent: { accountToken: 'canonical-token-must-not-be-used',
         sources: [{ serverUrl: target, allowLanHttp: false, grant: { providerKind: 'plex', providerServerId: 'server-fixture',
           principalId: 'principal-fixture', libraryIds: ['1'] } }] } } : null,
@@ -283,6 +284,9 @@ if (process.platform === 'linux') {
     equal(await renewed.json(), { validUntil: time + 300 });
     equal(await (await send(proof, authorization)).json(), { validUntil: time + 300 }); // Retry after a lost response.
     equal(await (await send(device.token)).json(), { validUntil: time + 300 });
+    verified = false;
+    equal((await send(proof, authorization)).status, 503);
+    verified = true;
     equal(store.getScopedDevice(device.token).id, device.deviceId);
     equal(store.getScopedDevice(device.token).scopeEpoch, scope.scopeEpoch);
     equal((await readFile(join(directory, 'credentials.json'), 'utf8')).includes('fixture-device-account'), false);

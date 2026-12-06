@@ -15,6 +15,7 @@ import { createIngressPolicy } from '../server/ingress.mjs';
 import { createGuideHandler } from '../server/guide-http.mjs';
 import { createPairingHandler } from '../server/pairing-http.mjs';
 import { createPairingService } from '../server/pairing-service.mjs';
+import { createDeviceRenewalHandler } from '../server/device-renewal-http.mjs';
 
 if (process.platform !== 'linux') {
   console.log('server pairing HTTP smoke: NOT RUN (Linux storage/IPC target required)');
@@ -54,8 +55,9 @@ async function start(admin, { enableAuthorizationPairing = false } = {}) {
     trustedProxyAddresses: tls ? [] : ['127.0.0.1'], now: () => ingressTick });
   const pair = createPairingHandler({ ingress, sessions, pairing, credentials: store, enableAuthorizationPairing });
   const guide = createGuideHandler({ ingress, credentials: store, async readGuide() { return { airings: [] }; } });
+  const device = createDeviceRenewalHandler({ ingress, credentials: store, enableAuthorizationRenewal: enableAuthorizationPairing });
   handle = async (request, response) => {
-    if (await pair(request, response) || await guide(request, response)) return;
+    if (await pair(request, response) || await guide(request, response) || await device(request, response)) return;
     response.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end('{}');
   };
   const session = sessions.start({ administratorSecret: admin, origin: browserOrigin, encrypted: true });
@@ -114,6 +116,8 @@ try {
   await start(admin);
   const deviceCodeOperations = ['poll', 'token', 'cancel', 'recover'];
   for (const operation of ['proof', ...deviceCodeOperations]) equal((await send(operation + '-authorization', {})).status, 404);
+  equal((await send('token-managed-authorization', {})).status, 404);
+  equal((await send('/api/v1/device/revoke-authorization', {})).status, 404);
   await close();
   await start(admin, { enableAuthorizationPairing: true });
   const input = { label: 'Living Room TV', providerServerId: grant.providerServerId };
@@ -195,6 +199,22 @@ try {
   const cancellation = { headers: { Authorization: 'Bearer ' + previous.deviceCode } };
   equal((await send('cancel-authorization', {}, cancellation)).body, { state: 'cancelled' });
   equal((await send('poll-authorization', {}, cancellation)).status, 404);
+  ingressTick += 60_000;
+  const managed = (await send('requests', input)).body;
+  const managedHeaders = { headers: { Authorization: 'Bearer ' + managed.deviceCode } };
+  equal((await send('proof-authorization', {}, { headers: { Authorization: 'Bearer ' + managed.deviceCode + '.fixture-plex-proof' } })).status, 200);
+  equal((await send('approve', { userCode: managed.userCode }, { browser: true })).status, 200);
+  const linked = await send('token-managed-authorization', {}, managedHeaders);
+  equal(linked.status, 201);
+  equal(linked.body.expiresAt, time + 30 * 86400);
+  const linkedHeaders = { headers: { Authorization: 'Bearer ' + linked.body.token } };
+  const revoke = '/api/v1/device/revoke-authorization';
+  equal((await send(revoke, {}, { ...linkedHeaders, protocol: 'http' })).status, 403);
+  equal((await send(revoke, { deviceId: linked.body.deviceId }, linkedHeaders)).status, 400);
+  time += 301;
+  const removed = await send(revoke, {}, linkedHeaders);
+  equal(removed.body, { state: 'revoked' });
+  equal((await send(revoke, {}, linkedHeaders)).status, 401);
   console.log(`server pairing HTTP smoke: ${checks} checks passed (${tls ? 'native TLS with LAN HTTP guide reads' : 'trusted proxy transport'}, browser approval, scoped issuance and durable lost-reply recovery)`);
 } finally {
   await close();

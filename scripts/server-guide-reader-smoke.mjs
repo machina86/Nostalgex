@@ -126,15 +126,25 @@ try {
     playbackReference: plexGuidePlaybackReference, now: () => now, channelSchedule: {
       openWindow: () => ({ ...sampleWindow, *airings(channelIds) {
         equal(channelIds, null);
-        for (let offset = 0; offset < 20; offset++) {
+        for (let offset = 0; offset < 55; offset++) {
           const id = firstAiring.channel.id + offset;
-          yield { ...firstAiring, channel: { id, number: id, name: 'Fixture channel' } };
+          yield { ...firstAiring, channel: { id, number: id, name: 'Fixture channel',
+            bundle: { id: 'fixture', name: 'Fixture bundle' } } };
         }
       } }),
     } });
   const capped = await manyChannelsGuide(first.token, automatic);
   equal(capped.airings.map(airing => airing.channel.id), Array.from({ length: 16 }, (_, index) => 70001 + index));
   equal(capped.nextCursor, null);
+  const complete = { ...automatic, allChannels: true };
+  const firstBatch = await manyChannelsGuide(first.token, complete);
+  const secondBatch = await manyChannelsGuide(first.token, { ...complete, cursor: firstBatch.nextCursor });
+  equal(firstBatch.airings.length, 48);
+  equal(secondBatch.airings.map(airing => airing.channel.id), Array.from({ length: 7 }, (_, index) => 70049 + index));
+  equal(secondBatch.airings[0].channel.bundle, { id: 'fixture', name: 'Fixture bundle' });
+  equal(secondBatch.nextCursor, null);
+  await rejects(() => manyChannelsGuide(first.token, { ...automatic, cursor: firstBatch.nextCursor }), 'guide_cursor_stale');
+  await rejects(() => manyChannelsGuide(first.token, { ...dense, allChannels: true }), 'invalid_guide_window');
   equal((await guide(other.token, dense)).airings.every(airing => airing.title === 'Other Server Short'), true);
   equal((await guide(second.token, dense)).airings, page.airings);
   await rejects(() => guide(second.token, { ...dense, cursor: page.nextCursor }), 'guide_cursor_stale');
@@ -205,6 +215,7 @@ try {
   const automaticResponse = await ask(first.token, automatic);
   equal(automaticResponse.status, 200);
   equal((await automaticResponse.json()).airings, replacement.airings);
+  equal((await ask(first.token, { ...automatic, allChannels: true })).status, 200);
 
   const adminPath = { path: '/api/v1/admin/guide' };
   const browser = sessions.start({ administratorSecret: admin, origin, encrypted: false });

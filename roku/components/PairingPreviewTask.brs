@@ -1,5 +1,5 @@
 ' Copyright (c) 2026 nostalgex-roku contributors, MIT License.
-' The preview pairs, reads the live guide briefly, then retires its test device.
+' Pair the dev build once and keep its shared guide current while it runs.
 ' Credentials stay on the Task thread and never go into SceneGraph fields.
 sub init()
     m.top.functionName = "runPairingPreview"
@@ -24,6 +24,15 @@ sub runPairingPreview()
             return
         end if
     end if
+    saved = NxPreviewSavedToken(origin, m.top.providerServerId)
+    if m.top.disconnect then
+        if saved = "" then
+            m.top.status = "disconnected"
+        else
+            m.top.status = NxPreviewDisconnect(origin, saved)
+        end if
+        return
+    end if
     proof = NxPlexLoadToken()
     if not CreateObject("roRegex", "^[A-Za-z0-9._~+/-]{1,4096}={0,2}$", "").IsMatch(proof) then
         m.top.status = "proof_failed"
@@ -39,8 +48,12 @@ sub runPairingPreview()
         m.top.status = "plex_unreachable"
         return
     end if
+    if saved <> "" then
+        m.top.status = NxPreviewUseGuide(origin, saved, proof)
+        return
+    end if
     base = "/api/v1/pairing/"
-    startBody = FormatJson({ "label": "Roku pairing preview", "providerServerId": m.top.providerServerId })
+    startBody = FormatJson({ "label": "Roku Server Sync", "providerServerId": m.top.providerServerId })
     clock = CreateObject("roTimespan")
     started = NxPreviewRequest(origin, base + "requests", "", startBody)
     if started.code <> 201 or type(started.json) <> "roAssociativeArray" then
@@ -100,7 +113,7 @@ function NxPreviewPairingSession(origin as String, code as String, accountProof 
             polled = NxPreviewRequest(origin, base + "poll-authorization", code)
             if m.top.cancel then exit while
             if polled.code = 200 and type(polled.json) = "roAssociativeArray" then
-                if polled.json.state = "approved" then return NxPreviewFinishPairing(origin, code, accountProof, clock, deadline)
+                if polled.json.state = "approved" then return NxPreviewFinishPairing(origin, code, accountProof)
                 if polled.json.state = "denied" then return "denied"
                 interval = NxPreviewBoundSeconds(polled.json["interval"], interval, 30)
             else if polled.code = 429 then
@@ -117,19 +130,13 @@ function NxPreviewPairingSession(origin as String, code as String, accountProof 
     return "expired"
 end function
 
-function NxPreviewFinishPairing(origin as String, code as String, proof as String, clock as Object, deadline as Integer) as String
+function NxPreviewFinishPairing(origin as String, code as String, proof as String) as String
     base = "/api/v1/pairing/"
-    issued = NxPreviewRequest(origin, base + "token-authorization", code)
-    outcome = "issue_failed"
+    issued = NxPreviewRequest(origin, base + "token-managed-authorization", code)
     if issued.code = 201 and type(issued.json) = "roAssociativeArray" and not m.top.cancel then
         token = NxToStr(issued.json.token)
-        if CreateObject("roRegex", "^nx_device_[A-Za-z0-9_-]{43}$", "").IsMatch(token) then
-            renewed = NxPreviewRequest(origin, "/api/v1/device/renew-authorization", token + "." + proof, "{}", 30000)
-            outcome = "renewal_failed"
-            if renewed.code = 200 and type(renewed.json) = "roAssociativeArray" and renewed.json["validUntil"] <> invalid and not m.top.cancel then
-                ' Leave time for recovery before the pairing receipt expires.
-                outcome = NxPreviewBrowseGuide(origin, token, clock, deadline - 15000)
-            end if
+        if NxPreviewValidToken(token) and NxPreviewSaveToken(origin, m.top.providerServerId, token) then
+            return NxPreviewUseGuide(origin, token, proof)
         end if
     end if
     ' A timeout may have hidden a successful issuance. Retire it by device code.
@@ -138,40 +145,113 @@ function NxPreviewFinishPairing(origin as String, code as String, proof as Strin
         stopped = NxPreviewRequest(origin, base + "cancel-authorization", code)
         if (stopped.code = 200 or stopped.code = 404) and issued.code <> 201 then
             if m.top.cancel then return "cancelled"
-            return outcome
+            return "issue_failed"
         end if
     end if
     if recovered.code <> 200 then return "cleanup_failed"
-    if m.top.cancel and m.top.airingCount = 0 then return "cancelled"
-    return outcome
+    if m.top.cancel then return "cancelled"
+    return "issue_failed"
 end function
 
-function NxPreviewBrowseGuide(origin as String, token as String, clock as Object, deadline as Integer) as String
+function NxPreviewUseGuide(origin as String, token as String, proof as String) as String
     m.top.status = "guide"
-    startedAt = clock.TotalMilliseconds()
-    if deadline > startedAt + 90000 then deadline = startedAt + 90000
+    renewalAt = 0
+    verified = false
+    lastExpiry = 0
+    clock = CreateObject("roTimespan")
     while not m.top.cancel
-        fromSec = CreateObject("roDateTime").AsSeconds()
-        body = FormatJson({ "fromSec": fromSec, "toSec": fromSec + 1800 })
-        response = NxPreviewRequest(origin, "/api/v1/guide", token, body)
+        currentSec = CreateObject("roDateTime").AsSeconds()
+        if renewalAt <= currentSec then
+            renewed = NxPreviewRequest(origin, "/api/v1/device/renew-authorization", token + "." + proof, "{}", 30000)
+            if m.top.cancel then exit while
+            if renewed.code = 401 or renewed.code = 409 then
+                NxPreviewForgetToken()
+                return "pair_again"
+            end if
+            if renewed.code = 403 then return "renewal_failed"
+            if renewed.code = 200 and type(renewed.json) = "roAssociativeArray" and NxIsNumber(renewed.json.validUntil) then
+                verified = true
+                renewalAt = renewed.json.validUntil - 45
+                if renewalAt < currentSec + 5 then renewalAt = currentSec + 5
+            end if
+        end if
+        snapshot = { code: 503 }
+        if verified then snapshot = NxPreviewReadWindow(origin, token, clock)
         if m.top.cancel then exit while
-        if response.code <> 200 then return "guide_failed"
-        guide = NxSharedGuide(response.json, m.top.providerServerId, m.previewServerIndex)
-        if guide = invalid then return "guide_failed"
-        if guide.airingCount = 0 then return "guide_empty"
-        m.top.airingCount = guide.airingCount
-        if clock.TotalMilliseconds() >= deadline then exit while
-        m.top.sharedGuide = guide
-        refreshSec = guide.validUntil - response.json.serverTimeSec - 10
-        if refreshSec > 25 then refreshSec = 25
-        if refreshSec < 1 then refreshSec = 1
+        refreshSec = 5
+        if snapshot.code = 200 then
+            guide = snapshot.guide
+            lastExpiry = guide.validUntil
+            m.top.airingCount = guide.airingCount
+            m.top.sharedGuide = guide
+            m.top.status = "guide"
+            refreshSec = guide.validUntil - CreateObject("roDateTime").AsSeconds() - 10
+            if refreshSec > 25 then refreshSec = 25
+            if refreshSec < 1 then refreshSec = 1
+        else if snapshot.code = 401 or snapshot.code = 403 then
+            renewalAt = 0
+            verified = false
+            m.top.sharedGuide = {}
+            m.top.status = "guide_locked"
+        else if snapshot.code = 422 then
+            return "guide_failed"
+        else if lastExpiry <= CreateObject("roDateTime").AsSeconds() then
+            m.top.status = "guide_waiting"
+        end if
         refreshAt = clock.TotalMilliseconds() + refreshSec * 1000
-        while not m.top.cancel and clock.TotalMilliseconds() < deadline and clock.TotalMilliseconds() < refreshAt
+        while not m.top.cancel and clock.TotalMilliseconds() < refreshAt
             Sleep(100)
         end while
-        if clock.TotalMilliseconds() >= deadline then exit while
     end while
-    return "verified"
+    if m.top.disconnect then return NxPreviewDisconnect(origin, token)
+    return "closed"
+end function
+
+function NxPreviewDisconnect(origin as String, token as String) as String
+    revocation = NxPreviewRequest(origin, "/api/v1/device/revoke-authorization", token)
+    NxPreviewForgetToken()
+    if revocation.code <> 200 and revocation.code <> 401 then return "cleanup_failed"
+    return "disconnected"
+end function
+
+function NxPreviewReadWindow(origin as String, token as String, clock as Object) as Object
+    fromSec = CreateObject("roDateTime").AsSeconds()
+    query = { "fromSec": fromSec, "toSec": fromSec + 9000, "allChannels": true }
+    result = { channels: [], bundles: [], enabledBundles: [], validUntil: 0, airingCount: 0 }
+    channels = {}
+    bundles = {}
+    cursors = {}
+    generation = ""
+    revision = ""
+    deadline = clock.TotalMilliseconds() + 45000
+    while true
+        if m.top.cancel or clock.TotalMilliseconds() >= deadline then return { code: 503 }
+        if result.validUntil > 0 and result.validUntil <= CreateObject("roDateTime").AsSeconds() then return { code: 503 }
+        body = FormatJson(query)
+        response = NxPreviewRequest(origin, "/api/v1/guide", token, body)
+        if response.code <> 200 then return { code: response.code }
+        page = response.json
+        if type(page) <> "roAssociativeArray" then return { code: 422 }
+        if page.fromSec <> query.fromSec or page.toSec <> query.toSec then return { code: 422 }
+        if generation = "" then
+            generation = NxToStr(page.generation)
+            revision = NxToStr(page.configRevision)
+            if generation = "" or revision = "" then return { code: 422 }
+        else if page.generation <> generation or page.configRevision <> revision then
+            return { code: 409 }
+        end if
+        if not NxSharedGuide(page, m.top.providerServerId, m.previewServerIndex, result, channels, bundles) then return { code: 422 }
+        if not page.DoesExist("nextCursor") then return { code: 422 }
+        if page.nextCursor = invalid then
+            if result.validUntil <= CreateObject("roDateTime").AsSeconds() then return { code: 503 }
+            return { code: 200, guide: result }
+        end if
+        cursor = NxToStr(page.nextCursor)
+        if not CreateObject("roRegex", "^[1-9][0-9]{0,5}[.][A-Za-z0-9_-]{43}$", "").IsMatch(cursor) then return { code: 422 }
+        if cursors.DoesExist(cursor) then return { code: 422 }
+        cursors[cursor] = true
+        query["cursor"] = cursor
+    end while
 end function
 
 function NxPreviewBoundSeconds(value as Dynamic, fallback as Integer, maximum as Integer) as Integer

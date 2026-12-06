@@ -147,7 +147,14 @@ for (const day of days) {
   if (blocks > 170000) throw new Error('schedule_capacity');
 }
 const manifests = Object.fromEntries([...stored].filter(([key]) => dayKeys.some(day => key.endsWith('_' + day))));
-const channels = airing.map(({ channel }) => ({ id: channel.id, number: channel.number ?? channel.id, name: channel.name }));
+const visibleBundles = catalog.bundles.filter(bundle => policy.enabledBundleIds?.includes(bundle.id));
+const channels = airing.map(({ channel }) => {
+  const bundled = visibleBundles.find(bundle => bundle.channelIDs.includes(channel.id) ||
+    (bundle.id === 'franchises' && (channel.foundFranchise || channel.collection && channel.category === 'franchises')));
+  const bundle = bundled ? { id: bundled.id, name: bundled.name } :
+    channel.collection ? { id: 'other-collections', name: 'OTHER COLLECTIONS' } : undefined;
+  return { id: channel.id, number: channel.number ?? channel.id, name: channel.name, ...(bundle && { bundle }) };
+});
 process.stdout.write(JSON.stringify({ from: current, until: tomorrow, windowUntil: engine.startOfNextLocalDayMs(tomorrow),
   dayKeys, channels, blocks, manifests,
   limitations: { timedChannels,

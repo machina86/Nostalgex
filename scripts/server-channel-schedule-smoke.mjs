@@ -81,6 +81,8 @@ try {
   const picks = dynamic.channels.find(channel => channel.name === 'FIXTURE PICKS');
   const wick = dynamic.channels.find(channel => channel.name === 'JOHN WICK');
   equal(picks?.number, 400); equal(wick?.number, 310);
+  equal(wick?.bundle, { id: 'franchises', name: 'FRANCHISES' });
+  equal(picks?.bundle, { id: 'other-collections', name: 'OTHER COLLECTIONS' });
   const pickBlocks = JSON.parse(dynamic.manifests[`plex90_manifest_canonical_${picks.id}_2025-03-09`]).blocks;
   const pickKeys = [...new Set(pickBlocks.map(block => JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2]))];
   equal(pickKeys.sort(), ['10', '11', '8']); // The same native key on a different server cannot become a member.

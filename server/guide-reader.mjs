@@ -59,11 +59,13 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
   };
   return readGuide;
 
-  async function read(query, accessFor, allChannels = false) {
-    const { fromSec, toSec, channelIds, cursor } = query ?? {};
+  async function read(query, accessFor, administrator = false) {
+    const { fromSec, toSec, channelIds, allChannels, cursor } = query ?? {};
     const selectChannels = channelIds === undefined;
+    const browseLineup = selectChannels && (administrator || allChannels === true);
     if (!positiveInt(fromSec) || !positiveInt(toSec) || fromSec >= toSec ||
         toSec - fromSec > maxWindow ||
+        (allChannels !== undefined && (typeof allChannels !== 'boolean' || !selectChannels)) ||
         (!selectChannels && (!Array.isArray(channelIds) || !channelIds.length || channelIds.length > maxChannels ||
           ![...channelIds].every(positiveInt) || new Set(channelIds).size !== channelIds.length)) ||
         (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,5}\.[\w-]{43}$/.test(cursor)))) fail('invalid_guide_window');
@@ -76,7 +78,7 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
 
     const channelSet = selectChannels ? null : new Set([...channelIds].sort((a, b) => a - b));
     const cursorContext = JSON.stringify([window.generation, window.scope, access.id, access.scope, access.sources, fromSec, toSec,
-      channelSet ? [...channelSet] : null]);
+      channelSet ? [...channelSet] : null, browseLineup]);
     const signature = position => createHmac('sha256', cursorKey).update(cursorContext).update('.' + position).digest('base64url');
     let skip = 0;
     if (cursor) {
@@ -94,13 +96,14 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
         if (!item || !positiveInt(startSec) || !positiveInt(endSec) || endSec <= startSec ||
             !positiveInt(channel.id) || !positiveInt(channel.number)) fail('guide_unavailable');
         if (!sources.get(item.providerServerId)?.libraries.includes(item.libraryId)) continue;
-        if (selectChannels && !allChannels && !selected.has(channel.id)) {
+        if (selectChannels && !browseLineup && !selected.has(channel.id)) {
           if (selected.size === maxChannels) break;
           selected.add(channel.id);
         }
         if (seen++ < skip) continue;
         if (blocks.length === pageSize) { more = true; break; }
-        blocks.push({ channel: { id: channel.id, number: channel.number, name: text(channel.name, 128) },
+        const bundle = channel.bundle ? { id: text(channel.bundle.id, 64), name: text(channel.bundle.name, 128) } : undefined;
+        blocks.push({ channel: { id: channel.id, number: channel.number, name: text(channel.name, 128), ...(bundle && { bundle }) },
           startSec, endSec, ratingKey });
         items.set(ratingKey, null);
       }

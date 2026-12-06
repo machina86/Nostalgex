@@ -23,6 +23,8 @@
   <script type="text/brightscript" uri="pkg:/source/util/LaunchGuard.brs" />
   <script type="text/brightscript" uri="pkg:/source/guide/DeepLink.brs" />
   <script type="text/brightscript" uri="pkg:/source/guide/LastChannel.brs" />
+  <script type="text/brightscript" uri="pkg:/source/guide/SharedGuide.brs" />
+  <script type="text/brightscript" uri="pkg:/source/guide/SharedGuideRegistry.brs" />
   <script type="text/brightscript" uri="pkg:/components/PairingPreviewScene.brs" />
   <script type="text/brightscript" uri="pkg:/components/MainScene.brs" />
   <children>

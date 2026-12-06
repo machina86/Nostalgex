@@ -276,6 +276,17 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
         return true;
       });
     },
+    async revokeOwnScopedDevice(secret) {
+      if (!deviceRecord(secret)?.scopeEpoch) return false;
+      return mutate(draft => {
+        const actor = identify(secret, draft);
+        if (actor?.role !== 'device') return false;
+        const index = draft.devices.findIndex(device => device.id === actor.id && device.scopeEpoch);
+        if (index < 0) return false;
+        draft.devices.splice(index, 1);
+        return true;
+      });
+    },
     revokeDevice(adminSecret, deviceId) {
       return mutate((draft) => {
         requireAdmin(adminSecret, draft);

@@ -1,20 +1,22 @@
 ' Copyright (c) 2026 nostalgex-roku contributors, MIT License.
-' Load Values.brs, SharedGuide.brs and PairingPreviewTask.brs with the brs interpreter.
+' Load Values.brs, SharedGuide.brs, GuideNav.brs and PairingPreviewTask.brs with the brs interpreter.
 sub Main()
     g = GetGlobalAA()
     for each test in [
-        { name: "ok", expected: "verified", cleanup: "recover" }
-        { name: "cached-server", expected: "verified", cleanup: "recover" }
-        { name: "unreachable-plex", expected: "plex_unreachable", cleanup: "" }
-        { name: "guide-unavailable", expected: "guide_failed", cleanup: "recover" }
-        { name: "malformed-guide", expected: "guide_failed", cleanup: "recover" }
-        { name: "foreign-source", expected: "guide_failed", cleanup: "recover" }
-        { name: "empty-guide", expected: "guide_empty", cleanup: "recover" }
-        { name: "wrong-proof", expected: "proof_failed", cleanup: "cancel" }
-        { name: "lost-issuance", expected: "issue_failed", cleanup: "recover" }
-        { name: "unsecured", expected: "unavailable", cleanup: "" }
+        { name: "ok", expected: "closed", cleanup: "", saved: true }
+        { name: "cached-server", expected: "closed", cleanup: "", saved: true }
+        { name: "resume", expected: "closed", cleanup: "", saved: true }
+        { name: "disconnect", expected: "disconnected", cleanup: "revoke", saved: false }
+        { name: "unreachable-plex", expected: "plex_unreachable", cleanup: "", saved: false }
+        { name: "malformed-guide", expected: "guide_failed", cleanup: "", saved: true }
+        { name: "foreign-source", expected: "guide_failed", cleanup: "", saved: true }
+        { name: "revoked-device", expected: "pair_again", cleanup: "", saved: false }
+        { name: "wrong-proof", expected: "proof_failed", cleanup: "cancel", saved: false }
+        { name: "lost-issuance", expected: "issue_failed", cleanup: "recover", saved: false }
+        { name: "unsecured", expected: "unavailable", cleanup: "", saved: false }
     ]
-        g.previewTest = { name: test.name, cleanup: "", requests: 0, guideReads: 0, resolved: false }
+        NxPreviewForgetToken()
+        g.previewTest = { name: test.name, cleanup: "", requests: 0, guideReads: 0, resolved: false, begins: 0 }
         servers = [
             { machineIdentifier: "other" }
             { machineIdentifier: "another" }
@@ -27,39 +29,87 @@ sub Main()
         g.previewTest.servers = FormatJson(servers)
         origin = "https://preview.example.test"
         if test.name = "unsecured" then origin = "http://preview.example.test"
-        m.top = { origin: origin, providerServerId: "fixture-plex", cancel: false }
+        if test.name = "resume" or test.name = "disconnect" or test.name = "revoked-device" then
+            if not NxPreviewSaveToken(origin, "fixture-plex", "nx_device_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") then
+                print "PREVIEW FAILED save"
+                return
+            end if
+        end if
+        m.top = { origin: origin, providerServerId: "fixture-plex", cancel: false, disconnect: test.name = "disconnect" }
         g.previewTest.top = m.top
         runPairingPreview()
         if m.top.status <> test.expected or g.previewTest.cleanup <> test.cleanup then
             print "PREVIEW FAILED "; test.name; " "; m.top.status; " "; g.previewTest.cleanup
             return
         end if
+        if (NxPreviewSavedToken(origin, "fixture-plex") <> "") <> test.saved then
+            print "PREVIEW FAILED wrong saved pairing "; test.name
+            return
+        end if
+        if NxPreviewSavedToken(origin, "other-plex") <> "" or NxPreviewSavedToken("https://other.test", "fixture-plex") <> "" then
+            print "PREVIEW FAILED reused the link outside its configured source or origin"
+            return
+        end if
         if (test.name = "unsecured" or test.name = "unreachable-plex") and g.previewTest.requests <> 0 then
             print "PREVIEW FAILED pairing started without a usable connection"
             return
         end if
-        if test.name = "ok" or test.name = "cached-server" then
-            if (test.name = "ok") <> g.previewTest.resolved then
-                print "PREVIEW FAILED incorrect Plex address lookup"
+        if test.expected = "closed" then
+            if (test.name <> "cached-server") <> g.previewTest.resolved or (test.name <> "resume") <> (g.previewTest.begins = 1) then
+                print "PREVIEW FAILED incorrect Plex lookup or duplicate pairing"
                 return
             end if
-            if m.top.airingCount <> 1 or g.previewTest.guideReads <> 2 or m.top.sharedGuide = invalid then
-                print "PREVIEW FAILED guide missing or skipped refresh"
+            if m.top.airingCount <> 19 or g.previewTest.guideReads <> 3 or m.top.sharedGuide = invalid then
+                print "PREVIEW FAILED guide missing or skipped a page"
                 return
             end if
-            channel = m.top.sharedGuide.channels[0]
-            block = channel.blocks[0]
-            if channel.number <> 11 or block.ratingKey <> "123" or block.serverIndex <> 2 or block.partKey <> invalid or block.line <> "Fixture" then
+            channels = m.top.sharedGuide.channels
+            bundle = m.top.sharedGuide.bundles[0]
+            block = channels[0].blocks[0]
+            if channels.Count() <> 18 or channels[0].blocks.Count() <> 2 or channels[17].number <> 28 then
+                print "PREVIEW FAILED continuation channels were not merged"
+                return
+            end if
+            if bundle.name <> "Fixture Bundle" or bundle.channelIDs.Count() <> 17 then
+                print "PREVIEW FAILED continuation bundles were not merged"
+                return
+            end if
+            targets = NxGuideJumpTargets(m.top.sharedGuide.bundles, m.top.sharedGuide.enabledBundles, invalid, channels)
+            if targets.Count() <> 2 or targets[1].name <> "Later Bundle" or targets[1].channel <> 17 then
+                print "PREVIEW FAILED bundle on a later page was not a sidebar target"
+                return
+            end if
+            if block.ratingKey <> "123" or block.serverIndex <> 2 or block.partKey <> invalid or block.line <> "Fixture" then
                 print "PREVIEW FAILED wrong mapped airing"
                 return
             end if
         end if
     end for
+    NxPreviewForgetToken()
     print "PREVIEW SMOKE PASSED"
 end sub
 
 function NxPlexLoadToken() as String
     return "fixture-account-proof"
+end function
+
+function NxServerSyncRegistry() as Object
+    return {
+        Read: function(key as String) as String
+            return NxToStr(GetGlobalAA().fixtureDevice)
+        end function
+        Write: function(key as String, value as String) as Boolean
+            GetGlobalAA().fixtureDevice = value
+            return true
+        end function
+        Delete: function(key as String) as Boolean
+            GetGlobalAA().fixtureDevice = ""
+            return true
+        end function
+        Flush: function() as Boolean
+            return true
+        end function
+    }
 end function
 
 function NxPlexRegistry() as Object
@@ -89,6 +139,7 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
     auth = headers["Authorization"]
     if method <> "POST" or headers.DoesExist("X-Plex-Token") or certificates <> "common:/certs/ca-bundle.crt" then return { code: 400, json: invalid }
     if Instr(1, url, "/requests") > 0 then
+        test.begins = test.begins + 1
         if ParseJson(test.servers)[2].uri = "" then return { code: 400, json: invalid }
         if auth <> invalid or ParseJson(body)["providerServerId"] <> "fixture-plex" then return { code: 400, json: invalid }
         return { code: 201, json: { "deviceCode": code, "userCode": "ABCD-EFGH", "interval": 1, "expiresIn": 30 } }
@@ -97,20 +148,36 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
         test.guideReads = test.guideReads + 1
         query = ParseJson(body)
         if auth <> "Bearer " + token or type(query) <> "roAssociativeArray" then return { code: 400, json: invalid }
-        if query.Count() <> 2 or query.fromSec <= 0 or query.toSec <> query.fromSec + 1800 then return { code: 400, json: invalid }
-        if test.name = "guide-unavailable" then return { code: 503, json: invalid }
+        if query.allChannels <> true or query.fromSec <= 0 or query.toSec <> query.fromSec + 9000 then return { code: 422, json: invalid }
         if test.name = "malformed-guide" then return { code: 200, json: {} }
-        page = { airings: [], serverTimeSec: query.fromSec, validUntil: query.fromSec + 11 }
-        if test.name = "empty-guide" then return { code: 200, json: page }
         sourceId = "fixture-plex"
         if test.name = "foreign-source" then sourceId = "other-server"
-        page.airings.Push({
-            title: "Fixture", type: "movie", startSec: query.fromSec - 30, endSec: query.fromSec + 600,
-            channel: { id: 51, number: 11, name: "Fixture channel" },
-            playback: { providerKind: "plex", providerServerId: sourceId, ratingKey: "123", metadataPath: "/library/metadata/123", partKey: "/ignored" }
-        })
-        if test.guideReads = 2 then test.top.cancel = true
+        now = CreateObject("roDateTime").AsSeconds()
+        cursor = "17.ccccccccccccccccccccccccccccccccccccccccccc"
+        page = { airings: [], serverTimeSec: now, validUntil: now + 11, fromSec: query.fromSec, toSec: query.toSec,
+            configRevision: "revision", generation: "generation", nextCursor: invalid }
+        if test.guideReads = 1 then
+            if query.cursor <> invalid then return { code: 422, json: invalid }
+            test.fromSec = query.fromSec
+            page.nextCursor = cursor
+            for id = 51 to 67
+                page.airings.Push(fixtureAiring(id, query.fromSec - 30, query.fromSec + 600, sourceId))
+            end for
+        else if test.guideReads = 2 then
+            if query.cursor <> cursor or query.fromSec <> test.fromSec then return { code: 422, json: invalid }
+            page.airings.Push(fixtureAiring(51, query.fromSec + 600, query.fromSec + 1200, sourceId))
+            laterAiring = fixtureAiring(68, query.fromSec, query.fromSec + 600, sourceId)
+            laterAiring.channel.bundle = { id: "later", name: "Later Bundle" }
+            page.airings.Push(laterAiring)
+        else
+            test.top.cancel = true
+        end if
         return { code: 200, json: page }
+    end if
+    if Instr(1, url, "/revoke-authorization") > 0 then
+        if auth <> "Bearer " + token or body <> "{}" then return { code: 400, json: invalid }
+        test.cleanup = "revoke"
+        return { code: 200, json: { state: "revoked" } }
     end if
     if body <> "{}" then return { code: 400, json: invalid }
     if Instr(1, url, "/proof-authorization") > 0 then
@@ -119,11 +186,12 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
     end if
     if Instr(1, url, "/renew-authorization") > 0 then
         if auth <> "Bearer " + token + ".fixture-account-proof" then return { code: 401, json: invalid }
-        return { code: 200, json: { "validUntil": 1800000000 } }
+        if test.name = "revoked-device" then return { code: 401, json: invalid }
+        return { code: 200, json: { "validUntil": CreateObject("roDateTime").AsSeconds() + 300 } }
     end if
     if auth <> "Bearer " + code then return { code: 401, json: invalid }
     if Instr(1, url, "/poll-authorization") > 0 then return { code: 200, json: { state: "approved" } }
-    if Instr(1, url, "/token-authorization") > 0 then
+    if Instr(1, url, "/token-managed-authorization") > 0 then
         if test.name = "lost-issuance" then return { code: -28, json: invalid }
         return { code: 201, json: { token: token } }
     end if
@@ -136,4 +204,13 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
         return { code: 200, json: { state: "cancelled" } }
     end if
     return { code: 404, json: invalid }
+end function
+
+
+function fixtureAiring(id as Integer, startSec as LongInteger, endSec as LongInteger, sourceId as String) as Object
+    return {
+        title: "Fixture", type: "movie", startSec: startSec, endSec: endSec,
+        channel: { id: id, number: id - 40, name: "Fixture channel", bundle: { id: "fixture", name: "Fixture Bundle" } },
+        playback: { providerKind: "plex", providerServerId: sourceId, ratingKey: "123", metadataPath: "/library/metadata/123", partKey: "/ignored" }
+    }
 end function

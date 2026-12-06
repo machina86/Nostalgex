@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Persistent Roku guide and bundle browsing)
+
+**Changed.** The Roku development build remembers its pairing and renews Plex access while the guide is open. It follows all pages for the current guide window and uses the published bundle names and membership in the existing left-hand guide navigation. Disconnecting in the guide removes the pairing and resumes standalone setup.
+
+**Validation.** The full project suite passed. Focused checks covered paging beyond 16 channels, generation-bound cursors, persisted pairing, revocation and bundle membership on later pages. The Docker guide was ready and the updated build installed on the test Roku. Bundle navigation and reconnection still need a physical test.
+
 ## 2026-12-05 (One web guide for the published lineup)
 
 **Changed.** The normal browser guide displays and tunes the same published schedule as Roku once Server Sync is enabled. Settings loads the published channel choices and automatically publishes channel and scheduling edits. Changes to Plex library access still use the existing authorization flow. Policy edits reuse the verified library index when the selected collections are unchanged.

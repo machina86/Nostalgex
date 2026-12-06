@@ -281,6 +281,7 @@ sub onGuide()
         if m.weatherOn then stopWeather()
         ' Upstream's NO CHANNELS FOUND, with OK for its OPEN SETTINGS (#60).
         m.top.FindNode("notice").text = "NO CHANNELS FOUND" + Chr(10) + "Your library didn't have enough content to fill any channels. Open Settings to see which bundles your library supports." + Chr(10) + Chr(10) + "OK  OPEN SETTINGS"
+        if m.top.serverPreview then m.top.FindNode("notice").text = "No channels are airing in the shared guide right now."
         keepFocusVisible()
         renderGrid()
         renderLoad()
@@ -1216,7 +1217,7 @@ end sub
 
 sub onTick()
     if m.top.serverPreview and nowSec() >= m.sharedGuideValidUntil then
-        closeServerPreview()
+        closeExpiredSharedGuide()
         return
     end if
     catchUpSchedule(nowSec())
@@ -1676,7 +1677,16 @@ end sub
 
 sub finishServerPreview()
     if m.previewCloseTimer <> invalid then m.previewCloseTimer.control = "stop"
-    m.top.action = "serverPreviewClosed"
+    if m.serverGuideExpired = true then
+        m.top.action = "serverGuideExpired"
+    else
+        m.top.action = "serverPreviewClosed"
+    end if
+end sub
+
+sub closeExpiredSharedGuide()
+    m.serverGuideExpired = true
+    closeServerPreview()
 end sub
 
 ' The running transcode's stop address (no token in it), kept across
@@ -2804,6 +2814,7 @@ end sub
 sub openSidebar()
     if seedWait() then return
     m.sideTargets = [{ name: "SETTINGS", channel: -1, color: "#FFE500" }]
+    if m.top.serverPreview then m.sideTargets[0].name = "SERVER SYNC"
     m.sideTargets.Append(NxGuideJumpTargets(m.top.guide.bundles, m.top.guide.enabledBundles, m.top.guide.jumps, m.channels))
     m.sideFocus = 1
     if m.sideTargets.Count() = 1 then m.sideFocus = 0
@@ -2895,7 +2906,11 @@ function sidebarKey(key as String) as Boolean
         t = m.sideTargets[m.sideFocus]
         closeSidebar()
         if t.channel < 0 then
-            openSettings()
+            if m.top.serverPreview then
+                m.top.action = "serverSyncOptions"
+            else
+                openSettings()
+            end if
         else
             m.focus = t.channel
             setNav("grid")
@@ -3334,6 +3349,10 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         return true
     end if
     if key = "options" then
+        if m.top.serverPreview then
+            m.top.action = "serverSyncOptions"
+            return true
+        end if
         ' Never passed up to MainScene, where it signs out. On the grid Menu
         ' puts the cursor back on the live programme (Chad 2026-11-15).
         if m.nav = "grid" and (m.cursor <> invalid or m.slotOffset > 0) then
@@ -3393,14 +3412,18 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         if m.channels.Count() > 0 then pv = NxGuideCursorPrevious(m.channels[m.focus].blocks, m.cursor, nowSec())
         if pv <> invalid then
             moveCursorTo(pv)
-        else if not m.top.serverPreview then
+        else
             enterStripe()
         end if
         return true
     end if
     ' With no channel there is nothing to tune or fill the screen with.
     if m.channels.Count() = 0 and key = "OK" then
-        openSettings()
+        if m.top.serverPreview then
+            m.top.action = "serverSyncOptions"
+        else
+            openSettings()
+        end if
         return true
     end if
     if m.channels.Count() = 0 and key = "back" then

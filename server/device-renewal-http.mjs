@@ -4,6 +4,7 @@ import { PlexAccessError } from './plex-access.mjs';
 
 const route = '/api/v1/device/renew';
 const authorizationRoute = '/api/v1/device/renew-authorization';
+const revokeRoute = '/api/v1/device/revoke-authorization';
 const deviceHeader = /^Bearer (nx_device_[A-Za-z0-9_-]{43})$/i;
 const proofHeader = /^Bearer (nx_device_[A-Za-z0-9_-]{43})\.([A-Za-z0-9._~+/-]{1,4096}={0,2})$/i;
 const errors = new Map([
@@ -15,7 +16,8 @@ export function createDeviceRenewalHandler({ ingress, credentials, renew, enable
   return async function handle(request, response) {
     const path = request.url?.split('?')[0];
     const authorizationProof = enableAuthorizationRenewal && path === authorizationRoute;
-    if (path !== route && !authorizationProof) return false;
+    const revoking = enableAuthorizationRenewal && path === revokeRoute;
+    if (path !== route && !authorizationProof && !revoking) return false;
     function send(status, body, headers = {}) {
       if (response.destroyed) return;
       const text = JSON.stringify(body) + '\n';
@@ -27,7 +29,7 @@ export function createDeviceRenewalHandler({ ingress, credentials, renew, enable
       const context = ingress.authorize(request);
       if (request.method !== 'POST') throw new IngressError(405, 'method_not_allowed');
       if (!context.encrypted) throw new IngressError(403, 'provider_proof_requires_https');
-      if (authorizationProof && (request.headers.cookie !== undefined || request.headers['x-plex-token'] !== undefined)) {
+      if ((authorizationProof || revoking) && (request.headers.cookie !== undefined || request.headers['x-plex-token'] !== undefined)) {
         throw new IngressError(400, 'device_renewal_headers_not_allowed');
       }
       const [, token, headerProof] = (authorizationProof ? proofHeader : deviceHeader).exec(request.headers.authorization ?? '') ?? [];
@@ -35,11 +37,17 @@ export function createDeviceRenewalHandler({ ingress, credentials, renew, enable
         throw new IngressError(401, 'device_authentication_required');
       }
       const body = await readJsonBody(request);
-      const validBody = authorizationProof ? Object.keys(body).length === 0 :
+      const validBody = authorizationProof || revoking ? Object.keys(body).length === 0 :
         Object.keys(body).join(',') === 'accountToken' && typeof body.accountToken === 'string' &&
         /^[^\x00-\x20\x7f]{1,8192}$/.test(body.accountToken);
       if (!validBody) throw new IngressError(400, 'invalid_device_proof');
-      const result = await renew(token, authorizationProof ? headerProof : body.accountToken);
+      let result;
+      if (revoking) {
+        if (!await credentials.revokeOwnScopedDevice(token)) throw new IngressError(401, 'device_authentication_required');
+        result = { state: 'revoked' };
+      } else {
+        result = await renew(token, authorizationProof ? headerProof : body.accountToken);
+      }
       send(200, result);
     } catch (error) {
       const status = error instanceof IngressError ? error.status : error instanceof PlexAccessError ? errors.get(error.code) : undefined;
