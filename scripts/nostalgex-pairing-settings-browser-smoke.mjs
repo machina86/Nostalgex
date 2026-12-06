@@ -10,7 +10,6 @@ const engine = process.env.PAIRING_SETTINGS_BROWSER === 'firefox' ? firefox : ch
 const root = fileURLToPath(new URL('../', import.meta.url));
 const base = 'https://tuner-fixture.example';
 const fixtureKey = 'nx_admin_' + 'a'.repeat(43), csrf = 'nx_csrf_' + 'b'.repeat(43);
-const hostileLabel = '<img src=x onerror=window.injected=true>';
 const html = await readFile(resolve(root, 'plex-tuner.html'), 'utf8');
 const contentTypes = { '.js': 'text/javascript', '.cjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
@@ -32,7 +31,7 @@ async function checkHttpLayout(card, copy, button, option, sideBySide) {
 async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, backend = 'plex', draft } = {}) {
   const context = await browser.newContext();
   const paths = [];
-  let authenticated = existingSession, providerVerified = true, pauseReview, reviewEntered;
+  let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered;
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
   let approvalPolls = 0, verificationAttempts = 0;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
@@ -90,12 +89,10 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       }
       if (path === 'lineup/index-status') return reply(200, { state: 'ready', items: 5 });
       if (path === 'lineup/schedule-status') return reply(200, { state: 'prepared', channels: 1 });
-      if (path === 'pairing/review') {
-        if (pauseReview) { reviewEntered?.(); await pauseReview; }
-        return reply(200, { state: providerVerified ? 'provider_verified' : 'pending', label: hostileLabel, expiresAt: 1800000300 });
+      if (path === 'pairing/approve') {
+        if (pauseApproval) { approvalEntered?.(); await pauseApproval; }
+        return providerVerified ? reply(200, { state: 'approved' }) : reply(403, fail('provider_access_unverified'));
       }
-      if (path === 'pairing/approve') return reply(200, { state: 'approved' });
-      if (path === 'pairing/deny') return reply(200, { state: 'denied' });
       return reply(404, fail('not_found'));
     }
     const file = resolve(root, '.' + url.pathname);
@@ -122,11 +119,11 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
   return { context, page, paths, errors, providerReady: value => { providerVerified = value; },
     ids,
-    expireSession: () => { authenticated = false; }, holdReview(wait, entered) { pauseReview = wait; reviewEntered = entered; } };
+    expireSession: () => { authenticated = false; }, holdApproval(wait, entered) { pauseApproval = wait; approvalEntered = entered; } };
 }
 
 try {
-  const { context, page, paths, errors, providerReady, expireSession } = await fixture();
+  const { context, page, paths, errors, providerReady, expireSession, holdApproval } = await fixture();
   const panel = page.locator('#cfg-device-pairing');
   await panel.waitFor(); checks++;
   equal(await panel.locator('.config-section-label').textContent(), 'SERVER SYNC');
@@ -140,26 +137,35 @@ try {
   equal(await panel.getByText(/while this browser is closed/).isVisible(), true);
   equal(await keyInput.inputValue(), '');
   const openCode = 'abcd-3456';
+  const feedback = panel.locator('[data-pair-approval-message]');
+  const approvalSpinner = panel.locator('[data-pair-approval-spinner]');
   await input.fill('wrong');
   await input.press('Enter');
-  equal(await panel.getByRole('status').textContent(), 'Enter the eight-character code shown on the TV.');
+  equal(await feedback.textContent(), 'Enter the eight-character code shown on the TV.');
+  equal(paths.some(row => row.path === 'pairing/approve'), false);
   providerReady(false);
   await input.fill(openCode);
   await input.press('Enter');
   const approve = panel.getByRole('button', { name: 'APPROVE' });
-  await approve.waitFor();
-  equal(await approve.isDisabled(), true);
-  equal(await panel.locator('[data-pair-label]').textContent(), hostileLabel);
-  equal(await panel.locator('img').count(), 0);
+  await panel.getByText('Finish connecting the TV, then try approval again.').waitFor();
+  equal(await input.inputValue(), openCode);
+  equal(await approvalSpinner.isHidden(), true);
+  equal(await panel.getByRole('button', { name: /^(review|deny)$/i }).count(), 0);
   providerReady(true);
-  await input.press('Enter');
-  await page.waitForFunction(() => !document.querySelector('[data-pair-approve]').disabled);
-  await input.fill('QRST-3456');
-  equal(await approve.isHidden(), true);
-  await input.fill(openCode);
-  await input.press('Enter');
+  let started, complete;
+  const requestStarted = new Promise(done => { started = done; });
+  const requestPending = new Promise(done => { complete = done; });
+  holdApproval(requestPending, started);
   await approve.click();
-  await page.waitForFunction(() => document.querySelector('[data-pair-message]').textContent.includes('Device approved.'));
+  await requestStarted;
+  equal(await approvalSpinner.isVisible(), true);
+  equal(await approve.isDisabled(), true);
+  equal(await feedback.textContent(), 'Checking the TV code and approving the device…');
+  complete();
+  await panel.getByText('Device approved. Continue on the TV.').waitFor();
+  equal(await approvalSpinner.isHidden(), true);
+  equal(await input.inputValue(), '');
+  equal(paths.filter(row => row.path.startsWith('pairing/')).map(row => row.path), ['pairing/approve', 'pairing/approve']);
   equal(paths.find(row => row.path === 'pairing/approve').body, { userCode: 'ABCD-3456' });
   equal(paths.find(row => row.path === 'pairing/approve').headers['x-nostalgex-csrf'], csrf);
   equal(paths.every(row => row.method === 'POST' && row.search === '' && row.headers.origin === base), true);
@@ -178,13 +184,12 @@ try {
   const restoredCode = pair.getByLabel('Code shown on the TV');
   await restoredCode.fill(openCode);
   await restoredCode.press('Enter');
-  await pair.getByRole('button', { name: 'DENY' }).click();
-  await restored.page.waitForFunction(() => document.querySelector('[data-pair-message]').textContent.includes('Device pairing denied.'));
+  await pair.getByText('Device approved. Continue on the TV.').waitFor();
   equal(restored.paths.some(row => row.path === 'session'), false);
   let entered, release;
   const waiting = new Promise(done => { entered = done; });
   const pending = new Promise(done => { release = done; });
-  restored.holdReview(pending, entered);
+  restored.holdApproval(pending, entered);
   await restoredCode.fill(openCode);
   await restoredCode.press('Enter');
   await waiting;
@@ -192,7 +197,7 @@ try {
   release();
   equal(await pair.isHidden(), true);
   equal(await pair.getByLabel('Code shown on the TV').inputValue(), '');
-  equal(await pair.locator('[data-pair-label]').textContent(), '');
+  equal(await pair.locator('[data-pair-approval-message]').textContent(), '');
   await restored.context.close();
 
   for (const settings of [{ selfhost: false }, { backend: 'jellyfin' }, { available: false }]) {
@@ -223,7 +228,10 @@ try {
   await local.page.setViewportSize({ width: 420, height: 800 });
   await checkHttpLayout(lineupCard, lineupCopy, allow, mediaHttp, false);
   await local.page.setViewportSize({ width: 1280, height: 720 });
-  equal(await localPanel.getByLabel('Code shown on the TV').isVisible(), true);
+  await localPanel.getByLabel('Code shown on the TV').fill(openCode);
+  await localPanel.getByRole('button', { name: 'APPROVE' }).click();
+  await localPanel.getByText('Device approved. Continue on the TV.').waitFor();
+  equal(local.paths.find(row => row.path === 'pairing/approve').body, { userCode: 'ABCD-3456' });
   await localPanel.getByLabel('Allow the server to contact Plex over LAN HTTP when required').check();
   await allow.click();
   await local.page.waitForURL('https://app.plex.tv/auth**');
@@ -254,7 +262,7 @@ try {
   equal(new URL(local.page.url()).hash, '');
   equal(local.errors, []);
   await local.context.close();
-  console.log(`pairing Settings browser smoke: ${checks} checks passed (${engine.name()}, approval, denial, session reuse and standalone gating)`);
+  console.log(`pairing Settings browser smoke: ${checks} checks passed (${engine.name()}, direct approval, progress, session reuse and standalone gating)`);
 } finally {
   await browser.close();
 }

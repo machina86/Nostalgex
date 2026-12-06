@@ -3541,7 +3541,7 @@
   .cfg-sync-spinner { width: 1em; height: 1em; flex: 0 0 auto; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: cfg-sync-spin 900ms linear infinite; }
   @keyframes cfg-sync-spin { to { transform: rotate(1turn); } }
   @media (prefers-reduced-motion: reduce) { .cfg-sync-spinner { animation: none; } }
-  [data-pair-label] { overflow-wrap: anywhere; }
+  .cfg-sync-approval-status { flex-basis: 100%; }
 
   .sleep-chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .sleep-chip, .nx-btn, .nx-close {
@@ -4673,21 +4673,19 @@
           </div>
           <label class="cfg-sync-http" data-pair-media-http hidden><input type="checkbox"> <span>Allow the server to contact Plex over LAN HTTP when required</span></label>
         </div>
-        <form data-pair-review hidden>
+        <form data-pair-approval hidden>
           <div class="cfg-row cfg-row--wrap">
             <div>
               <label class="cfg-row-title" for="cfg-pair-code">Code shown on the TV</label>
               <div class="cfg-row-desc">The TV connects over HTTPS to prove Plex access.</div>
             </div>
             <input id="cfg-pair-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" required>
-            <button class="plex-btn" type="submit">REVIEW</button>
+            <button class="plex-btn" type="submit">APPROVE</button>
+            <div class="cfg-row-desc cfg-sync-progress cfg-sync-approval-status" data-pair-approval-status role="status" hidden>
+              <span class="cfg-sync-spinner" data-pair-approval-spinner hidden aria-hidden="true"></span><span data-pair-approval-message></span>
+            </div>
           </div>
         </form>
-        <div class="cfg-row cfg-row--wrap" data-pair-decision hidden>
-          <div class="cfg-row-title" data-pair-label></div>
-          <button class="plex-btn" type="button" data-pair-deny>DENY</button>
-          <button class="plex-btn" type="button" data-pair-approve>APPROVE</button>
-        </div>
       </section>
     </div>
 

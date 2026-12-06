@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Direct TV code approval)
+
+**Changed.** Enter a TV code and select **Approve** directly in web Settings. The code card shows a spinner during approval and displays the result beside the code field.
+
+**Validation.** Chromium and Firefox each passed 63 Settings checks. A physical Roku completed live Plex pairing and renewal through the new one-step approval. The server retained the pairing receipt and removed the test device credential. The saved guide reached readiness after the Plex index retry fix.
+
 ## 2026-12-05 (LAN HTTPS for Roku preview testing)
 
 **Changed.** The dev web container can opt in to a separate HTTPS listener using mounted test certificate files. An isolated preview ZIP can bundle the public test CA for its configured HTTPS address, and the Roku deploy script can install that prebuilt archive on one test device.

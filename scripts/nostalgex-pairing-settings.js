@@ -8,14 +8,14 @@
 
     const encrypted = global.location.protocol === 'https:';
     const $ = name => panel.querySelector(`[data-pair-${name}]`);
-    const login = $('login'), review = $('review');
-    const secret = login.querySelector('input'), code = review.querySelector('input');
-    const decision = $('decision'), approve = $('approve'), deny = $('deny'), message = $('message'), label = $('label');
+    const login = $('login'), approval = $('approval'), message = $('message');
+    const secret = login.querySelector('input'), code = approval.querySelector('input'), approve = approval.querySelector('button');
+    const approvalStatus = $('approval-status'), approvalSpinner = $('approval-spinner'), approvalMessage = $('approval-message');
     const lineupPanel = $('lineup'), lineupState = $('lineup-state'), mediaHttp = $('media-http'), consentHint = $('consent-hint');
     const start = $('start'), retry = $('retry'), cancel = $('cancel'), disable = $('disable');
     const progress = $('progress'), progressText = $('progress-text'), spinner = $('spinner');
     const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
-    let visit, available = false, restoring = false, busy = false, csrf, reviewed, lineup, pending, captureDraft;
+    let visit, available = false, restoring = false, busy = false, csrf, lineup, pending, captureDraft, approvingDevice = false;
     let timer, monitoring = false, paused = false, phase = '';
 
     async function api(path, signal, body) {
@@ -36,9 +36,9 @@
       panel.hidden = !visit || !available;
       login.hidden = restoring || Boolean(csrf);
       localHttp.hidden = encrypted;
-      review.hidden = restoring || !csrf;
-      decision.hidden = review.hidden || !reviewed;
-      label.textContent = reviewed?.label ?? '';
+      approval.hidden = restoring || !csrf;
+      approvalStatus.hidden = !approvalMessage.textContent;
+      approvalSpinner.hidden = !approvingDevice;
       lineupPanel.hidden = restoring || !csrf || !lineup;
       const saved = lineup?.state === 'published';
       lineupState.textContent = pending ? 'Plex approval for the selected libraries' : saved ? 'Sync lineup saved' : 'Share this Plex lineup';
@@ -51,11 +51,9 @@
       retry.hidden = !paused || (!pending && !monitoring);
       cancel.hidden = !pending;
       disable.hidden = !saved || Boolean(pending);
-      for (const element of [secret, allowHttp, code, login.querySelector('button'), review.querySelector('button'),
-        approve, deny, start, retry, cancel, disable]) {
+      for (const element of [secret, allowHttp, code, login.querySelector('button'), approve, start, retry, cancel, disable]) {
         element.disabled = busy;
       }
-      approve.disabled ||= reviewed?.state !== 'provider_verified';
       login.querySelector('button').disabled ||= !encrypted && !allowHttp.checked;
     }
 
@@ -78,11 +76,11 @@
       }
     }
 
-    async function run(task, moveFocus = true) {
+    async function run(task, moveFocus = true, feedback = message) {
       if (busy || !visit || !available) return false;
       const current = visit;
       busy = true;
-      if (moveFocus) message.textContent = '';
+      if (moveFocus) feedback.textContent = '';
       render();
       let focus;
       try {
@@ -92,16 +90,20 @@
       catch (error) {
         if (current !== visit) return false;
         if (error.status === 401 || error.code === 'csrf_required') {
-          csrf = reviewed = lineup = pending = undefined;
+          csrf = lineup = pending = undefined;
           monitoring = false;
+          approvalMessage.textContent = '';
           message.textContent = 'Sign in with the server administrator key.';
           focus = secret;
         } else if (error.code === 'provider_access_unverified' || error.code === 'approval_in_progress') {
-          reviewed = undefined;
-          message.textContent = 'Finish connecting the TV, then review its code again.';
+          feedback.textContent = 'Finish connecting the TV, then try approval again.';
+          focus = code;
         } else if (error.code === 'invalid_user_code' || error.code === 'authorization_changed' || error.code === 'already_decided') {
-          reviewed = undefined;
-          message.textContent = 'This pairing request is no longer available. Check the code shown on the TV.';
+          feedback.textContent = 'This pairing request is no longer available. Check the code shown on the TV.';
+          focus = code;
+        } else if (feedback === approvalMessage) {
+          feedback.textContent = 'Could not approve this TV. Try again.';
+          focus = code;
         } else if (error.code === 'slow_down') {
           message.textContent = 'Wait a few seconds before checking Plex approval again.';
         } else if (error.status === 410) {
@@ -122,11 +124,11 @@
           message.textContent = 'The server could not prepare the shared guide. Check Plex access and server status, then retry.';
         } else if (error.message?.startsWith('plex_') || error.message === 'lineup_selection_changed') {
           message.textContent = 'Check your Plex connection and selected libraries, then try again.';
-        } else message.textContent = 'Could not complete this server sync request. Try again.';
+        } else feedback.textContent = 'Could not complete this server sync request. Try again.';
         return false;
       } finally {
         if (current === visit) {
-          busy = false;
+          busy = approvingDevice = false;
           render();
           if (moveFocus) focus?.focus();
         }
@@ -267,44 +269,29 @@
       return start;
     }));
     code.addEventListener('input', () => {
-      reviewed = undefined;
-      message.textContent = '';
+      approvalMessage.textContent = '';
       render();
     });
-    review.addEventListener('submit', event => {
+    approval.addEventListener('submit', event => {
       event.preventDefault();
       const userCode = code.value.trim().toUpperCase();
-      reviewed = undefined;
       if (!/^[2-9A-HJ-NP-Z]{4}-?[2-9A-HJ-NP-Z]{4}$/.test(userCode)) {
-        message.textContent = 'Enter the eight-character code shown on the TV.';
+        approvalMessage.textContent = 'Enter the eight-character code shown on the TV.';
         render();
         return;
       }
       void run(async signal => {
-        const view = await api('pairing/review', signal, { userCode });
+        approvingDevice = true;
+        approvalMessage.textContent = 'Checking the TV code and approving the device…';
+        render();
+        const view = await api('pairing/approve', signal, { userCode });
         if (signal.aborted) return;
-        if (typeof view.label !== 'string' || view.label.length > 64) throw new Error('Invalid device label');
-        if (view.state === 'pending' || view.state === 'provider_verified') {
-          reviewed = { userCode, label: view.label, state: view.state };
-          if (view.state === 'pending') message.textContent = 'Finish connecting the TV, then review its code again.';
-          return view.state === 'provider_verified' ? approve : code;
-        } else message.textContent = 'This request has already been reviewed.';
-      });
+        if (view.state !== 'approved') throw new Error('Invalid approval response');
+        code.value = '';
+        approvalMessage.textContent = 'Device approved. Continue on the TV.';
+        return code;
+      }, true, approvalMessage);
     });
-    for (const [action, button] of [['approve', approve], ['deny', deny]]) {
-      button.addEventListener('click', () => {
-        if (!reviewed || (action === 'approve' && reviewed.state !== 'provider_verified')) return;
-        const { userCode } = reviewed;
-        void run(async signal => {
-          await api('pairing/' + action, signal, { userCode });
-          if (signal.aborted) return;
-          reviewed = undefined;
-          code.value = '';
-          message.textContent = action === 'approve' ? 'Device approved. Continue on the TV.' : 'Device pairing denied.';
-          return code;
-        });
-      });
-    }
 
     return {
       async show(capture) {
@@ -337,12 +324,12 @@
         if (!visit) return;
         visit.abort();
         clearTimeout(timer);
-        visit = csrf = reviewed = lineup = pending = undefined;
-        restoring = busy = false;
+        visit = csrf = lineup = pending = undefined;
+        restoring = busy = approvingDevice = false;
         monitoring = paused = false;
         phase = '';
         allowHttp.checked = mediaHttp.querySelector('input').checked = false;
-        secret.value = code.value = message.textContent = '';
+        secret.value = code.value = message.textContent = approvalMessage.textContent = '';
         render();
       },
     };

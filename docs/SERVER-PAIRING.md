@@ -145,11 +145,11 @@ reply can use its original device code to retire the credential, even after
 restart. Recovery is repeatable within the original deadline. Keep the device
 code private until the client has saved the bearer or completed recovery.
 
-In the self-hosted web tuner, a signed-in Plex user can review a TV code
-under **Settings → Servers & Accounts → Server sync**. That panel restores
-the same-origin administrator session or prompts for the existing server
-administrator key. Approval appears after review and becomes available when
-the device's Plex proof is verified.
+In the self-hosted web tuner, enter the TV code under
+**Settings → Servers & Accounts → Server Sync** and select **Approve**.
+The panel restores the same-origin administrator session or prompts for
+the server administrator key. Settings shows progress while the server
+checks the code and approves the TV. Approval requires verified Plex proof.
 
 ## Provider and library authorization
 
@@ -398,6 +398,11 @@ grant and removes its test credential. **Continue Standalone** resumes the
 usual library setup. This sideload tests connection and authorization while
 the managed guide client is still pending. Use an origin you administer and
 whose certificate the Roku already trusts.
+
+The LAN preview completed a live Plex pairing run on a physical Roku.
+The server had a prepared guide, and the Roku reported successful pairing
+and renewal and removed the test device. The credential store retained the
+pairing receipt with no device credential remaining.
 
 For an isolated development sideload, the packaging script also accepts a
 public test CA as its third argument. Only that preview can use the bundled
