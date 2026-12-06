@@ -26,7 +26,10 @@ function NxSettingsTabs(sharedGuide = false as Boolean) as Object
         { id: "servers", title: "SERVERS & ACCOUNTS", line: "Servers, libraries, rescans and sign out", hero: "servers", pinned: false },
         { id: "about", title: "ABOUT", line: "Version and links", hero: "about", pinned: false }
     ]
-    if sharedGuide then return [tabs[0], tabs[1], tabs[4]]
+    if sharedGuide then
+        tabs[3].line = "Change your sync server or switch to standalone"
+        return [tabs[0], tabs[1], tabs[3], tabs[4]]
+    end if
     return tabs
 end function
 
@@ -39,7 +42,7 @@ function NxSettingsTabOf(kind as String) as String
     ' listed here before that row exists, so neither pull request has to land
     ' first: a kind missing from these lists is in no tab and never shows.
     channels = ["channelsLink", "bundle", "franchiseAll", "franchise", "franchiseCollection", "collectionsToggle", "collection", "episodeOrder", "watershed", "missingCard", "missingNone", "weatherPlace", "weatherUnits", "weatherChannel"]
-    servers = ["server", "library", "rescan", "serverSync", "signOut"]
+    servers = ["server", "library", "rescan", "serverSync", "serverSyncChange", "serverSyncStandalone", "signOut"]
     about = ["version", "aboutLink"]
     if kind = "support" then return "support"
     if NxHasValue(playback, kind) then return "playback"

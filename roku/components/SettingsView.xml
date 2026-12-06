@@ -14,6 +14,7 @@
 <component name="SettingsView" extends="Group">
   <interface>
     <field id="sharedGuide" type="boolean" value="false" />
+    <field id="syncOrigin" type="string" />
     <field id="bundles" type="array" />
     <!-- The ids of the channels on air and the packages the guide was built
          with, for the amber count on a package short of content. -->

@@ -269,7 +269,13 @@ sub buildRows()
     add({ kind: "reportNowPlaying" })
     add({ kind: "reportMarkWatched" })
 
-    if not m.top.sharedGuide then addLineupRows()
+    if m.top.sharedGuide then
+        add({ kind: "header", title: "CURRENT SYNC SERVER", subtitle: m.top.syncOrigin }, "servers")
+        add({ kind: "serverSyncChange" })
+        add({ kind: "serverSyncStandalone" })
+    else
+        addLineupRows()
+    end if
 
     add({ kind: "version" })
     ' Memory from the last standalone library load.
@@ -1055,6 +1061,16 @@ sub drawRow(page as Object, i as Integer, row as Object, y as Float)
         detail = "Connect to a shared guide from Nostalgex Server"
         state = "SET UP  >"
         stateColor = m.accent + "FF"
+    else if row.kind = "serverSyncChange" then
+        label = "CHANGE SYNC SERVER"
+        detail = "Find a Nostalgex server or enter its address"
+        state = ">"
+        stateColor = m.accent + "FF"
+    else if row.kind = "serverSyncStandalone" then
+        label = "USE STANDALONE"
+        detail = "Disconnect and build the guide on this Roku"
+        state = ">"
+        stateColor = m.accent + "FF"
     else if row.kind = "rescan" then
         ' Upstream's subtitle, a line each: what the app holds, when it last
         ' loaded and what the row does, then the last playback failure.
@@ -1602,6 +1618,8 @@ sub pressRow()
         foldLanguage()
     else if row.kind = "serverSync" then
         leave("serverSyncSetup")
+    else if row.kind = "serverSyncChange" or row.kind = "serverSyncStandalone" then
+        leave(row.kind)
     else if row.kind = "signOut" then
         if m.signOutArmed then
             m.top.result = "signOut"
@@ -1629,7 +1647,7 @@ end sub
 
 sub leave(nextAction = "close" as String)
     if m.top.sharedGuide then
-        m.top.result = "close"
+        m.top.result = nextAction
         return
     end if
     if m.serversChanged then m.serversChanged = FormatJson(m.serversOn) <> m.serversOnAtOpen

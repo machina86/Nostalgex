@@ -129,6 +129,8 @@ The image is nginx serving static files on port 8080, no database, nothing to si
 Port 8080 already taken? Use `-p 8099:8080` and open port 8099 instead.
 
 <a id="quick-start"></a>
+**Fork Server Mode:** To run the web tuner with Plex synchronization and Roku discovery, use the [fork Compose setup](docs/SERVER-MODE.md#run-the-fork-with-docker-compose).
+
 **Compose** (fuller version in [`docker/compose.yaml`](docker/compose.yaml), which also sets `no-new-privileges`), then `docker compose up -d`:
 
 ```yaml

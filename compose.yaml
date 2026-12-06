@@ -1,0 +1,74 @@
+# Fork build with Plex Server Mode. See docs/SERVER-MODE.md for first-time setup.
+x-nostalgex-source: &nostalgex-source "${NOSTALGEX_BUILD_CONTEXT:-https://github.com/machina86/Nostalgex.git#feature/server-sync}"
+
+services:
+  nostalgex:
+    build:
+      context: *nostalgex-source
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${NOSTALGEX_WEB_PORT:-8080}:8080"
+      # Serves the web tuner and proxies Roku sync requests to the backend.
+      - "${NOSTALGEX_LAN_IP:?Set the Docker host's private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}:8080"
+    networks:
+      default:
+        ipv4_address: "${NOSTALGEX_WEB_PROXY_IP:-172.30.248.10}"
+    environment:
+      NOSTALGEX_SERVER_MODE: "on"
+      NOSTALGEX_ENRICHMENT: "${NOSTALGEX_ENRICHMENT:-on}"
+      NOSTALGEX_SHARED_SETTINGS: "${NOSTALGEX_SHARED_SETTINGS:-on}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - nostalgex-data:/data
+    depends_on:
+      nostalgex-server:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  nostalgex-server:
+    build:
+      context: *nostalgex-source
+      dockerfile: docker/server.Dockerfile
+    # The sync API listens on TCP 8090 inside Docker. UDP 8328 is Roku discovery.
+    ports:
+      - "8328:8328/udp"
+    environment:
+      NOSTALGEX_SERVER_MODE: "on"
+      NOSTALGEX_ADMIN_MODE: "on"
+      NOSTALGEX_PROVIDER_MODE: "on"
+      NOSTALGEX_PROVIDER_KIND: plex
+      NOSTALGEX_PROVIDER_KEY_FILE: /run/nostalgex-provider/provider.key
+      NOSTALGEX_SERVER_ORIGINS: '["http://localhost:${NOSTALGEX_WEB_PORT:-8080}","http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"]'
+      NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["${NOSTALGEX_WEB_PROXY_IP:-172.30.248.10}"]'
+      NOSTALGEX_BROWSER_LOOPBACK_ORIGIN: "http://localhost:${NOSTALGEX_WEB_PORT:-8080}"
+      NOSTALGEX_ALLOW_LAN_HTTP: "on"
+      NOSTALGEX_ROKU_HTTP_ORIGIN: "http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"
+      NOSTALGEX_ROKU_DISCOVERY: "${NOSTALGEX_ROKU_DISCOVERY:-on}"
+    read_only: true
+    volumes:
+      - nostalgex-server-data:/data
+      - type: bind
+        source: "${NOSTALGEX_PROVIDER_KEY_DIR:?Set the absolute path to the private provider key directory}"
+        target: /run/nostalgex-provider
+        read_only: true
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${NOSTALGEX_SERVER_SUBNET:-172.30.248.0/24}"
+
+volumes:
+  nostalgex-data:
+  nostalgex-server-data:

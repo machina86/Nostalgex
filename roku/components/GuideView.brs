@@ -3064,6 +3064,7 @@ sub openSettings()
     if seedWait() then return
     m.settings = CreateObject("roSGNode", "SettingsView")
     m.settings.sharedGuide = m.top.serverPreview
+    m.settings.syncOrigin = m.top.syncOrigin
     m.settings.bundles = m.top.guide.bundles
     giveSettingsOnAir()
     franchises = m.top.guide.franchises
@@ -3203,7 +3204,7 @@ sub onSettingsResult()
         m.weather.reload = true
         refreshWeatherRow()
     end if
-    if result = "serverSyncSetup" or result = "serverSyncSetupRebuild" then
+    if result = "serverSyncSetup" or result = "serverSyncSetupRebuild" or result = "serverSyncChange" or result = "serverSyncStandalone" then
         m.top.action = result
         return
     end if

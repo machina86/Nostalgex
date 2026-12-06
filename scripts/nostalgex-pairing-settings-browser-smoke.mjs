@@ -185,10 +185,15 @@ try {
   equal(await panel.locator('[aria-expanded]').count(), 0);
   const keyInput = panel.getByLabel('Server administrator key');
   await keyInput.waitFor();
+  const keyHelp = panel.locator('#cfg-pair-secret-help');
+  equal(await keyInput.getAttribute('aria-describedby'), 'cfg-pair-secret-help');
+  equal(await keyHelp.isVisible(), true);
+  equal(await keyHelp.locator('code').textContent(), '/var/lib/nostalgex/admin-output/administrator.secret');
   await keyInput.fill(fixtureKey);
   await keyInput.press('Enter');
   const input = panel.getByLabel('TV approval code');
   await input.waitFor();
+  equal(await keyHelp.isVisible(), false);
   equal(await panel.getByText(/while this browser is closed/).isVisible(), true);
   equal(await keyInput.inputValue(), '');
   const openCode = 'abcd-3456';

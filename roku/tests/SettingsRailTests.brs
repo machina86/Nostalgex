@@ -19,7 +19,9 @@ function NxRunSettingsRailTests() as Integer
     NxCheck(r, "tabs: ABOUT's line", tabs[4].line, "Version and links")
     NxCheck(r, "tabs: SUPPORT NOSTALGEX keeps the Roku's own line", tabs[0].line, "News, help and the Apple TV app are on its site")
     NxCheck(r, "tabs: each has a hero icon", NxRailField(tabs, "hero"), "support|playback|channels|servers|about")
-    NxCheck(r, "tabs: a shared guide keeps only Roku settings", NxRailIds(NxSettingsTabs(true)), "support|playback|about")
+    sharedTabs = NxSettingsTabs(true)
+    NxCheck(r, "tabs: a shared guide includes servers without lineup editing", NxRailIds(sharedTabs), "support|playback|servers|about")
+    NxCheck(r, "tabs: the synced servers tab describes switching", sharedTabs[2].line, "Change your sync server or switch to standalone")
 
     ' ── Which tab a row kind sits in ────────────────────────────────────────
     NxCheck(r, "tab of: the QR card", NxSettingsTabOf("support"), "support")
@@ -32,7 +34,7 @@ function NxRunSettingsRailTests() as Integer
     for each kind in ["channelsLink", "bundle", "franchiseAll", "franchise", "franchiseCollection", "collectionsToggle", "collection"]
         NxCheck(r, "tab of: " + kind, NxSettingsTabOf(kind), "channels")
     end for
-    for each kind in ["server", "rescan", "signOut"]
+    for each kind in ["server", "rescan", "signOut", "serverSyncChange", "serverSyncStandalone"]
         NxCheck(r, "tab of: " + kind, NxSettingsTabOf(kind), "servers")
     end for
     NxCheck(r, "tab of: the version line is an ABOUT row", NxSettingsTabOf("version"), "about")

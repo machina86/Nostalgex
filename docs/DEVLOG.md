@@ -3,6 +3,32 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-06 (Show where to find the administrator key)
+
+**Changed.** Server Sync sign-in shows the Docker setup guide's administrator key path next to the input. The setup guide explains where the bootstrap command writes the file and how to use it. The pairing Settings smoke passed 113 checks each in Chromium and Firefox. The server Settings smoke passed 84 checks.
+
+## 2026-12-06 (Run fork Server Mode with standard Compose)
+
+**Changed.** The root Compose file builds the web tuner and Plex backend from the same fork branch. The LAN HTTP deployment enables Roku discovery by default. The documentation covers local credential provisioning and regular `docker compose up -d` starts. Roku 1.0.16 is the next local release candidate.
+
+**Validation.** A disposable deployment built both images from the checkout, initialized credentials, and started with standard Compose. Loopback and LAN HTTP, the pairing challenge, UDP discovery and identity persistence after restart passed. The regular Roku 1.0.16 build launched on the physical Roku with the test data namespace. The fork branch is pending publication, and the signed Roku package still needs release configuration.
+
+**Compose settings.** `.env.example` lists all ten Compose variables and marks the LAN address and provider key directory as required. `docker compose config` resolved the defaults with only those two values and rejected each missing value in turn.
+
+**Port documentation.** The Compose comments and setup guide identify `NOSTALGEX_LAN_PORT` as the host port for Roku sync and the LAN web tuner. The sync API listens on TCP 8090 inside Docker. The backend publishes UDP 8328 for discovery.
+
+## 2026-12-06 (Manage Server Sync from Roku Settings)
+
+**Changed.** The shared guide's Servers & Accounts tab shows the current sync server and offers Change Sync Server and Use Standalone. Browsing and cancelling the server picker keeps the current pairing. Confirming a different server disconnects the current one before starting pairing with the selected address. Standalone still uses the Roku's existing Plex sign-in and local settings.
+
+**Validation.** All 108 Settings rail checks and the BrightScript pairing smoke passed. The operator confirmed that the Servers & Accounts tab opens from a paired Roku and that its picker lists the LAN HTTP server. A live switch and a live return to standalone remain to be exercised.
+
+## 2026-12-06 (Verify LAN HTTP server discovery on Roku)
+
+**Changed.** Enabled the existing optional UDP discovery overlay in the HTTP-only development deployment. It advertises the configured device origin and lets the Roku check that origin before pairing.
+
+**Validation.** The host received valid replies to a direct probe, a limited broadcast, and a subnet broadcast. The production search function on the physical Roku found the server and matched its advertised identity to the HTTP status response. The server mode and runtime fixtures passed.
+
 ## 2026-12-06 (Use one TV approval field in Server Sync)
 
 **Changed.** The same web field accepts the TV's eight-character approval code or 32-character HTTP setup code. The web app normalizes case and separators, then selects the corresponding approval endpoint. Long codes continue to require trusted web Settings with HTTP pairing enabled.

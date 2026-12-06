@@ -8,6 +8,7 @@
   <interface>
     <field id="guide" type="assocarray" onChange="onGuide" />
     <field id="serverPreview" type="boolean" />
+    <field id="syncOrigin" type="string" />
     <function name="closeServerPreview" />
     <function name="closeExpiredSharedGuide" />
     <!-- For MainScene: "rebuild" after package changes, or "signOut". -->

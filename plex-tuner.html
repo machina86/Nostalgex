@@ -4657,7 +4657,8 @@
           <div class="cfg-row cfg-row--wrap">
             <div class="cfg-sync-field">
               <label class="cfg-row-title" for="cfg-pair-secret">Server administrator key</label>
-              <input id="cfg-pair-secret" type="password" autocomplete="off" required maxlength="52">
+              <input id="cfg-pair-secret" type="password" autocomplete="off" required maxlength="52" aria-describedby="cfg-pair-secret-help">
+              <div id="cfg-pair-secret-help" class="cfg-row-desc">Use the key file created during server setup. The Docker setup guide saves it on the host at <code>/var/lib/nostalgex/<wbr>admin-output/<wbr>administrator.secret</code>.</div>
             </div>
             <div class="cfg-sync-actions">
               <button class="plex-btn" type="submit">SIGN IN</button>

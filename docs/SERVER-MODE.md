@@ -1,9 +1,73 @@
-# Server Mode foundation
+# Server Mode
 
-Experimental: default startup exposes server identity and status only. It does not
-index media, pair devices, share a guide or change Roku onboarding. A running
-status service always reports `setup_required`, `ready: false` and no capabilities.
-The existing browser tuner and shared lineup continue to work independently.
+## Run the fork with Docker Compose
+
+Save the fork's [Compose file](../compose.yaml) as `compose.yaml` in a deployment
+directory. It builds the web tuner and Plex backend from the fork and branch in
+`x-nostalgex-source`. For a local checkout, set `NOSTALGEX_BUILD_CONTEXT=.` from
+the repository root. The configured branch must exist on the fork for a remote
+build. The separate [`docker/compose.yaml`](../docker/compose.yaml) example is
+for the standalone web tuner.
+
+This Compose file enables private LAN HTTP pairing and publishes UDP 8328 for
+Roku discovery by default. HTTPS requires a separate TLS configuration. Both the
+LAN tuner and loopback administration use port 8080 by default. Copy
+[`.env.example`](../.env.example) to `.env` next to `compose.yaml` and set the
+two required variables. Use the Docker host's private LAN IPv4 address and the
+absolute path to the chosen key directory.
+
+```dotenv
+NOSTALGEX_LAN_IP=192.168.1.20
+NOSTALGEX_PROVIDER_KEY_DIR=/var/lib/nostalgex/provider-key
+```
+
+The other Compose variables in the template are optional. Set `NOSTALGEX_LAN_PORT`
+to change the port used by the LAN web tuner and Roku sync. Set
+`NOSTALGEX_WEB_PORT` to change the localhost web and administration port. The web
+container forwards API requests on both ports to `nostalgex-server:8090` on the
+Docker network. The backend publishes UDP 8328 for Roku discovery.
+
+If `172.30.248.0/24` is already in use, set `NOSTALGEX_SERVER_SUBNET` and an unused
+`NOSTALGEX_WEB_PROXY_IP` within it. Keep the private key directory outside the
+source tree and separate from the backend data volume.
+
+On a fresh deployment, create the credentials once. Run these commands from the
+deployment directory, substituting the provider key path from `.env` if needed:
+
+```sh
+sudo install -d -o 1000 -g 1000 -m 0700 /var/lib/nostalgex/provider-key /var/lib/nostalgex/admin-output
+docker compose build
+docker compose run --rm --no-deps \
+  --volume /var/lib/nostalgex/admin-output:/bootstrap \
+  nostalgex-server node server/admin.mjs bootstrap \
+  --data-dir /data --token-file /bootstrap/administrator.secret
+docker compose run --rm --no-deps \
+  --volume /var/lib/nostalgex/provider-key:/key-output \
+  nostalgex-server node server/provider-admin.mjs init \
+  --data-dir /data --key-file /key-output/provider.key
+docker compose up -d
+```
+
+Open `http://localhost:8080` on the Docker host, or use an SSH tunnel to that
+loopback port from your computer. Sign in to the web tuner with Plex, then open
+**Settings → Servers & Accounts → Server Sync**. The bootstrap command above
+saves the key at `/var/lib/nostalgex/admin-output/administrator.secret` on the
+Docker host. If you used a different output mount, look in that directory.
+Paste the file contents into **Server administrator key** and select **Sign In**.
+Enable **Allow Sync** and finish Plex consent. Once the shared guide is
+ready, choose the discovered server on Roku and use **Approve TV** in the same
+web Settings pane. Enter the server address manually if the Roku is on a network
+that cannot receive the local discovery broadcast.
+
+Use `docker compose up -d` for regular starts. To update to a newer revision of
+the branch, use `docker compose up -d --build`. Keep the volumes and key
+directory for restarts. Set `NOSTALGEX_ROKU_DISCOVERY=off` to silence discovery.
+
+## Status-only foundation
+
+The minimal development runtime below exposes server identity and status only.
+It always reports `setup_required`, `ready: false` and no capabilities. Use the
+fork Compose file above to run the full Plex Server Mode deployment.
 
 Phase 1B adds tested pairing/access-policy modules without enabling network
 pairing. Local administrator bootstrap and durable credential primitives are
