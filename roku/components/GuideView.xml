@@ -7,6 +7,8 @@
 <component name="GuideView" extends="Group">
   <interface>
     <field id="guide" type="assocarray" onChange="onGuide" />
+    <field id="serverPreview" type="boolean" />
+    <function name="closeServerPreview" />
     <!-- For MainScene: "rebuild" after package changes, or "signOut". -->
     <field id="action" type="string" alwaysNotify="true" />
     <!-- A package switched in Settings, saved: MainScene asks the library

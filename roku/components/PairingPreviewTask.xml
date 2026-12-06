@@ -7,8 +7,12 @@
     <field id="cancel" type="boolean" />
     <field id="status" type="string" />
     <field id="userCode" type="string" />
+    <field id="airingCount" type="integer" />
+    <field id="sharedGuide" type="assocarray" />
   </interface>
   <script type="text/brightscript" uri="pkg:/source/util/Values.brs" />
   <script type="text/brightscript" uri="pkg:/source/plex/PlexApi.brs" />
+  <script type="text/brightscript" uri="pkg:/source/plex/ServerResolve.brs" />
+  <script type="text/brightscript" uri="pkg:/source/guide/SharedGuide.brs" />
   <script type="text/brightscript" uri="pkg:/components/PairingPreviewTask.brs" />
 </component>

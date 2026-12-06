@@ -58,6 +58,7 @@ const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks
 const rejects = async (read, code) => { await assert.rejects(read, { code }); checks++; };
 const request = (from, to, ...channelIds) => ({ fromSec: seconds(from), toSec: seconds(to), channelIds });
 const dense = request('2025-11-03T01:00:00Z', '2025-11-03T03:30:00Z', 70001);
+const automatic = { fromSec: dense.fromSec, toSec: dense.toSec };
 
 try {
   const options = { dataDirectory, now: time };
@@ -111,6 +112,27 @@ try {
   equal(remaining.nextCursor, null);
   equal(remaining.airings.length > 0, true);
   equal(remaining.airings[0].startSec > page.airings.at(-1).startSec, true);
+  const automaticPage = await guide(first.token, automatic);
+  equal(automaticPage.airings, page.airings);
+  equal((await guide(first.token, { ...automatic, cursor: automaticPage.nextCursor })).airings.slice(0, remaining.airings.length), remaining.airings);
+  await rejects(() => guide(first.token, { ...automatic, cursor: page.nextCursor }), 'guide_cursor_stale');
+  await rejects(() => guide(first.token, { ...dense, cursor: automaticPage.nextCursor }), 'guide_cursor_stale');
+  const sampleWindow = schedule.openWindow(dense.fromSec, dense.toSec);
+  const sampleAirings = [...sampleWindow.airings(new Set(dense.channelIds))];
+  const firstAiring = sampleAirings.find(airing => airing.startSec === page.airings[0].startSec);
+  const manyChannelsGuide = createGuideReader({ canonical, credentials: store, libraryIndex,
+    playbackReference: plexGuidePlaybackReference, now: () => now, channelSchedule: {
+      openWindow: () => ({ ...sampleWindow, *airings(channelIds) {
+        equal(channelIds, null);
+        for (let offset = 0; offset < 20; offset++) {
+          const id = firstAiring.channel.id + offset;
+          yield { ...firstAiring, channel: { id, number: id, name: 'Fixture channel' } };
+        }
+      } }),
+    } });
+  const capped = await manyChannelsGuide(first.token, automatic);
+  equal(capped.airings.map(airing => airing.channel.id), Array.from({ length: 16 }, (_, index) => 70001 + index));
+  equal(capped.nextCursor, null);
   equal((await guide(other.token, dense)).airings.every(airing => airing.title === 'Other Server Short'), true);
   equal((await guide(second.token, dense)).airings, page.airings);
   await rejects(() => guide(second.token, { ...dense, cursor: page.nextCursor }), 'guide_cursor_stale');
@@ -175,6 +197,9 @@ try {
   equal(response.status, 200);
   equal(response.headers.get('cache-control'), 'no-store');
   equal(await response.json(), replacement);
+  const automaticResponse = await ask(first.token, automatic);
+  equal(automaticResponse.status, 200);
+  equal((await automaticResponse.json()).airings, replacement.airings);
 
   const narrowing = await issue(grant('source-one', ['1', '2']));
   const widerPage = await guide(narrowing.token, dense);

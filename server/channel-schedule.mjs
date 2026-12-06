@@ -129,7 +129,7 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
       return { generation: snapshot.generation, scope, isCurrent, validUntil: snapshot.until / 1000,
         *airings(channelIds) {
           for (const channel of snapshot.channels) {
-            if (!channelIds.has(channel.id)) continue;
+            if (channelIds && !channelIds.has(channel.id)) continue;
             // Include the prior day's tail to preserve an airing across midnight.
             for (const day of snapshot.dayKeys) {
               const { blocks } = JSON.parse(snapshot.manifests[`plex90_manifest_canonical_${channel.id}_${day}`]);

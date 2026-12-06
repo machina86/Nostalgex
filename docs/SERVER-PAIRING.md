@@ -29,12 +29,14 @@ connection before entering the server key. Plex consent takes place on
 ## Protected guide read
 
 `POST /api/v1/guide` takes a scope-bound device bearer credential and a JSON
-body with `fromSec`, `toSec`, `channelIds` and an optional `cursor`. The
-timestamps are UTC seconds. Each request can span up to six hours and 16
-channels. A page contains up to 48 authorized airings and returns a
-`nextCursor` when more are available. Reuse the same window and channel IDs
-for continuation. A stale cursor returns HTTP 409. Guide pages carry the
-server clock and an expiry.
+body with `fromSec`, `toSec`, optional `channelIds` and an optional `cursor`.
+The timestamps are UTC seconds. Each request can span up to six hours and
+16 channels. If `channelIds` is omitted, the server selects up to the first
+16 scheduled channels with airings within the device's authorized scope.
+A page contains up to 48 authorized airings and returns a `nextCursor` when
+more are available within the selected window and channels. For continuation,
+reuse the same window and channel selection. A stale cursor returns HTTP 409.
+Guide pages carry the server clock and an expiry.
 
 The server verifies the device's Plex access before approving a scoped
 credential and rechecks the lineup scope through credential delivery. The
@@ -393,16 +395,24 @@ bash roku/tests/live/stage-pairing-preview.sh "$NOSTALGEX_HTTPS_ORIGIN" roku/out
 Sign in to Plex through the normal Roku flow and select one Plex server.
 The preview appears before the local library scan. Choose **Test Pairing**
 and approve the TV code in the web tuner's **Server Sync** settings. The
-preview verifies the existing Plex sign-in, pairs the device, renews the
-grant and removes its test credential. **Continue Standalone** resumes the
-usual library setup. This sideload tests connection and authorization while
-the managed guide client is still pending. Use an origin you administer and
-whose certificate the Roku already trusts.
+preview checks the selected Plex server's playback address using the same
+resolver as standalone setup, then verifies the existing Plex sign-in,
+pairs the device and renews the grant. The regular Roku TV guide opens with
+a page for the next 30 minutes. The preview refreshes the first page for up
+to 90 seconds. It shows up to 16 authorized channels and 48 airings. Use the
+remote to change channels or open a channel fullscreen. The Roku streams
+from the selected Plex server using its own sign-in and the airing's offset.
+Back from the guide ends the preview and removes its test credential. The
+credential also expires after 150 seconds if the preview is interrupted.
+**Continue Standalone** resumes the usual library setup. Use an origin you
+administer and whose certificate the Roku already trusts.
 
-The LAN preview completed a live Plex pairing run on a physical Roku.
-The server had a prepared guide, and the Roku reported successful pairing
-and renewal and removed the test device. The credential store retained the
-pairing receipt with no device credential remaining.
+On a physical Roku, the LAN preview displayed the shared guide and played
+live programming from Plex. The server retained the pairing receipt with
+no device credential remaining. The open web tuner still schedules locally.
+Server Sync publishes the selected libraries and lineup settings, and the
+backend prepares its own schedule for paired devices. The web tuner still
+needs shared-guide viewing before it can display the same airings as Roku.
 
 For an isolated development sideload, the packaging script also accepts a
 public test CA as its third argument. Only that preview can use the bundled

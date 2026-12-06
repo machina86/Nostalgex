@@ -167,7 +167,7 @@ export function createPairingService({ credentials, administratorAuthorization =
       else { manager.cancel(code); remove(record); }
       return { state: 'cancelled' };
     },
-    async issue(code) {
+    async issue(code, { expiresIn } = {}) {
       const record = device(code);
       if (record.issuing) return Promise.reject(new PairingError('issuance_in_progress'));
       const grant = manager.consume(code);
@@ -176,10 +176,11 @@ export function createPairingService({ credentials, administratorAuthorization =
         const proof = record.proof;
         if (!proof || proof.validUntil <= now() || !credentials.isAdministratorId(proof.administratorId) ||
             !proof.authorization.isCurrent() || !scopeCurrent(record)) fail('authorization_changed');
+        const grantValidUntil = expiresIn === undefined ? proof.validUntil : Math.min(proof.validUntil, now() + expiresIn);
         let issued;
         try { issued = await credentials.issueVerifiedDevice({
           deviceCode: code, pairingExpiresAt: Math.min(record.expiresAt, now() + Math.floor(record.expiresMono - monotonicNow())),
-          label: record.label, grant, grantValidUntil: proof.validUntil, administratorId: proof.administratorId,
+          label: record.label, grant, grantValidUntil, expiresIn, administratorId: proof.administratorId,
           scopeEpoch: record.scope?.scopeEpoch,
           authorize: () => !closed && !record.cancelled && proof.authorization.isCurrent() && scopeCurrent(record),
         }); } catch (error) {

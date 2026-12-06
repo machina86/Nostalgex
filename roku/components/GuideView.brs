@@ -248,8 +248,16 @@ function newRect(x as Float, y as Float, w as Float, h as Float, color as String
 end function
 
 sub onGuide()
+    if m.leaving = true then return
     previous = m.channels
-    m.channels = withWeather(m.top.guide.channels)
+    if m.top.serverPreview then
+        shared = m.top.guide
+        m.channels = shared.channels
+        m.sharedGuideValidUntil = shared.validUntil
+        m.top.FindNode("navSettings").text = "SERVER SYNC"
+    else
+        m.channels = withWeather(m.top.guide.channels)
+    end if
     m.stripeStale = true
     m.gaveWay = invalid
     ' One channel from the cold-boot seed while the library loads (#155):
@@ -303,7 +311,7 @@ sub onGuide()
         ' no link or rebuild names another. -1 with the switch off, nothing
         ' saved, or the channel gone or renamed: channel one, as before.
         remembered = -1
-        if linked < 0 and resumed < 0 and itemId = "" then remembered = NxChannelToOpen(NxLastChannelRegistry(), m.channels)
+        if not m.top.serverPreview and linked < 0 and resumed < 0 and itemId = "" then remembered = NxChannelToOpen(NxLastChannelRegistry(), m.channels)
         if linked >= 0 then
             m.focus = linked
             keepFocusVisible()
@@ -1207,6 +1215,10 @@ sub catchUpSchedule(t as LongInteger)
 end sub
 
 sub onTick()
+    if m.top.serverPreview and nowSec() >= m.sharedGuideValidUntil then
+        closeServerPreview()
+        return
+    end if
     catchUpSchedule(nowSec())
     m.lastTickAt = nowSec()
     checkSleep()
@@ -1364,7 +1376,7 @@ end sub
 ' AppState.rememberLaunchChannel). Saved whether the switch is on or off.
 ' The tunes the app makes itself go through pressTune and are not saved.
 sub viewerTune(idx as Integer)
-    if idx >= 0 and idx < m.channels.Count() then NxRememberChannel(NxLastChannelRegistry(), m.channels[idx])
+    if not m.top.serverPreview and idx >= 0 and idx < m.channels.Count() then NxRememberChannel(NxLastChannelRegistry(), m.channels[idx])
     pressTune(idx)
 end sub
 
@@ -1482,6 +1494,7 @@ end function
 ' A new airing gets a tracker; a retry or a step down of the same airing
 ' keeps its own, as upstream's onPlaybackReady is idempotent.
 sub trackAiring(b as Object, offset& as LongInteger)
+    if m.top.serverPreview then return
     if NxReportSameAiring(m.tracker, b) then return
     stopTracker()
     s = NxStreamServer(b)
@@ -1629,12 +1642,41 @@ end sub
 sub onStopDone()
     if m.stopTask.state <> "stop" then return
     if m.leaving = true then
+        if m.top.serverPreview then
+            finishServerPreview()
+            return
+        end if
         print "guide: the stop answered; closing the app"
         leaveAfterReports()
         return
     end if
     idx = NxTuneStopped(m.tuneQueue)
     if idx >= 0 then startTune(idx)
+end sub
+
+sub closeServerPreview()
+    if not m.top.serverPreview or m.leaving = true then return
+    m.leaving = true
+    m.tick.control = "stop"
+    m.deadlineTimer.control = "stop"
+    m.starveTimer.control = "stop"
+    stopRetry()
+    restoreCaptionMode()
+    stopping = m.tuneQueue.stopping = true
+    NxTuneDrop(m.tuneQueue)
+    m.video.control = "stop"
+    if stopping or (m.stopUrl <> invalid and m.stopUrl <> "") then
+        m.previewCloseTimer = newTimer(5, false, "finishServerPreview")
+        m.previewCloseTimer.control = "start"
+        if not stopping then stopPrevious()
+        return
+    end if
+    finishServerPreview()
+end sub
+
+sub finishServerPreview()
+    if m.previewCloseTimer <> invalid then m.previewCloseTimer.control = "stop"
+    m.top.action = "serverPreviewClosed"
 end sub
 
 ' The running transcode's stop address (no token in it), kept across
@@ -1717,6 +1759,7 @@ sub keepAliveAct(action as String)
 end sub
 
 sub onVideoState()
+    if m.top.serverPreview and m.leaving = true then return
     state = m.video.state
     if state = "buffering" or state = "playing" then stopKeepAlive()
     print "player: "; state
@@ -3286,6 +3329,10 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
         return false
     end if
+    if m.top.serverPreview and key = "back" then
+        closeServerPreview()
+        return true
+    end if
     if key = "options" then
         ' Never passed up to MainScene, where it signs out. On the grid Menu
         ' puts the cursor back on the live programme (Chad 2026-11-15).
@@ -3322,6 +3369,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         ' goes to the invite row or SETTINGS (source/guide/GuideNav.brs).
         idx = NxGuideStep(m.focus, m.channels.Count(), key)
         if idx < 0 then
+            if m.top.serverPreview then return true
             if leadRows() > 0 then setNav("invite") else setNav("settings")
             return true
         end if
@@ -3343,7 +3391,11 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     if key = "left" then
         pv = invalid
         if m.channels.Count() > 0 then pv = NxGuideCursorPrevious(m.channels[m.focus].blocks, m.cursor, nowSec())
-        if pv <> invalid then moveCursorTo(pv) else enterStripe()
+        if pv <> invalid then
+            moveCursorTo(pv)
+        else if not m.top.serverPreview then
+            enterStripe()
+        end if
         return true
     end if
     ' With no channel there is nothing to tune or fill the screen with.

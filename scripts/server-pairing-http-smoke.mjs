@@ -166,6 +166,7 @@ try {
   });
   const issued = await send('token-authorization', {}, { headers: deviceCodeHeaders });
   equal(issued.status, 201);
+  equal(issued.body.expiresAt, time + 150);
   equal(store.getScopedDevice(issued.body.token).scopeEpoch, scope.scopeEpoch);
   if (tls) {
     const window = { fromSec: time, toSec: time + 60, channelIds: [1] };

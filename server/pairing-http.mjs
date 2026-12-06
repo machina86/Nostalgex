@@ -36,11 +36,13 @@ export function createPairingHandler({ ingress, sessions, pairing, credentials, 
   if (enableAuthorizationPairing) {
     deviceRoutes['proof-authorization'] = [{}, 200, (_body, _authorization, proof) =>
       pairing.proveDevice(proof.deviceCode, { accountToken: proof.accountToken }), proofHeader];
-    for (const operation of ['poll', 'cancel', 'token', 'recover']) {
+    for (const operation of ['poll', 'cancel', 'recover']) {
       const [, success, run] = deviceRoutes[operation];
       deviceRoutes[operation + '-authorization'] = [{}, success, (_body, _authorization, proof) =>
         run({ deviceCode: proof.deviceCode }), deviceCodeHeader];
     }
+    deviceRoutes['token-authorization'] = [{}, 201, (_body, _authorization, proof) =>
+      pairing.issue(proof.deviceCode, { expiresIn: 150 }), deviceCodeHeader];
   }
   const adminRoutes = {
     review: [{ userCode }, 200, (body, authorization) => pairing.review(body.userCode, authorization)],

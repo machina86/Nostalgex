@@ -41,9 +41,11 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
   let reading = false;
   return async function readGuide(secret, query) {
     const { fromSec, toSec, channelIds, cursor } = query ?? {};
+    const selectChannels = channelIds === undefined;
     if (!positiveInt(fromSec) || !positiveInt(toSec) || fromSec >= toSec ||
-        toSec - fromSec > maxWindow || !Array.isArray(channelIds) || !channelIds.length ||
-        channelIds.length > maxChannels || ![...channelIds].every(positiveInt) || new Set(channelIds).size !== channelIds.length ||
+        toSec - fromSec > maxWindow ||
+        (!selectChannels && (!Array.isArray(channelIds) || !channelIds.length || channelIds.length > maxChannels ||
+          ![...channelIds].every(positiveInt) || new Set(channelIds).size !== channelIds.length)) ||
         (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,5}\.[\w-]{43}$/.test(cursor)))) fail('invalid_guide_window');
     const device = credentials.getScopedDevice(secret);
     const verified = device && canonical.getVerifiedLineup();
@@ -53,8 +55,9 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
     if (!window) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
     if (reading) fail('guide_busy');
 
-    const channelSet = new Set([...channelIds].sort((a, b) => a - b));
-    const cursorContext = JSON.stringify([window.generation, window.scope, device.id, device.grant, libraries, fromSec, toSec, [...channelSet]]);
+    const channelSet = selectChannels ? null : new Set([...channelIds].sort((a, b) => a - b));
+    const cursorContext = JSON.stringify([window.generation, window.scope, device.id, device.grant, libraries, fromSec, toSec,
+      channelSet ? [...channelSet] : null]);
     const signature = position => createHmac('sha256', cursorKey).update(cursorContext).update('.' + position).digest('base64url');
     let skip = 0;
     if (cursor) {
@@ -65,13 +68,17 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
 
     reading = true;
     try {
-      const blocks = [], items = new Map();
+      const blocks = [], items = new Map(), selected = new Set();
       let seen = 0, more = false;
       for (const { channel, ratingKey, startSec, endSec } of window.airings(channelSet)) {
         const item = parseScheduleItemKey(ratingKey);
         if (!item || !positiveInt(startSec) || !positiveInt(endSec) || endSec <= startSec ||
             !positiveInt(channel.id) || !positiveInt(channel.number)) fail('guide_unavailable');
         if (item.providerServerId !== device.grant.providerServerId || !libraries.includes(item.libraryId)) continue;
+        if (selectChannels && !selected.has(channel.id)) {
+          if (selected.size === maxChannels) break;
+          selected.add(channel.id);
+        }
         if (seen++ < skip) continue;
         if (blocks.length === pageSize) { more = true; break; }
         blocks.push({ channel: { id: channel.id, number: channel.number, name: text(channel.name, 128) },

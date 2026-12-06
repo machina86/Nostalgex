@@ -15,17 +15,18 @@ function offerPairingPreview() as Boolean
     enabled = NxServersOn(servers, NxSavedServerChoices())
     sources = []
     for i = 0 to servers.Count() - 1
-        if enabled[i] then sources.Push(NxToStr(servers[i].machineIdentifier))
+        if enabled[i] then sources.Push(i)
     end for
-    if sources.Count() <> 1 or sources[0] = "" then
+    if sources.Count() <> 1 then
         m.pairingPreviewFinished = true
         showPairingPreviewDialog(["The preview needs exactly one enabled Plex server."], ["CONTINUE STANDALONE"])
         launchComplete()
         return true
     end if
     m.pairingPreviewOrigin = origin
-    m.pairingPreviewSource = sources[0]
-    showPairingPreviewDialog(["Test pairing with " + origin + " using your current Plex sign-in. This preview tests the connection and then removes its test device."], ["TEST PAIRING", "CONTINUE STANDALONE"])
+    m.pairingPreviewSource = NxToStr(servers[sources[0]].machineIdentifier)
+    if m.pairingPreviewSource = "" then return false
+    showPairingPreviewDialog(["Pair with " + origin + " to try the shared TV guide and Plex playback. The test runs for up to 90 seconds."], ["TEST PAIRING", "CONTINUE STANDALONE"])
     launchComplete()
     return true
 end function
@@ -44,9 +45,42 @@ sub onPairingPreviewButton()
         task.providerServerId = m.pairingPreviewSource
         task.useTestCa = CreateObject("roAppInfo").GetValue("nx_pairing_preview_test_ca") = "1"
         task.ObserveField("status", "onPairingPreviewStatus")
+        task.ObserveField("sharedGuide", "onPairingPreviewGuide")
         m.pairingPreviewTask = task
-        showPairingPreviewDialog(["Verifying the selected Plex server…"], ["CANCEL TEST"])
+        showPairingPreviewDialog(["Connecting to your selected Plex server…"], ["CANCEL TEST"])
         task.control = "run"
+    end if
+end sub
+
+sub onPairingPreviewGuide()
+    task = m.pairingPreviewTask
+    if task = invalid or task.cancel then return
+    guide = task.sharedGuide
+    if guide = invalid then return
+    if m.pairingPreviewGuide = invalid then
+        closePairingPreviewDialog()
+        m.top.FindNode("title").visible = false
+        view = CreateObject("roSGNode", "GuideView")
+        view.serverPreview = true
+        view.ObserveField("action", "onPairingPreviewGuideAction")
+        m.pairingPreviewGuide = view
+        m.top.AppendChild(view)
+    end if
+    m.pairingPreviewGuide.guide = guide
+end sub
+
+sub onPairingPreviewGuideAction()
+    view = m.pairingPreviewGuide
+    if view = invalid or view.action <> "serverPreviewClosed" then return
+    view.UnobserveField("action")
+    m.top.RemoveChild(view)
+    m.pairingPreviewGuide = invalid
+    m.top.FindNode("title").visible = true
+    if m.pairingPreviewTask <> invalid then
+        m.pairingPreviewTask.cancel = true
+        showPairingPreviewDialog(["Removing the test device…"], [])
+    else if m.pairingPreviewMessage <> invalid then
+        showPairingPreviewResult()
     end if
 end sub
 
@@ -54,30 +88,54 @@ sub onPairingPreviewStatus()
     dialog = m.pairingPreviewDialog
     task = m.pairingPreviewTask
     if task = invalid then return
+    if task.status = "resolving" then return
     if task.status = "approval" then
         if dialog <> invalid and not task.cancel then dialog.message = ["Open Server Sync in web Settings and approve the TV code " + task.userCode + "."]
         return
     end if
+    if task.status = "guide" then
+        if dialog <> invalid and not task.cancel then dialog.message = ["Reading the shared guide…"]
+        return
+    end if
     task.UnobserveField("status")
+    task.UnobserveField("sharedGuide")
     m.pairingPreviewTask = invalid
-    if dialog = invalid then return
-    m.pairingPreviewFinished = true
+    if dialog = invalid and m.pairingPreviewGuide = invalid then return
     messages = {
-        verified: "Pairing and renewal passed. The test device was removed."
+        verified: "Shared guide loaded (" + task.airingCount.ToStr() + " airings). The test device was removed."
         cancelled: "Pairing test cancelled."
         denied: "The pairing request was denied in web Settings."
         expired: "The pairing request expired."
         proof_failed: "The server could not verify this TV's Plex sign-in and selected server."
+        plex_unreachable: "This Roku could not connect securely to the selected Plex server."
         renewal_failed: "Pairing succeeded, but renewal failed. The test device was removed."
+        guide_failed: "Pairing and renewal passed, but the shared guide could not be read. The test device was removed."
+        guide_empty: "Pairing and renewal passed. The shared guide returned no airings for the selected server. The test device was removed."
         issue_failed: "The server could not finish issuing the test device."
         cleanup_failed: "The test could not confirm device removal. Check the server's authorized devices."
         unavailable: "The HTTPS pairing preview is unavailable on that server."
     }
-    showPairingPreviewDialog([messages[task.status]], ["CONTINUE STANDALONE"])
+    m.pairingPreviewMessage = messages[task.status]
+    if m.pairingPreviewGuide <> invalid then
+        m.pairingPreviewGuide.callFunc("closeServerPreview")
+    else
+        showPairingPreviewResult()
+    end if
+end sub
+
+sub showPairingPreviewResult()
+    showPairingPreviewDialog([m.pairingPreviewMessage], ["TEST AGAIN", "CONTINUE STANDALONE"])
+    m.pairingPreviewMessage = invalid
 end sub
 
 sub onPairingPreviewClosed()
-    finishPairingPreview()
+    closePairingPreviewDialog()
+    if m.pairingPreviewTask <> invalid then
+        m.pairingPreviewTask.cancel = true
+        showPairingPreviewDialog(["Removing the test device…"], [])
+    else
+        m.top.leave = true
+    end if
 end sub
 
 sub finishPairingPreview()
@@ -88,6 +146,9 @@ end sub
 
 sub closePairingPreview()
     if m.pairingPreviewTask <> invalid then m.pairingPreviewTask.cancel = true
+    if m.pairingPreviewGuide <> invalid then
+        m.pairingPreviewGuide.callFunc("closeServerPreview")
+    end if
     closePairingPreviewDialog()
 end sub
 

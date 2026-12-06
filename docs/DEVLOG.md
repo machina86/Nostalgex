@@ -3,6 +3,26 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-05 (Resolve the Plex playback address before the Roku preview)
+
+**Changed.** On a fresh Roku sign-in, the shared guide could display airings before the player had a verified Plex address. The preview now runs the same selected-server address check as standalone setup before pairing. A failed check returns to the preview with a Plex connection message.
+
+**Validation.** The BrightScript smoke passed with a fresh server selection, a saved verified address and an unreachable Plex server. Roku guard, include and initialization checks passed. Playback succeeded on the physical Roku, and the server confirmed removal of the temporary credential.
+
+**Next.** Use the server's guide in the web tuner when Server Sync is selected. The Roku preview reads the server's schedule while the web tuner still generates its own.
+
+## 2026-12-05 (Roku shared guide and playback preview)
+
+**Changed.** The pairing preview opens the existing Roku TV guide with a scoped page. The Roku tunes from its selected Plex server using its own sign-in and the current airing's offset. The preview refreshes the page for up to 90 seconds and removes the device on exit. Its credential expires after 150 seconds if the preview is interrupted.
+
+**Validation.** Full `npm test` passed, including 129 pairing HTTP checks. The native TLS run passed 133 checks. The BrightScript smoke covered page adaptation, refresh, foreign Plex sources and credential recovery. Roku guards and includes passed. The updated app installed and launched on a physical Roku with the LAN guide ready. Guide rendering, channel changes and playback still need verification on the TV.
+
+## 2026-12-05 (Shared guide read in the Roku pairing preview)
+
+**Changed.** After pairing and renewal, the Roku preview reads one 30-minute page of the shared guide, reports the airing count and removes the test credential. The guide endpoint can select up to 16 scheduled channels with authorized airings when the device has yet to get the lineup.
+
+**Validation.** Full `npm test` passed, including 75 guide reader checks. The BrightScript smoke covered successful, empty, malformed and unavailable guide responses and credential removal. Roku guards and includes passed. The LAN Docker stack rejected an unauthenticated HTTPS guide request. A physical Roku loaded a page of live Plex airings after pairing and renewal, and the server confirmed removal of the test credential.
+
 ## 2026-12-05 (Direct TV code approval)
 
 **Changed.** Enter a TV code and select **Approve** directly in web Settings. The code card shows a spinner during approval and displays the result beside the code field.
