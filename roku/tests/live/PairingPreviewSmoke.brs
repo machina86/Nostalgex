@@ -65,6 +65,8 @@ sub Main()
     end if
     for each test in [
         { name: "ok", expected: "closed", cleanup: "", saved: true }
+        { name: "cached-guide", expected: "closed", cleanup: "", saved: true }
+        { name: "rolled-window", expected: "closed", cleanup: "", saved: true }
         { name: "cached-server", expected: "closed", cleanup: "", saved: true }
         { name: "resume", expected: "closed", cleanup: "", saved: true }
         { name: "disconnect", expected: "disconnected", cleanup: "revoke", saved: false }
@@ -141,8 +143,15 @@ sub Main()
                 print "PREVIEW FAILED incorrect Plex lookup or duplicate pairing"
                 return
             end if
-            if m.top.airingCount <> 19 or g.previewTest.guideReads <> 3 or m.top.sharedGuide = invalid then
+            expectedReads = 3
+            if test.name = "cached-guide" then expectedReads = 5
+            if test.name = "rolled-window" then expectedReads = 6
+            if m.top.airingCount <> 19 or g.previewTest.guideReads <> expectedReads or m.top.sharedGuide = invalid then
                 print "PREVIEW FAILED guide missing or skipped a page"
+                return
+            end if
+            if test.name = "cached-guide" and m.top.sharedGuide.validUntil <> g.previewTest.renewedGuideUntil then
+                print "PREVIEW FAILED guide expiry was not renewed"
                 return
             end if
             channels = m.top.sharedGuide.channels
@@ -259,19 +268,36 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
         cursor = "17.ccccccccccccccccccccccccccccccccccccccccccc"
         page = { airings: [], serverTimeSec: now, validUntil: now + 11, fromSec: query.fromSec, toSec: query.toSec,
             configRevision: "revision", generation: "generation", nextCursor: invalid }
-        if test.guideReads = 1 then
-            if query.cursor <> invalid then return { code: 422, json: invalid }
+        cacheTag = "ddddddddddddddddddddddddddddddddddddddddddd"
+        rolled = test.name = "rolled-window"
+        if test.name = "cached-guide" or rolled then page.cacheTag = cacheTag
+        if test.guideReads = 1 or (rolled and test.guideReads = 4) then
+            if query.cursor <> invalid or query.ifCacheTag <> invalid then return { code: 422, json: invalid }
+            if rolled and test.guideReads = 4 and query.fromSec <= test.fromSec then return { code: 422, json: invalid }
             test.fromSec = query.fromSec
             page.nextCursor = cursor
             for id = 51 to 67
                 page.airings.Push(fixtureAiring(id, query.fromSec - 30, query.fromSec + 600, sourceId))
             end for
-        else if test.guideReads = 2 then
+        else if test.guideReads = 2 or (rolled and test.guideReads = 5) then
             if query.cursor <> cursor or query.fromSec <> test.fromSec then return { code: 422, json: invalid }
             page.airings.Push(fixtureAiring(51, query.fromSec + 600, query.fromSec + 1200, sourceId))
             laterAiring = fixtureAiring(68, query.fromSec, query.fromSec + 600, sourceId)
             laterAiring.channel.bundle = { id: "later", name: "Later Bundle" }
             page.airings.Push(laterAiring)
+        else if test.name = "cached-guide" and test.guideReads = 3 then
+            if query.ifCacheTag <> cacheTag then return { code: 422, json: invalid }
+            return { code: 503, json: { error: { code: "guide_verification_pending" } } }
+        else if test.name = "cached-guide" and test.guideReads = 4 then
+            if test.top.status <> "guide" then return { code: 422, json: invalid }
+            if query.ifCacheTag <> cacheTag or query.fromSec <> test.fromSec or query.cursor <> invalid then return { code: 422, json: invalid }
+            page.unchanged = true
+            page.Delete("airings")
+            page.Delete("nextCursor")
+            test.renewedGuideUntil = page.validUntil
+        else if rolled and test.guideReads = 3 then
+            if query.ifCacheTag <> cacheTag then return { code: 422, json: invalid }
+            return { code: 503, json: { error: { code: "guide_unavailable" } } }
         else
             test.top.cancel = true
         end if

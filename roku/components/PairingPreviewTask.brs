@@ -289,6 +289,7 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
     renewalAt = 0
     verified = false
     lastExpiry = 0
+    lastGuide = invalid
     clock = CreateObject("roTimespan")
     while not m.top.cancel
         currentSec = CreateObject("roDateTime").AsSeconds()
@@ -307,11 +308,12 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
             end if
         end if
         snapshot = { code: 503 }
-        if verified then snapshot = NxPreviewReadWindow(origin, token, clock)
+        if verified then snapshot = NxPreviewReadWindow(origin, token, clock, lastGuide)
         if m.top.cancel then exit while
         refreshSec = 5
         if snapshot.code = 200 then
             guide = snapshot.guide
+            lastGuide = guide
             lastExpiry = guide.validUntil
             m.top.airingCount = guide.airingCount
             m.top.sharedGuide = guide
@@ -322,12 +324,14 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
         else if snapshot.code = 401 or snapshot.code = 403 then
             renewalAt = 0
             verified = false
+            lastGuide = invalid
             m.top.sharedGuide = {}
             m.top.status = "guide_locked"
-        else if snapshot.code = 422 then
-            return "guide_failed"
-        else if lastExpiry <= CreateObject("roDateTime").AsSeconds() then
-            m.top.status = "guide_waiting"
+        else
+            if snapshot.code = 422 then return "guide_failed"
+            if snapshot.resetWindow = true then lastGuide = invalid
+            if snapshot.code = 429 then refreshSec = 11 + Rnd(5)
+            if lastExpiry <= CreateObject("roDateTime").AsSeconds() then m.top.status = "guide_waiting"
         end if
         refreshAt = clock.TotalMilliseconds() + refreshSec * 1000
         while not m.top.cancel and clock.TotalMilliseconds() < refreshAt
@@ -345,10 +349,19 @@ function NxPreviewDisconnect(origin as String, token as String) as String
     return "disconnected"
 end function
 
-function NxPreviewReadWindow(origin as String, token as String, clock as Object) as Object
+function NxPreviewReadWindow(origin as String, token as String, clock as Object, previous = invalid as Dynamic) as Object
     fromSec = CreateObject("roDateTime").AsSeconds()
     query = { "fromSec": fromSec, "toSec": fromSec + 9000, "allChannels": true }
-    result = { channels: [], bundles: [], enabledBundles: [], validUntil: 0, airingCount: 0 }
+    ' Keep the window stable across polls while its upcoming programs still cover
+    ' the guide. An older backend omits a cache tag and gets the original query.
+    if previous <> invalid and previous.cacheTag <> invalid then
+        if fromSec >= previous.fromSec and fromSec < previous.fromSec + 1800 then
+            query.fromSec = previous.fromSec
+            query.toSec = previous.fromSec + 9000
+            query["ifCacheTag"] = previous.cacheTag
+        end if
+    end if
+    result = { channels: [], bundles: [], enabledBundles: [], validUntil: 0, airingCount: 0, fromSec: query.fromSec }
     channels = {}
     bundles = {}
     cursors = {}
@@ -360,14 +373,35 @@ function NxPreviewReadWindow(origin as String, token as String, clock as Object)
         if result.validUntil > 0 and result.validUntil <= CreateObject("roDateTime").AsSeconds() then return { code: 503 }
         body = FormatJson(query)
         response = NxPreviewRequest(origin, "/api/v1/guide", token, body)
-        if response.code <> 200 then return { code: response.code }
+        if response.code <> 200 then
+            ' A new schedule can drop the old day's window at midnight.
+            if response.code = 503 and query.DoesExist("ifCacheTag") and type(response.json) = "roAssociativeArray" then
+                problem = response.json.error
+                if type(problem) = "roAssociativeArray" and problem.code = "guide_unavailable" then return { code: 503, resetWindow: true }
+            end if
+            return { code: response.code }
+        end if
         page = response.json
         if type(page) <> "roAssociativeArray" then return { code: 422 }
         if page.fromSec <> query.fromSec or page.toSec <> query.toSec then return { code: 422 }
+        if page.unchanged = true then
+            if not query.DoesExist("ifCacheTag") then return { code: 422 }
+            if page.cacheTag <> previous.cacheTag or page.generation <> previous.generation or page.configRevision <> previous.revision then return { code: 422 }
+            if not NxSharedGuideValidity(page) then return { code: 422 }
+            if page.validUntil <= CreateObject("roDateTime").AsSeconds() then return { code: 503 }
+            previous.validUntil = page.validUntil
+            return { code: 200, guide: previous }
+        end if
         if generation = "" then
             generation = NxToStr(page.generation)
             revision = NxToStr(page.configRevision)
             if generation = "" or revision = "" then return { code: 422 }
+            if page.cacheTag <> invalid then
+                if not CreateObject("roRegex", "^[A-Za-z0-9_-]{43}$", "").IsMatch(NxToStr(page.cacheTag)) then return { code: 422 }
+                result.cacheTag = page.cacheTag
+                result.generation = generation
+                result.revision = revision
+            end if
         else if page.generation <> generation or page.configRevision <> revision then
             return { code: 409 }
         end if
@@ -381,6 +415,7 @@ function NxPreviewReadWindow(origin as String, token as String, clock as Object)
         if not CreateObject("roRegex", "^[1-9][0-9]{0,5}[.][A-Za-z0-9_-]{43}$", "").IsMatch(cursor) then return { code: 422 }
         if cursors.DoesExist(cursor) then return { code: 422 }
         cursors[cursor] = true
+        query.Delete("ifCacheTag")
         query["cursor"] = cursor
     end while
 end function

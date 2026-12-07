@@ -51,9 +51,11 @@
         if (!session || (!body?.cursor && performance.now() >= expiresAt)) {
           if (checkLan) {
             // The same endpoint checks ingress before it asks for Plex proof.
-            const missing = await viewerRequest('guide-session', undefined, undefined, signal).catch(error => error);
-            if (missing.status !== 401 || missing.code !== 'browser_plex_access_required') {
-              throw Object.assign(new Error('LAN HTTP guide access is unavailable'), { status: missing.status || 403 });
+            try {
+              await viewerRequest('guide-session', undefined, undefined, signal);
+              throw new Error('Unexpected LAN HTTP guide probe response');
+            } catch (error) {
+              if (error.status !== 401 || error.code !== 'browser_plex_access_required') throw error;
             }
           }
           session = await viewerRequest('guide-session', accountToken, {}, signal);

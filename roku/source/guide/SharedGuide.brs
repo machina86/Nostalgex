@@ -2,10 +2,14 @@
 
 ' Adapt the server's scoped page to GuideView without accepting provider
 ' addresses or credentials from the guide. The selected Plex server is local.
+function NxSharedGuideValidity(page as Object) as Boolean
+    if not NxIsNumber(page.validUntil) or not NxIsNumber(page.serverTimeSec) then return false
+    return page.validUntil > page.serverTimeSec and page.validUntil <= page.serverTimeSec + 60
+end function
+
 function NxSharedGuide(page as Dynamic, sourceId as String, serverIndex as Integer, result as Object, channels as Object, bundles as Object) as Boolean
     if type(page) <> "roAssociativeArray" then return false
-    if not NxIsNumber(page.validUntil) or not NxIsNumber(page.serverTimeSec) then return false
-    if page.validUntil <= page.serverTimeSec or page.validUntil > page.serverTimeSec + 60 then return false
+    if not NxSharedGuideValidity(page) then return false
     if type(page.airings) <> "roArray" then return false
     if page.airings.Count() > 48 or serverIndex < 0 then return false
     keyPattern = CreateObject("roRegex", "^[0-9]{1,24}$", "")

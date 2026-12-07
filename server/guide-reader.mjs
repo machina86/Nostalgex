@@ -45,7 +45,7 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
       if (!libraries.length) return null;
       return { id: device.id, scope: device, validUntil: device.grantValidUntil,
         sources: [[device.grant.providerServerId, { kind: device.grant.providerKind, libraries }]] };
-    });
+    }, scopeEpoch => credentials.getScopedDevice(secret)?.scopeEpoch === scopeEpoch);
   }
   readGuide.forAdministrator = (actor, query) => {
     if (actor?.role !== 'admin' || !actor.isCurrent()) fail('guide_access_required');
@@ -55,7 +55,7 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
       return { id: administratorCursors.get(actor.binding), scope: verified.scopeEpoch, validUntil: verified.verifiedUntil,
         sources: verified.consent.sources.map(({ grant }) =>
           [grant.providerServerId, { kind: grant.providerKind, libraries: grant.libraryIds }]) };
-    }, true);
+    }, () => actor.isCurrent(), true);
   };
   readGuide.forBrowser = (actor, query) => read(query, verified => {
     if (!actor.isCurrent() || verified?.scopeEpoch !== actor.scopeEpoch ||
@@ -63,11 +63,11 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
     return { id: actor.id, scope: verified.scopeEpoch, validUntil: actor.expiresAt,
       sources: verified.consent.sources.map(({ grant }) =>
         [grant.providerServerId, { kind: grant.providerKind, libraries: grant.libraryIds }]) };
-  }, true);
+  }, scopeEpoch => actor.isCurrent() && actor.scopeEpoch === scopeEpoch, true);
   return readGuide;
 
-  async function read(query, accessFor, browseByDefault = false) {
-    const { fromSec, toSec, channelIds, allChannels, cursor } = query ?? {};
+  async function read(query, accessFor, canWaitForVerification, browseByDefault = false) {
+    const { fromSec, toSec, channelIds, allChannels, cursor, ifCacheTag } = query ?? {};
     const selectChannels = channelIds === undefined;
     const browseLineup = selectChannels && (browseByDefault || allChannels === true);
     if (!positiveInt(fromSec) || !positiveInt(toSec) || fromSec >= toSec ||
@@ -75,18 +75,47 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
         (allChannels !== undefined && (typeof allChannels !== 'boolean' || !selectChannels)) ||
         (!selectChannels && (!Array.isArray(channelIds) || !channelIds.length || channelIds.length > maxChannels ||
           ![...channelIds].every(positiveInt) || new Set(channelIds).size !== channelIds.length)) ||
-        (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,5}\.[\w-]{43}$/.test(cursor)))) fail('invalid_guide_window');
-    const access = accessFor(canonical.getVerifiedLineup());
-    if (!access) fail('guide_access_required');
+        (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,5}\.[\w-]{43}$/.test(cursor))) ||
+        (ifCacheTag !== undefined && (cursor !== undefined || typeof ifCacheTag !== 'string' || !/^[\w-]{43}$/.test(ifCacheTag)))) {
+      fail('invalid_guide_window');
+    }
+    function currentAccess() {
+      const current = canonical.getVerifiedLineup();
+      if (!current) {
+        const status = canonical.status();
+        // Maintenance temporarily withholds verification for published lineups.
+        // A caller with current authorization for that scope can retry, but
+        // cannot receive any guide data or extend its existing expiry yet.
+        if (status.state === 'published' && canWaitForVerification(status.scopeEpoch)) fail('guide_verification_pending');
+        fail('guide_access_required');
+      }
+      const access = accessFor(current);
+      if (!access) fail('guide_access_required');
+      return { current, access };
+    }
+    const { access } = currentAccess();
     const sources = new Map(access.sources);
     const window = channelSchedule.openWindow(fromSec, toSec);
     if (!window) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
-    if (reading) fail('guide_busy');
-
     const channelSet = selectChannels ? null : new Set([...channelIds].sort((a, b) => a - b));
     const cursorContext = JSON.stringify([window.generation, window.scope, access.id, access.scope, access.sources, fromSec, toSec,
       channelSet ? [...channelSet] : null, browseLineup]);
     const signature = position => createHmac('sha256', cursorKey).update(cursorContext).update('.' + position).digest('base64url');
+    const cacheTag = signature('snapshot');
+    function metadata() {
+      const { current, access: verifiedAccess } = currentAccess();
+      if (!isDeepStrictEqual(verifiedAccess, access)) fail('guide_access_required');
+      if (!window.isCurrent()) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
+      const serverTimeSec = Math.floor(now() / 1000);
+      const validUntil = Math.min(serverTimeSec + 60, current.verifiedUntil, access.validUntil, window.validUntil);
+      if (!(validUntil > serverTimeSec)) fail('guide_unavailable');
+      return { configRevision: window.scope.configRevision, generation: window.generation,
+        fromSec, toSec, serverTimeSec, validUntil, cacheTag };
+    }
+    // The tag is scoped to the authenticated reader and exact guide window.
+    // Renewing its validity only needs the current schedule and access checks.
+    if (ifCacheTag === cacheTag) return { ...metadata(), unchanged: true };
+    if (reading) fail('guide_busy');
     let skip = 0;
     if (cursor) {
       const [position, digest] = cursor.split('.');
@@ -128,17 +157,8 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
         if ([...items.values()].some(item => !item)) fail('guide_unavailable');
       }
 
-      const current = canonical.getVerifiedLineup();
-      if (!isDeepStrictEqual(accessFor(current), access)) {
-        fail('guide_access_required');
-      }
-      if (!window.isCurrent()) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
-      const serverTimeSec = Math.floor(now() / 1000);
-      const validUntil = Math.min(serverTimeSec + 60, current.verifiedUntil, access.validUntil, window.validUntil);
-      if (!(validUntil > serverTimeSec)) fail('guide_unavailable');
       const next = skip + blocks.length;
-      const page = { configRevision: window.scope.configRevision, generation: window.generation,
-        fromSec, toSec, serverTimeSec, validUntil, nextCursor: more ? next + '.' + signature(next) : null,
+      const page = { ...metadata(), nextCursor: more ? next + '.' + signature(next) : null,
         airings: blocks.map(({ ratingKey, ...block }) => ({ ...block, ...items.get(ratingKey) })) };
       if (Buffer.byteLength(JSON.stringify(page)) > maxPageBytes) fail('guide_unavailable');
       return page;

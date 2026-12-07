@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Reduce shared-guide polling work)
+
+**Found.** The browser and Roku fetched every page of the guide on each poll. Each page could scan the media index. A fixture also reproduced the authorization error for a current pairing while Plex verification was temporarily withheld.
+
+**Changed.** An unchanged guide window now takes one authenticated request and zero index scans. The server returns a retryable response while verifying access for a current reader. Browsers keep the valid guide visible during brief delays and retry throttled lineup edits. Roku refreshes the guide expiry without rebuilding its view when the window is unchanged.
+
+**Validation.** The guide reader passed 137 checks, and Chromium and Firefox passed 147 Settings checks each. The self-hosted build, repository test suite and targeted Roku interpreter tests passed.
+
+**Half-done.** The original transient request status and physical Roku playback after deploying this fix remain unverified.
+
 ## 2026-12-06 (Ask Plex for a playback decision before starting web streams)
 
 **Found.** The operator confirmed a phone lineup edit reached the Roku and the desktop tuner. The desktop tuner later showed a Plex HTTP 400 while starting video. A fixture that requires a decision for each Plex transcode session reproduced the refusal on both an initial tune and a retune.

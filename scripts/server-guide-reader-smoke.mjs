@@ -111,6 +111,14 @@ try {
     ratingKey: '1', metadataPath: '/library/metadata/1' });
   equal(page.validUntil, page.serverTimeSec + 60);
   equal(page.configRevision, scope.configRevision);
+  const initialScans = scans;
+  const unchanged = await guide(first.token, { ...dense, ifCacheTag: page.cacheTag });
+  equal(unchanged, { configRevision: page.configRevision, generation: page.generation, fromSec: page.fromSec,
+    toSec: page.toSec, serverTimeSec: page.serverTimeSec, validUntil: page.validUntil, cacheTag: page.cacheTag, unchanged: true });
+  equal(scans, initialScans);
+  equal((await guide(second.token, { ...dense, ifCacheTag: page.cacheTag })).unchanged, undefined);
+  equal((await guide(first.token, { ...dense, toSec: dense.toSec + 1, ifCacheTag: page.cacheTag })).unchanged, undefined);
+  await rejects(() => guide(first.token, { ...dense, cursor: page.nextCursor, ifCacheTag: page.cacheTag }), 'invalid_guide_window');
   equal(JSON.stringify(page).match(/secret|https:|Restricted Short|Other Server Short|fixture-principal/), null);
   const remaining = await guide(first.token, { ...dense, cursor: page.nextCursor });
   equal(remaining.nextCursor, null);
@@ -177,10 +185,14 @@ try {
   }
   await duringRead(second.token, async () => {
     await rejects(() => guide(first.token, dense), 'guide_busy');
+    equal((await guide(first.token, { ...dense, ifCacheTag: page.cacheTag })).unchanged, true);
     await store.revokeDevice(admin, second.deviceId);
   }, 'guide_access_required');
   await rejects(() => guide(second.token, dense), 'guide_access_required');
-  await duringRead(first.token, () => { confirmed = false; }, 'guide_access_required');
+  await duringRead(first.token, () => { confirmed = false; }, 'guide_verification_pending');
+  await rejects(() => guide(first.token, { ...dense, ifCacheTag: page.cacheTag }), 'guide_verification_pending');
+  await rejects(() => guide(old.token, dense), 'guide_access_required');
+  await rejects(() => guide(second.token, dense), 'guide_access_required');
   confirmed = true;
   await duringRead(first.token, async () => { indexTime += 86400000; await index.update(); }, 'guide_unavailable');
   await rejects(() => guide(first.token, dense), 'guide_unavailable');
@@ -188,6 +200,7 @@ try {
   await rejects(() => guide(first.token, { ...dense, cursor: page.nextCursor }), 'guide_cursor_stale');
   const replacement = await guide(first.token, dense);
   equal(replacement.generation === page.generation, false);
+  equal((await guide(first.token, { ...dense, ifCacheTag: page.cacheTag })).cacheTag, replacement.cacheTag);
 
   let handle;
   server = createServer((request, response) => handle(request, response));
@@ -260,10 +273,19 @@ try {
   equal(web.status, 200);
   equal(web.headers.get('cache-control'), 'no-store');
   equal(roku.airings.length > 0, true);
-  equal(await web.json(), roku);
+  const { cacheTag: webTag, ...webGuide } = await web.json();
+  const { cacheTag: rokuTag, ...rokuGuide } = roku;
+  equal(webTag === rokuTag, false);
+  equal(webGuide, rokuGuide);
   const ownerGuide = await readViewer(viewer.token, sameChannel);
   equal(ownerGuide.status, 200);
-  equal((await ownerGuide.json()).airings, roku.airings);
+  const ownerPage = await ownerGuide.json();
+  equal(ownerPage.airings, roku.airings);
+  const beforePoll = scans;
+  const poll = await readViewer(viewer.token, { ...sameChannel, ifCacheTag: ownerPage.cacheTag });
+  equal(poll.status, 200);
+  equal((await poll.json()).unchanged, true);
+  equal(scans, beforePoll);
   handle = mountGuide(createBrowserGuideSessions(viewerOptions));
   equal((await readViewer(viewer.token, sameChannel)).status, 401);
   const reconnected = await (await connectViewer('fixture-owner')).json();
@@ -277,8 +299,10 @@ try {
   equal((await ask(null, { ...dense, cursor: widerWeb.nextCursor }, { ...adminPath, headers: { Origin: origin,
     Cookie: 'nostalgex_admin=' + anotherBrowser.sessionToken, 'X-Nostalgex-CSRF': anotherBrowser.csrfToken } })).status, 409);
   confirmed = false;
-  equal((await readViewer(reconnected.token, sameChannel)).status, 403);
-  equal((await browserRead(dense)).status, 403);
+  const pending = await readViewer(reconnected.token, sameChannel);
+  equal(pending.status, 503);
+  equal(await pending.json(), { error: { code: 'guide_verification_pending' } });
+  equal((await browserRead(dense)).status, 503);
   confirmed = true;
   sessions.logout({ ...browser, origin, encrypted: false });
   equal((await browserRead(dense)).status, 401);

@@ -8,9 +8,9 @@ const route = '/api/v1/guide';
 const adminRoute = '/api/v1/admin/guide';
 const browserRoute = '/api/v1/browser/guide';
 const browserSessionRoute = '/api/v1/browser/guide-session';
-const queryFields = new Set(['fromSec', 'toSec', 'channelIds', 'allChannels', 'cursor']);
+const queryFields = new Set(['fromSec', 'toSec', 'channelIds', 'allChannels', 'cursor', 'ifCacheTag']);
 const guideStatus = new Map([['invalid_guide_window', 400], ['guide_access_required', 403], ['guide_cursor_stale', 409],
-  ['guide_busy', 503], ['guide_unavailable', 503]]);
+  ['guide_busy', 503], ['guide_unavailable', 503], ['guide_verification_pending', 503]]);
 
 export function createGuideHandler({ ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions }) {
   const authorizeAdmin = sessions && createAdminRequestAuthorizer({ ingress, sessions });

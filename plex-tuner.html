@@ -6829,33 +6829,25 @@
     if (state.loading || !read || state !== sharedTuner) return;
     clearTimeout(state.refreshTimer);
     state.loading = true;
-    state.message = state.snapshot ? '' : 'Loading the shared TV guide…';
+    if (!state.snapshot) state.message = 'Loading the shared TV guide…';
     showSharedGuideStatus();
     const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(40000)]);
-    let delay = 5000;
+    let delay = 4000 + Math.random() * 2000;
     try {
-      const snapshot = await NostalgexSharedGuide.readWindow(read, signal);
+      const snapshot = await NostalgexSharedGuide.readWindow(read, signal, state.snapshot);
       if (state !== sharedTuner) return;
       if (snapshot.revision !== state.view?.configRevision && !state.saving) {
         const view = await read('lineup/current', signal);
         if (state !== sharedTuner) return;
         if (view.configRevision === snapshot.revision) showSharedGuide(view, read, false, false, read === state.viewer);
       }
-      const focused = getEnabledChannels()[guideFocusIndex]?.id;
-      snapshot.channels.forEach(channel => {
-        channel.color = channel.colorHex = CHANNELS.find(ch => ch.id === channel.id)?.colorHex || '#00D4FF';
-        buildChannelSchedule(channel, snapshot.nowSec());
-      });
       const previous = state.snapshot?.channels;
+      const focused = getEnabledChannels()[guideFocusIndex]?.id;
       state.snapshot = snapshot;
       if (state.view?.configRevision !== state.editRevision && !state.saving) void loadPublishedEditor(state);
-      if (configVisible && configTab === 'bundles' &&
-          (previous?.length !== snapshot.channels.length || previous.some((channel, i) => channel.id !== snapshot.channels[i].id))) {
-        renderBundleList();
-      }
       state.message = snapshot.channels.length ? '' : 'No programs in the shared guide window.';
       const remaining = snapshot.expiresAt - performance.now();
-      delay = Math.max(1000, Math.min(25000, remaining / 2));
+      delay = Math.max(1000, Math.min(22000 + Math.random() * 3000, remaining / 2));
       clearTimeout(state.expiryTimer);
       state.expiryTimer = setTimeout(() => {
         if (state !== sharedTuner) return;
@@ -6863,6 +6855,15 @@
         state.message = 'The shared guide expired. Waiting for the server…';
         showSharedGuideStatus();
       }, remaining);
+      if (previous === snapshot.channels) return;
+      snapshot.channels.forEach(channel => {
+        channel.color = channel.colorHex = CHANNELS.find(ch => ch.id === channel.id)?.colorHex || '#00D4FF';
+        buildChannelSchedule(channel, snapshot.nowSec());
+      });
+      if (configVisible && configTab === 'bundles' &&
+          (previous?.length !== snapshot.channels.length || previous.some((channel, i) => channel.id !== snapshot.channels[i].id))) {
+        renderBundleList();
+      }
       guideFocusIndex = Math.max(0, snapshot.channels.findIndex(ch => ch.id === focused));
       if (!tunerChannel(currentChannel)) {
         const channel = tunerChannel(state.preferredChannel) || snapshot.channels.find(ch => ch.schedule.length) || snapshot.channels[0];
@@ -6898,7 +6899,9 @@
             return;
           }
         }
-        state.message = state.snapshot ? 'Waiting for the updated shared guide…' : 'Shared guide unavailable. Retrying…';
+        if (error.status === 429) delay = 12000 + Math.random() * 4000;
+        if (!state.snapshot) state.message = 'Shared guide unavailable. Retrying…';
+        else if (error.code === 'guide_unavailable') state.message = 'Waiting for the updated shared guide…';
       }
     } finally {
       state.loading = false;
@@ -6955,7 +6958,13 @@
       if (updated.configRevision !== configRevision) void refreshSharedGuide(state);
     } catch (error) {
       if (state !== sharedTuner || edit !== state.editVersion) return;
-      if ((error.code === 'browser_lineup_verification_required' || error.code === 'guide_unavailable') && state.editRetries < 5) {
+      if (error.status === 429) {
+        state.editRetries++;
+        state.editBlocked = state.editRetries > 4;
+        retryDelay = 15000 + Math.random() * 3000;
+        state.editMessage = state.editBlocked ? 'Server Sync is still busy. Reload the guide, then apply your changes again.' :
+          'Server Sync is busy. Retrying your lineup changes…';
+      } else if ((error.code === 'browser_lineup_verification_required' || error.code === 'guide_unavailable') && state.editRetries < 5) {
         state.editRetries++;
         retryDelay = 2000;
         state.editMessage = 'Waiting for the server to verify Plex access…';

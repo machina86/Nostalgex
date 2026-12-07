@@ -25,6 +25,7 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
   let approvalPolls = 0, verificationAttempts = 0;
   let viewerToken, editorToken;
+  let guideFailure, rateLimitEdit = false;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
     configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444',
     updatedRevision: '55555555-5555-4555-8555-555555555555' };
@@ -36,8 +37,11 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     const title = body.cursor ? 'The next program' : 'Live <Fixture>';
     const revised = saved.configRevision === ids.updatedRevision;
     const startSec = body.cursor ? now + 600 : now - 30;
-    return { ...body, configRevision: saved.configRevision, generation: saved.configRevision,
-      serverTimeSec: now, validUntil: now + 60, nextCursor: body.cursor ? null : 'fixture-cursor',
+    const cacheTag = (revised ? 'b' : 'a').repeat(43);
+    const metadata = { fromSec: body.fromSec, toSec: body.toSec, configRevision: saved.configRevision,
+      generation: saved.configRevision, cacheTag, serverTimeSec: now, validUntil: now + 60 };
+    if (body.ifCacheTag === cacheTag) return { ...metadata, unchanged: true };
+    return { ...metadata, nextCursor: body.cursor ? null : 'fixture-cursor',
       airings: [{ title: revised && !body.cursor ? 'Updated program' : title,
         channel: { id: guideChannelId, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
         type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }] };
@@ -79,11 +83,16 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
         return reply(200, { view: saved, token: viewerToken, editorToken });
       }
       if (path === 'guide' && viewerToken && headers.authorization === 'Bearer ' + viewerToken) {
+        if (guideFailure) return reply(503, fail(guideFailure));
         return reply(200, guidePage(body));
       }
       if (editorToken && headers.authorization === 'Bearer ' + editorToken) {
         if (path === 'lineup/editor' && publishedDraft) return reply(200, { ...saved, draft: publishedDraft });
         if (path === 'lineup/update' && saved.state === 'published') {
+          if (rateLimitEdit) {
+            rateLimitEdit = false;
+            return reply(429, fail('too_many_attempts'));
+          }
           if (body.configRevision !== saved.configRevision || body.scopeEpoch !== saved.scopeEpoch) return reply(409, fail('lineup_revision_conflict'));
           saved = { ...saved, configRevision: ids.updatedRevision };
           return reply(200, saved);
@@ -200,6 +209,8 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     ids,
     indexReady: () => { indexFailed = false; },
     failApproval: (status, code) => { approvalFailure = { status, code }; },
+    failGuide: code => { guideFailure = code; },
+    limitNextEdit: () => { rateLimitEdit = true; },
     expireViewer: () => { viewerToken = editorToken = undefined; },
     expireSession: () => { authenticated = false; }, holdApproval(wait, entered) { pauseApproval = wait; approvalEntered = entered; } };
 }
@@ -557,6 +568,21 @@ try {
   await viewer.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
   await viewer.page.locator('#grid-body').getByText('The next program', { exact: true }).waitFor({ state: 'attached' });
   equal(await viewer.page.getByRole('button', { name: 'Open Server Sync Settings' }).count(), 0);
+  const beforeRefresh = viewer.paths.filter(row => row.path === 'guide').length;
+  equal(await viewer.page.evaluate(async () => {
+    const { channels, expiresAt } = sharedTuner.snapshot;
+    await refreshSharedGuide(sharedTuner);
+    return sharedTuner.snapshot.channels === channels && sharedTuner.snapshot.expiresAt > expiresAt;
+  }), true);
+  equal(viewer.paths.filter(row => row.path === 'guide').slice(beforeRefresh).map(row => row.body.ifCacheTag), ['a'.repeat(43)]);
+  for (const code of ['guide_busy', 'guide_verification_pending', 'guide_unavailable']) {
+    viewer.failGuide(code);
+    await viewer.page.evaluate(() => refreshSharedGuide(sharedTuner));
+    equal(await viewer.page.locator('#guide-source').textContent(),
+      code === 'guide_unavailable' ? 'Waiting for the updated shared guide…' : 'Shared TV guide');
+    equal(await viewer.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).count(), 1);
+  }
+  viewer.failGuide(undefined);
   viewer.expireViewer();
   await viewer.page.evaluate(() => refreshSharedGuide(sharedTuner));
   equal(viewer.paths.filter(row => row.path === 'guide-session').map(row => row.headers.authorization),
@@ -584,12 +610,19 @@ try {
   equal(displays.missing, '');
   await viewer.page.waitForFunction(revision => sharedTuner.editRevision === revision, viewer.ids.configRevision);
   viewer.expireViewer();
+  viewer.limitNextEdit();
   await viewer.page.evaluate(snapshot => {
     capturePlexLineupDraft = async () => ({ ...snapshot, lineup: { ...snapshot.lineup, schedule: {
       ...snapshot.lineup.schedule, watershed: watershedOn(),
     } } });
     toggleWatershed();
   }, publishedDraft);
+  await viewer.page.getByText('Server Sync is busy. Retrying your lineup changes…').first().waitFor();
+  equal(await viewer.page.evaluate(() => Boolean(sharedTuner.editTimer) && !sharedTuner.editBlocked), true);
+  await viewer.page.evaluate(() => {
+    clearTimeout(sharedTuner.editTimer);
+    return publishSharedLineupEdit(sharedTuner);
+  });
   await viewer.page.locator('#grid-body').getByText('Updated program', { exact: true }).waitFor({ state: 'attached' });
   const editorRequests = viewer.paths.filter(row => ['lineup/editor', 'lineup/update'].includes(row.path));
   equal(editorRequests.every(row => row.headers.authorization?.startsWith('Bearer nx_editor_') &&

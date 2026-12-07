@@ -2,19 +2,29 @@
 (function (global) {
   'use strict';
 
-  async function readWindow(read, signal, clock = Date.now, elapsed = () => performance.now()) {
+  async function readWindow(read, signal, previous, clock = Date.now, elapsed = () => performance.now()) {
     const fromSec = Math.floor(clock() / 1800000) * 1800;
     const window = { fromSec, toSec: fromSec + 10800 };
     const channels = new Map(), cursors = new Set();
-    let cursor, generation, revision, serverSec, receivedAt, expiresAt = Infinity;
+    const ifCacheTag = previous?.fromSec === window.fromSec ? previous.cacheTag : undefined;
+    let cursor, generation, revision, cacheTag, serverSec, receivedAt, expiresAt = Infinity;
     for (let index = 0; index < 64; index++) {
       const started = elapsed();
-      const page = await read('guide', signal, cursor ? { ...window, cursor } : window);
+      const page = await read('guide', signal, cursor ? { ...window, cursor } : { ...window, ifCacheTag });
       const ttl = page.validUntil - page.serverTimeSec;
       if (page.fromSec !== window.fromSec || page.toSec !== window.toSec || !Number.isSafeInteger(ttl) ||
           ttl < 1 || ttl > 60 || !Number.isSafeInteger(page.serverTimeSec) || typeof page.generation !== 'string' ||
-          typeof page.configRevision !== 'string' || !Array.isArray(page.airings) || page.airings.length > 48 ||
+          typeof page.configRevision !== 'string' || (page.cacheTag !== undefined && !/^[\w-]{43}$/.test(page.cacheTag)) ||
           (index > 0 && (page.generation !== generation || page.configRevision !== revision))) throw new Error('Invalid shared guide page');
+      if (page.unchanged === true) {
+        const until = started + ttl * 1000;
+        const received = elapsed();
+        if (index !== 0 || !ifCacheTag || page.cacheTag !== ifCacheTag || page.generation !== previous.generation ||
+            page.configRevision !== previous.revision || received >= until) throw new Error('Invalid shared guide cache reply');
+        return { ...previous, expiresAt: until, nowSec: () => page.serverTimeSec + (elapsed() - received) / 1000 };
+      }
+      if (!Array.isArray(page.airings) || page.airings.length > 48) throw new Error('Invalid shared guide page');
+      if (index === 0) cacheTag = page.cacheTag;
       generation = page.generation;
       revision = page.configRevision;
       serverSec = page.serverTimeSec;
@@ -40,7 +50,8 @@
       cursor = page.nextCursor;
       if (cursor === null) {
         if (elapsed() >= expiresAt) throw new Error('Shared guide expired while loading');
-        return { channels: [...channels.values()], revision, expiresAt, nowSec: () => serverSec + (elapsed() - receivedAt) / 1000 };
+        return { channels: [...channels.values()], revision, generation, cacheTag, fromSec, expiresAt,
+          nowSec: () => serverSec + (elapsed() - receivedAt) / 1000 };
       }
       if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) throw new Error('Invalid shared guide cursor');
       cursors.add(cursor);

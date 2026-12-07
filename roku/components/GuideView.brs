@@ -11,6 +11,7 @@
 
 sub init()
     m.seeded = false
+    m.sharedGuideCacheTag = invalid
     ' The loading pattern (source/guide/LoadState.brs).
     m.changing = false
     m.switching = false
@@ -252,8 +253,10 @@ sub onGuide()
     previous = m.channels
     if m.top.serverPreview then
         shared = m.top.guide
-        m.channels = shared.channels
         m.sharedGuideValidUntil = shared.validUntil
+        if shared.cacheTag <> invalid and shared.cacheTag = m.sharedGuideCacheTag then return
+        m.sharedGuideCacheTag = shared.cacheTag
+        m.channels = shared.channels
     else
         m.channels = withWeather(m.top.guide.channels)
     end if
