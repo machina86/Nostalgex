@@ -46,7 +46,7 @@ eq("probe: a browser that throws says no", throwing("hevc"), false);
 
 // The page uses it for Plex: the container, the codecs and then the rest.
 const html = readFileSync(new URL("../plex-tuner.html", import.meta.url), "utf8");
-eq("a Plex 400 is explained by the server's own decision before it is blamed (#324), and nothing pre-blocks a file", /async function plexRefusalReason/.test(html) && /DoVi \(Profile 5\)/.test(html) && !/plexStreams\.doviProfile/.test(html) && /kind: 'dolbyVision5'/.test(html), true);
+eq('Plex uses its startup decision to explain a profile 5 refusal without pre-blocking the file (#324)', html.includes('plexDecisionReason = await preparePlexTranscode') && html.includes('DoVi \\(Profile 5\\)') && !/plexStreams\.doviProfile/.test(html) && /kind: 'dolbyVision5'/.test(html), true);
 eq("the page loads the module", html.includes('<script src="scripts/nostalgex-direct-play.js"></script>'), true);
 eq("the Plex path asks the codecs unless they are unknown", /canDirectPlay = !item\._forceTranscode && item\.partKey && \['mp4', 'webm', 'mov'\]\.includes\(item\.container\)\s*&& NostalgexDirectPlay\.codecsOK\(item, directPlayProbe\) !== false/.test(html), true);
 

@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-06 (Ask Plex for a playback decision before starting web streams)
+
+**Found.** The operator confirmed a phone lineup edit reached the Roku and the desktop tuner. The desktop tuner later showed a Plex HTTP 400 while starting video. A fixture that requires a decision for each Plex transcode session reproduced the refusal on both an initial tune and a retune.
+
+**Changed.** The web tuner requests a Plex decision with the same session, offset and stream options as the manifest. Each decision has a five-second deadline and is cancelled if the channel changes. The existing fallback still requests the manifest if Plex gives no decision. A returned profile 5 refusal can still explain the playback error.
+
 ## 2026-12-06 (Scan to approve a Roku)
 
 **Changed.** Roku pairing displays a QR alongside the manual TV code. The link opens the self-hosted Server Sync settings on the phone and fills the approval field after Plex sign-in. The owner still selects **Approve TV**. The same pairing endpoints handle HTTP and HTTPS as before.

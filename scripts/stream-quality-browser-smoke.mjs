@@ -49,7 +49,7 @@ const plexFilm = (n, container, kbps) => ({
 const dv5Keys = new Set();   // files this Plex refuses to convert: Dolby Vision profile 5 (start.m3u8 answers 400, /decision says why)
 const otherRefusalKeys = new Set();   // files whose start.m3u8 answers 400 and whose /decision gives a reason that is not profile 5
 const hangKeys = new Set();           // files whose start.m3u8 answers 400 and whose /decision never answers
-const hungDecisions = [];             // { res, closedAt }: the /decision requests held open, so the smoke can see when the page gave up on them
+const hungDecisions = [];             // Record how long the page allows each pending /decision.
 const plexFilms = [plexFilm(1, "mkv", 8000), plexFilm(2, "mp4", 20000), plexFilm(3, "mp4", 3000), plexFilm(4, "mkv", 8000), plexFilm(5, "mkv", 8000), plexFilm(6, "mkv", 8000)];
 
 function readBody(req) {
@@ -79,7 +79,7 @@ const plex = http.createServer(async (req, res) => {
   if (path === "/video/:/transcode/universal/decision") {
     const k = /\/library\/metadata\/(\d+)/.exec(new URL(req.url, "http://x").searchParams.get("path") || "");
     const refused = k && dv5Keys.has(k[1]);
-    if (k && hangKeys.has(k[1])) { const held = { res, closedAt: 0 }; hungDecisions.push(held); req.on("close", () => { held.closedAt = Date.now(); }); return; }
+    if (k && hangKeys.has(k[1])) { const held = { res, startedAt: Date.now(), closedAt: 0 }; hungDecisions.push(held); req.on("close", () => { held.closedAt = Date.now(); }); return; }
     res.writeHead(200, { "Content-Type": "application/json" });
     if (k && otherRefusalKeys.has(k[1])) return res.end(JSON.stringify({ MediaContainer: { generalDecisionCode: 2000, generalDecisionText: "Neither direct play nor conversion is available.", transcodeDecisionCode: 2001, transcodeDecisionText: "Not enough bandwidth to convert this file." } }));
     return res.end(JSON.stringify({ MediaContainer: refused
@@ -260,13 +260,17 @@ const startReal = async (key, patch = {}) => {
 };
 let dv = await startReal("104");   // an MKV, always the server's transcoder
 check("plex #324: a profile 5 file gets a 400 from the server's transcoder", dv.reqs.some((r) => /\/transcode\/universal\/start\.m3u8/.test(r.url)), dv.reqs.map((r) => r.url.slice(0, 70)).join(" | "));
-check("plex #324: the page then asks the server why (/decision)", dv.reqs.some((r) => /\/transcode\/universal\/decision/.test(r.url)));
+check("plex #324: the page asks for the decision before the manifest", dv.reqs.findIndex(r => r.url.includes('/universal/decision')) >= 0 &&
+  dv.reqs.findIndex(r => r.url.includes('/universal/decision')) < dv.reqs.findIndex(r => r.url.includes('/universal/start.m3u8')));
 check("plex #324: and shows the Dolby Vision card, not the server-blaming one", dv.card.visible && /Dolby Vision profile 5/.test(dv.card.text) && /The Nostalgex app on a TV or box that plays Dolby Vision can\./.test(dv.card.text) && !/answered HTTP/.test(dv.card.text), dv.card.text);
 check("plex #324: one stream request, no retry at a smaller size", dv.reqs.filter((r) => /\/transcode\/universal\/start\.m3u8/.test(r.url)).length === 1, String(dv.reqs.filter((r) => /start\.m3u8/.test(r.url)).length));
 dv = await startReal("102");   // an MP4 holding H.264 and AAC: it direct plays, nothing is asked of the transcoder
 check("plex #324: a profile 5 MP4 that direct plays still direct plays first (the mock 404s the file, and the page's own recovery then goes to the server)", plexDirect(dv.reqs) && !plexTranscode(dv.reqs), dv.reqs.map((r) => r.url.slice(0, 70)).join(" | "));
 dv = await startReal("105");   // profile 8: the server converts it
-check("plex #324: a profile 8 file streams", dv.reqs.some((r) => /\/transcode\/universal\/start\.m3u8/.test(r.url)) && !dv.reqs.some((r) => /\/decision/.test(r.url)) && !/Dolby Vision profile 5/.test(dv.card.text), dv.reqs.map((r) => r.url.slice(0, 70)).join(" | "));
+const decisionAndStart = dv.reqs.filter(r => /\/universal\/(decision|start\.m3u8)\?/.test(r.url)).map(r => new URL(r.url, 'http://fixture'));
+check("plex #324: a profile 8 file streams with a matching decision", decisionAndStart.length === 2 &&
+  decisionAndStart[0].pathname.endsWith('/decision') && decisionAndStart[1].pathname.endsWith('/start.m3u8') &&
+  decisionAndStart[0].search === decisionAndStart[1].search && !/Dolby Vision profile 5/.test(dv.card.text));
 dv = await startReal("106", { videoCodec: "hevc", audioCodec: "aac", container: "mkv" });   // a plain HEVC file
 check("plex #324: a plain HEVC file streams", dv.reqs.some((r) => /\/transcode\/universal\/start\.m3u8/.test(r.url)) && !/Dolby Vision profile 5/.test(dv.card.text), dv.reqs.map((r) => r.url.slice(0, 70)).join(" | "));
 // A 400 whose /decision reason is something else: the page asks, reads no profile 5, and builds the failure it built before (the server answered HTTP 400).
@@ -275,8 +279,7 @@ dv = await startReal("105");
 check("plex #324: a 400 with another reason still asks the server why", dv.reqs.some((r) => /\/transcode\/universal\/decision/.test(r.url)));
 check("plex #324: a 400 with another reason takes the old failure path (server-blaming card, no Dolby Vision card)", dv.card.visible && /answered HTTP 400/.test(dv.card.text) && !/Dolby Vision/.test(dv.card.text), dv.card.text);
 otherRefusalKeys.clear();
-// A /decision that never answers: the page waits 5 seconds, then falls back to the plain failure (the same card), and the channel moves on after its usual
-// five seconds. Nothing is shown before the timeout, and the held request is dropped by the page (aborted), not left open.
+// Each transcode decision gets five seconds before the manifest attempt. A capped retry has its own session, and the channel still moves on after failure.
 hangKeys.add("106");
 hungDecisions.length = 0;
 log.length = 0;
@@ -287,13 +290,13 @@ const cardNow = () => pxr.page.evaluate(() => { const st = document.getElementBy
 await pxr.page.waitForTimeout(3000);
 let hc = await cardNow();
 check("plex #324: while /decision has not answered, no card yet (the page is still waiting)", !(hc.visible && /answered HTTP/.test(hc.text)) && hungDecisions.length === 1 && !hungDecisions[0].closedAt, `${hungDecisions.length} ${hc.text}`);
-await pxr.page.waitForFunction(() => { const st = document.getElementById("display-status"); return st.classList.contains("visible") && /answered HTTP 400/.test(st.textContent); }, null, { timeout: 8000 }).catch(() => {});
+await pxr.page.waitForFunction(() => { const st = document.getElementById("display-status"); return st.classList.contains("visible") && /answered HTTP 400/.test(st.textContent); }, null, { timeout: 13000 }).catch(() => {});
 const hangElapsed = Date.now() - hangStart;
 hc = await cardNow();
 check("plex #324: a /decision that never answers falls back to the plain failure card", hc.visible && /answered HTTP 400/.test(hc.text) && !/Dolby Vision/.test(hc.text), hc.text);
-check("plex #324: and does so at the 5 second timeout, not before and not long after", hangElapsed >= 4800 && hangElapsed <= 7500, `${hangElapsed} ms`);
-check("plex #324: the capped retry that follows does not ask (and wait) a second time", hungDecisions.length === 1 && log.filter((r) => /\/transcode\/universal\/decision/.test(r.url)).length === 1 && log.filter((r) => /\/transcode\/universal\/start\.m3u8/.test(r.url)).length === 2, `${hungDecisions.length} decisions, ${log.filter((r) => /start\.m3u8/.test(r.url)).length} starts`);
-check("plex #324: the held /decision request was aborted by the page", hungDecisions.length === 1 && hungDecisions[0].closedAt > 0 && hungDecisions[0].closedAt - hangStart <= 7500, JSON.stringify(hungDecisions.map((h) => h.closedAt && h.closedAt - hangStart)));
+check("plex #324: both attempts reach their timeouts before showing the error", hangElapsed >= 9700 && hangElapsed <= 14500, `${hangElapsed} ms`);
+check("plex #324: the capped retry negotiates its own transcode session", hungDecisions.length === 2 && log.filter((r) => /\/transcode\/universal\/start\.m3u8/.test(r.url)).length === 2, `${hungDecisions.length} decisions`);
+check("plex #324: each held /decision request was aborted near its deadline", hungDecisions.length === 2 && hungDecisions.every(h => h.closedAt - h.startedAt >= 4700 && h.closedAt - h.startedAt <= 7200), JSON.stringify(hungDecisions.map(h => h.closedAt && h.closedAt - h.startedAt)));
 log.length = 0;
 await pxr.page.waitForTimeout(6500);
 check("plex #324: the channel moves on after the card, as it does for any failure (the next programme is started)", log.some((r) => r.server === "plex" && /\/transcode\/universal\/start\.m3u8|\/library\/parts\//.test(r.url)), log.map((r) => r.url.slice(0, 70)).join(" | "));
@@ -303,7 +306,7 @@ hangKeys.clear();
 // A channel change while /decision is held: the question is dropped at once and nothing from the old programme fires afterwards.
 hangKeys.add("106");
 hungDecisions.length = 0;
-await pxr.page.evaluate(() => { const item = { ...allItemsCache.find((i) => i.ratingKey === "106") }; delete item._refusalAsked; delete item._cappedRetry; const channel = CHANNELS.find((c) => c.enabled) || CHANNELS[0]; playCurrentItem({ ...item, offsetSeconds: 0 }, channel); });
+await pxr.page.evaluate(() => { const item = { ...allItemsCache.find((i) => i.ratingKey === "106") }; delete item._cappedRetry; const channel = CHANNELS.find((c) => c.enabled) || CHANNELS[0]; playCurrentItem({ ...item, offsetSeconds: 0 }, channel); });
 await pxr.page.waitForTimeout(1500);
 const heldBefore = hungDecisions.length;
 const changeAt = Date.now();

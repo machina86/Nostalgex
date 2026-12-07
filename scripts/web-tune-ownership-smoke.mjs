@@ -20,8 +20,9 @@ function between(start, end) {
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporting = false,
-  fullscreen = true, realAdvancement = false, transformProduction = source => source } = {}) {
+  fullscreen = true, realAdvancement = false, holdPlexDecision = false, transformProduction = source => source } = {}) {
   const requests = [], cleanups = [], failures = [], trackers = [], hlsInstances = [], sources = [], attached = [], revoked = [];
+  const decisions = [], decidedSessions = new Set();
   const timers = new Map(), listeners = new Map(), gestureListeners = new Map();
   const elements = new Map(), scheduleBuilds = [], nextSchedules = new Map(), playSources = [];
   let seq = 0, timerSeq = 0, playCount = 0;
@@ -72,7 +73,11 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
     static isSupported() { return hls; }
     constructor() { this.events = {}; this.destroyed = false; this.startLoads = 0; this.recoveries = 0; hlsInstances.push(this); }
     on(name, fn) { this.events[name] = fn; }
-    loadSource(url) { this.src = url; sources.push(url); }
+    loadSource(url) {
+      this.src = url;
+      sources.push(url);
+      if (backend === 'plex') this.fixtureManifestStatus = decidedSessions.has(new URL(url).searchParams.get('session')) ? 200 : 400;
+    }
     attachMedia() {}
     destroy() { this.destroyed = true; }
     startLoad() { this.startLoads++; }
@@ -138,6 +143,15 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
       if (parsed.pathname.endsWith('/ActiveEncodings') || parsed.pathname.endsWith('/universal/stop')) {
         cleanups.push({ url: parsed, options }); return Promise.resolve({ ok: true });
       }
+      if (parsed.pathname.endsWith('/universal/decision')) {
+        const wait = deferred();
+        decisions.push({ url: parsed, options, ...wait });
+        if (!holdPlexDecision) wait.resolve({ ok: true, json: async () => ({ MediaContainer: {} }) });
+        return wait.promise.then(result => {
+          if (result.ok && !options.signal.aborted) decidedSessions.add(parsed.searchParams.get('session'));
+          return result;
+        });
+      }
       assert(parsed.pathname.includes('/PlaybackInfo') || parsed.pathname.startsWith('/subtitles/'), `unexpected fixture fetch: ${url}`);
       const wait = deferred(); requests.push({ url: parsed, options, ...wait }); return wait.promise;
     },
@@ -170,7 +184,7 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
   function info(index, id, { body = null, ok = true } = {}) {
     requests[index].resolve({ ok, json: () => body ? body.promise : Promise.resolve({ PlaySessionId: `session-${id}`, MediaSources: [{ Id: id, TranscodingUrl: `/Videos/${id}/master.m3u8?PlaySessionId=session-${id}` }] }) });
   }
-  return { context, video, requests, cleanups, failures, trackers, timers, listeners, hlsInstances, sources, attached, revoked, tune, select, info,
+  return { context, video, requests, decisions, cleanups, failures, trackers, timers, listeners, hlsInstances, sources, attached, revoked, tune, select, info,
     element, scheduleBuilds, nextSchedules, playSources, gestureListeners,
     setFullscreen(value) { context.document.fullscreenElement = null; video.webkitDisplayingFullscreen = value; },
     get playCount() { return playCount; }, get ended() { return ended; } };
@@ -239,6 +253,35 @@ await test('Plex cleanup is scoped to the outgoing item server and does not stop
   assert.notEqual(old.id, current.id); assert.equal(f.cleanups.length, 1);
   assert.equal(f.cleanups[0].url.host, 'a.invalid'); assert.equal(f.cleanups[0].url.searchParams.get('session'), old.id);
   assert.equal(current.stopped, undefined);
+});
+await test('Plex manifest starts follow the matching decision on first tune and retune', async () => {
+  const f = fixture({ backend: 'plex', hls: true });
+  await f.tune({ ...transcode('A'), offsetSeconds: 24 });
+  await f.tune({ ...transcode('A'), offsetSeconds: 38 });
+  assert.deepEqual(f.hlsInstances.map(instance => instance.fixtureManifestStatus), [200, 200]);
+  for (const [index, instance] of f.hlsInstances.entries()) {
+    assert.equal(new URL(instance.src).search, f.decisions[index].url.search);
+  }
+  assert.notEqual(f.decisions[0].url.searchParams.get('session'), f.decisions[1].url.searchParams.get('session'));
+});
+await test('changing channels aborts the old Plex decision before any old manifest starts', async () => {
+  const f = fixture({ backend: 'plex', hls: true, holdPlexDecision: true });
+  const first = f.tune(transcode('A'));
+  await flush();
+  const second = f.tune(transcode('B'), 2);
+  await flush();
+  assert.equal(f.decisions.length, 2);
+  assert.equal(f.decisions[0].options.signal.aborted, true);
+  assert.deepEqual(f.sources, []);
+  const approved = { ok: true, json: async () => ({ MediaContainer: {} }) };
+  f.decisions[1].resolve(approved);
+  await second;
+  f.decisions[0].resolve(approved);
+  await first;
+  assert.equal(f.hlsInstances.length, 1);
+  assert.equal(f.hlsInstances[0].fixtureManifestStatus, 200);
+  assert.equal(new URL(f.sources[0]).searchParams.get('path'), '/library/metadata/B');
+  assert.equal(f.failures.length, 0);
 });
 await test('queued native metadata and media callbacks cannot seek, play, report or skip the new item', async () => {
   const f = fixture({ reporting: true }); await f.tune(direct('A', 120));
