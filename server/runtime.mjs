@@ -79,6 +79,7 @@ export function readRuntimeConfiguration(env = process.env) {
   const allowHttpPlex = env.NOSTALGEX_ALLOW_HTTP_PLEX === undefined ? undefined : flag(env.NOSTALGEX_ALLOW_HTTP_PLEX);
   const browserLocalOrigin = env.NOSTALGEX_BROWSER_LOOPBACK_ORIGIN || undefined;
   const plexOwner = flag(env.NOSTALGEX_PLEX_OWNER);
+  const trustedProxySocket = flag(env.NOSTALGEX_PROXY_SOCKET);
   if (flag(env.NOSTALGEX_ADMIN_MODE)) {
     origins = list(env.NOSTALGEX_SERVER_ORIGINS);
     if (publicHttpsOrigin || tlsProxyIp) {
@@ -95,14 +96,14 @@ export function readRuntimeConfiguration(env = process.env) {
       createLanHttpNetworks(lanSetting, rokuHttpOrigin ? new URL(rokuHttpOrigin).hostname : '');
     if (browserLocalOrigin && (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(browserLocalOrigin) ||
         !origins.includes(browserLocalOrigin))) throw new Error('Browser guide loopback origin must match configured ingress');
-    ingressOptions = { origins, trustedProxyAddresses, allowLanHttp, browserLocalOrigin, lanHttpNetworks,
+    ingressOptions = { origins, trustedProxyAddresses, trustedProxySocket, allowLanHttp, browserLocalOrigin, lanHttpNetworks,
       allowHttpAdmin: lanHttpNetworks !== undefined || env.NOSTALGEX_ALLOW_HTTP_ADMIN === undefined || allowHttpAdmin };
     ingress = createIngressPolicy(ingressOptions);
     hasHttpsOrigin = origins.some((value) => value.toLowerCase().startsWith('https:'));
     // This process serves HTTP only. HTTPS must be attested by an explicitly
     // trusted TLS terminator, never an arbitrary forwarded header or downgrade.
     if (origins.some((value) => value.startsWith('http:')) && !allowLanHttp) throw new Error('LAN HTTP opt-in required');
-    if (hasHttpsOrigin && !trustedProxyAddresses.length) throw new Error('TLS ingress required');
+    if (hasHttpsOrigin && !trustedProxySocket && !trustedProxyAddresses.length) throw new Error('TLS ingress required');
   }
   let provider = null;
   if (flag(env.NOSTALGEX_PROVIDER_MODE)) {
@@ -135,7 +136,7 @@ export function readRuntimeConfiguration(env = process.env) {
   // both arrive at the backend through the same nginx socket peer.
   const rokuHttpIngress = rokuHttpOrigin ? createIngressPolicy(ingressOptions) : null;
   if (plexOwner && (!provider || env.NOSTALGEX_LAN_HTTP_SUBNETS === undefined)) throw new Error('Plex ownership requires the private browser ingress policy');
-  return { dataDirectory, name, ingress, provider, plexOwner, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin,
+  return { dataDirectory, name, ingress, provider, plexOwner, trustedProxySocket, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin,
     rokuHttpOrigin, rokuHttpIngress, allowHttpAdmin, allowHttpPlex };
 }
 
@@ -242,6 +243,9 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
       };
     }
     function rokuStatus(request) {
+      // The bare Unix health probe checks liveness without using nginx's
+      // shared request budget. Capability status needs its forwarding headers.
+      if (config.trustedProxySocket && !request.headers['x-forwarded-for']) return;
       let context;
       try {
         context = config.ingress.authorize(request);
@@ -262,6 +266,7 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
     }
     return Object.freeze({
       server,
+      trustedProxySocket: config.trustedProxySocket,
       readGuide,
       devicePairing,
       close() {

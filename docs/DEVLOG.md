@@ -13,6 +13,14 @@ Commits carry the detail of *what*; this carries the *why*.
 
 **Half-done.** The original transient request status and physical Roku playback after deploying this fix remain unverified.
 
+## 2026-12-07 (Allocate the Docker bridge automatically)
+
+**Changed.** Root Compose now delegates bridge address allocation to Docker. Bundled nginx uses a private Unix socket to forward client metadata to the backend, so a subnet collision no longer requires choosing a subnet and nginx address for the usual installation. An optional Compose file supports explicitly managed address ranges.
+
+**Validation.** A disposable Compose project started while a separate bridge occupied the old configured range. Switching between manual and automatic IPAM preserved its server identity. The Docker smoke fixture checked published UDP discovery, the Roku pairing challenge, forwarding spoof rejection and recovery after a forced backend restart.
+
+**Half-done.** Physical Roku playback and reconnect on the media server remain unverified.
+
 ## 2026-12-06 (Ask Plex for a playback decision before starting web streams)
 
 **Found.** The operator confirmed a phone lineup edit reached the Roku and the desktop tuner. The desktop tuner later showed a Plex HTTP 400 while starting video. A fixture that requires a decision for each Plex transcode session reproduced the refusal on both an initial tune and a retune.

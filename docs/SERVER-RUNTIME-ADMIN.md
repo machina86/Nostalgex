@@ -24,6 +24,7 @@ The process reads these settings at startup:
 | `NOSTALGEX_SERVER_DATA_DIR` | Backend's persistent identity/credential directory, default `/data`. |
 | `NOSTALGEX_SERVER_ORIGINS` | Required with administration: JSON array of one to sixteen exact public origins including port where needed, for example `["http://nostalgex.example.test:8080"]`. No paths, credentials or wildcards. |
 | `NOSTALGEX_TRUSTED_PROXY_ADDRESSES` | JSON array of exact trusted single-hop IPs, default `[]` for a direct connection. No subnet or automatic Docker trust. |
+| `NOSTALGEX_PROXY_SOCKET` | Defaults to `off`. Root Compose sets `on` to use its private nginx-to-backend Unix socket in place of the TCP listener and exact proxy IPs. |
 | `NOSTALGEX_ALLOW_LAN_HTTP` | Defaults to `off`; exactly `on` explicitly permits private effective HTTP peers. Any configured HTTP origin requires this opt-in. |
 | `NOSTALGEX_BROWSER_LOOPBACK_ORIGIN` | Optional exact loopback HTTP origin from `NOSTALGEX_SERVER_ORIGINS`, for a host-loopback-only listener behind a Docker proxy. This lets the browser use its existing Plex sign-in for guide reads when Docker presents a non-loopback peer address. |
 
@@ -36,13 +37,12 @@ For a direct local development server, use a bootstrapped directory and an origi
 matching its port, leave trusted proxies empty, and explicitly opt into LAN HTTP.
 Never put root secrets or provider tokens in environment variables or arguments.
 
-The Node listener is HTTP on port 8090. A configured HTTPS origin therefore needs
-an explicitly trusted single TLS terminator that overwrites peer/protocol fields.
-The bundled nginx is plain HTTP and does not terminate HTTPS. Adding an outer
-HTTPS proxy in front of it does not satisfy this contract; see the
-[single-hop ingress rules](SERVER-INGRESS.md). No certificate bypass or automatic
-HTTP downgrade is provided. Public status remains accessible independently of
-the protected Host/Origin policy.
+The manual TCP listener serves HTTP on port 8090. A configured HTTPS origin
+requires a trusted proxy to attest peer and protocol. The root Compose
+deployment supports an explicitly configured [external TLS
+terminator](SERVER-MODE.md#use-an-https-reverse-proxy). See the
+[ingress rules](SERVER-INGRESS.md) for the forwarding contract. Public status
+remains accessible independently of the protected Host/Origin policy.
 
 ## Optional Docker overlay
 

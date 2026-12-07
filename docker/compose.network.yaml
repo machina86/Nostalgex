@@ -1,0 +1,6 @@
+# Optional override for deployments that need to manage bridge IPAM explicitly.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${NOSTALGEX_SERVER_SUBNET:?Set an unused Docker bridge subnet}"

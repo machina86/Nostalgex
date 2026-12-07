@@ -22,12 +22,11 @@ NOSTALGEX_LAN_IP=192.168.1.20
 
 The other Compose variables in the template are optional. Set `NOSTALGEX_LAN_PORT`
 to change the port used by the LAN web tuner and Roku sync. Set
-`NOSTALGEX_WEB_PORT` to change the localhost web and administration port. The web
-container forwards API requests on both ports to `nostalgex-server:8090` on the
-Docker network. The backend publishes UDP 8328 for Roku discovery.
-
-If `172.30.248.0/24` is already in use, set `NOSTALGEX_SERVER_SUBNET` and an unused
-`NOSTALGEX_WEB_PROXY_IP` within it.
+`NOSTALGEX_WEB_PORT` to change the localhost web and administration port. Docker
+allocates the Compose bridge subnet and assigns both containers addresses. The
+web container forwards API requests over a private Unix socket shared with the
+backend. The backend publishes UDP 8328 for Roku discovery and advertises the
+configured LAN address and port.
 
 ### First start
 
@@ -41,6 +40,8 @@ To build from your local checkout, prefix the command with
 `NOSTALGEX_BUILD_CONTEXT=.`. Compose provisions the administrator key and
 provider vault on first start. The setup service exits after provisioning, then
 Compose starts the backend and web tuner.
+
+### Configure Server Sync
 
 Open the web tuner from an allowed LAN browser or use `http://localhost:8080`
 on the Docker host with your configured `NOSTALGEX_WEB_PORT`. Sign in with the
@@ -160,6 +161,14 @@ still override their respective subdirectories, so deployments with keys in
 custom locations can keep those settings. Set `NOSTALGEX_ROKU_DISCOVERY=off`
 to silence discovery.
 
+When upgrading a deployment that already created the old fixed-subnet
+network, replace its Compose file and run `docker compose down` followed by
+`docker compose up -d --build` from the same deployment directory and with the
+same project name. Leave off `--volumes` so the Plex owner, shared lineup and
+Roku pairings survive. Compose creates a new bridge on startup. The old
+`NOSTALGEX_WEB_PROXY_IP` setting can be removed. Remove
+`NOSTALGEX_SERVER_SUBNET` as well if you are using automatic allocation.
+
 If the setup service fails, run `docker compose logs --tail=20 nostalgex-init`.
 Deleting containers in Docker Desktop leaves the named volumes and keys on disk.
 Deleting the named volumes also leaves the host key files in place. If you
@@ -184,6 +193,21 @@ If the backend is unhealthy after setup succeeds, check
 
 If Docker cannot bind `127.0.0.1:8080`, set `NOSTALGEX_WEB_PORT` to a free port
 in `.env` and run Compose again. Roku continues to use `NOSTALGEX_LAN_PORT`.
+
+### Optional custom bridge network
+
+For a deployment that manages Docker address ranges explicitly, save
+[`docker/compose.network.yaml`](../docker/compose.network.yaml) as
+`compose.network.yaml` alongside the root Compose file. Set
+`NOSTALGEX_SERVER_SUBNET` to an unused Docker bridge CIDR in `.env` and include
+both files in your Compose commands:
+
+```sh
+docker compose -f compose.yaml -f compose.network.yaml up -d --build
+```
+
+Docker still assigns container IPs within the selected subnet. Browser access
+on routed LANs is controlled separately by `NOSTALGEX_LAN_HTTP_SUBNETS`.
 
 ## Status-only foundation
 

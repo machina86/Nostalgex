@@ -58,7 +58,7 @@ TLS
 fi
 
 # Optional backend routing. The ordinary image remains static unless explicitly on.
-# Fixed internal service name and, optionally, one validated TLS proxy address.
+# Root Compose uses a Unix socket. Older overlays use the internal service name.
 rm -f /tmp/nostalgex/server.conf /tmp/nostalgex/server-proxy.inc /tmp/nostalgex/web-loopback.conf
 mkdir -p /tmp/nostalgex-http
 rm -f /tmp/nostalgex-http/forwarding.conf
@@ -95,11 +95,24 @@ map $server_port $nostalgex_client_address {
 }
 FORWARDING
     } > /tmp/nostalgex-http/forwarding.conf
-    cat > /tmp/nostalgex/server-proxy.inc <<'PROXY'
+    case "${NOSTALGEX_PROXY_SOCKET:-off}" in
+      on)
+        printf '    proxy_pass http://unix:/run/nostalgex-proxy/api.sock;\n' > /tmp/nostalgex/server-proxy.inc
+        ;;
+      off)
+        cat > /tmp/nostalgex/server-proxy.inc <<'TCP'
     resolver 127.0.0.11 valid=10s ipv6=off;
     resolver_timeout 1s;
     set $nostalgex_api http://nostalgex-server:8090;
     proxy_pass $nostalgex_api;
+TCP
+        ;;
+      *)
+        echo "$0: NOSTALGEX_PROXY_SOCKET must be on or off." >&2
+        exit 1
+        ;;
+    esac
+    cat >> /tmp/nostalgex/server-proxy.inc <<'PROXY'
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     # The backend receives exactly one peer and TLS state, attested by nginx.

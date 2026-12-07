@@ -64,6 +64,22 @@ for (const headers of [
   headers['X-Forwarded-For'] === '192.0.2.1' ? 'transport_denied' : 'invalid_forwarding');
 equal(authorize({ peer: '172.20.0.2', headers: { ...forwarded, Host: 'nostalgex.example.test', 'X-Forwarded-For': '192.0.2.1', 'X-Forwarded-Proto': 'https' } },
   { ...proxy, allowLanHttp: false, origins: ['https://nostalgex.example.test'] }).encrypted, true);
+const socketIngress = createIngressPolicy({ ...options, trustedProxySocket: true,
+  origins: [fixtureOrigin, 'https://nostalgex.example.test'] });
+function socketFixture(headers) {
+  const input = fixture({ headers });
+  delete input.socket.remoteAddress;
+  return input;
+}
+const socketRequest = socketFixture(forwarded);
+equal(socketIngress.authorize(socketRequest).remoteAddress, '10.20.30.40');
+denied(() => socketIngress.authorize(fixture({ headers: forwarded })), 403, 'transport_denied');
+denied(() => createIngressPolicy(options).authorize(socketRequest), 403, 'transport_denied');
+denied(() => socketIngress.authorize(socketFixture({})), 400, 'invalid_forwarding');
+denied(() => socketIngress.authorize(socketFixture({ ...forwarded, Forwarded: 'for=192.0.2.1' })), 400, 'invalid_forwarding');
+equal(socketIngress.authorize(socketFixture({ Host: 'nostalgex.example.test',
+  'X-Forwarded-For': '192.0.2.1', 'X-Forwarded-Proto': 'https' })).encrypted, true);
+assert.throws(() => createIngressPolicy({ ...options, ...proxy, trustedProxySocket: true })); checks++;
 for (const Host of ['evil.example.test', 'nostalgex.example.test:9999', 'nostalgex.example.test:8080@evil.example.test', 'nostalgex.example.test:8080/path', 'nostalgex.example.test:8080,evil', '']) {
   denied(() => authorize({ headers: { Host } }), 403, 'host_denied');
 }

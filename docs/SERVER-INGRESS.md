@@ -11,12 +11,15 @@ its optional API location and disables API request logging.
 Construct `createIngressPolicy` with operator-owned `origins` (one to sixteen
 HTTP/HTTPS origins, including the public port), optional `allowLanHttp: true`,
 and optional `trustedProxyAddresses` (at most sixteen exact IP addresses).
-There is no default trusted proxy, wildcard host, trusted subnet, DNS proxy
-lookup or multi-hop chain. Changes to proxy addresses require rebuilding the
-policy. These values must never come from request bodies or discovery responses.
+Root Compose uses `trustedProxySocket` in place of a proxy address list. The
+backend listens on a Unix socket inside a named volume that only the backend
+and bundled nginx mount. The backend owns the directory, and nginx uses a
+read-only volume mount and group permissions to connect. Keep that volume
+exclusive to those services. Other deployments can configure exact proxy IPs.
+The policy grants no forwarding trust by subnet, DNS name, or wildcard host.
 
 For a direct connection, the actual socket supplies the peer and encryption
-state. Any forwarding header is rejected. For a configured proxy IP, require
+state. Any forwarding header is rejected. For the private socket or a trusted proxy IP, require
 exactly one `X-Forwarded-For` containing a single IP and one
 `X-Forwarded-Proto` containing `http` or `https`. Reject missing values,
 duplicates, chains, `Forwarded`, `X-Real-IP` and other `X-Forwarded-*` fields.
@@ -26,10 +29,9 @@ The trusted hop must overwrite those fields, preserve the original Host for
 validation, and strip alternative forwarding fields. The bundled nginx does
 this using `$remote_addr`, `$scheme` and `$http_host`. Unknown forwarding fields
 fail closed at the adapter. Do not enable nginx real-IP rewriting from arbitrary
-peers. An outer load balancer/TLS terminator is not supported by this single-hop
-contract: nginx would describe its own connection rather than the original
-client. Explicitly configure a single trusted terminator or design and test a
-separate boundary before accepting such a deployment.
+peers. The optional external HTTPS setup lets nginx attest an original HTTPS
+connection only from the configured exact source IP. See
+[HTTPS reverse proxy setup](SERVER-MODE.md#use-an-https-reverse-proxy).
 
 HTTP needs explicit server opt-in and a private effective peer, using the
 existing transport policy. Routed private subnets/VLANs need not match the

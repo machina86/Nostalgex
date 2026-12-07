@@ -166,6 +166,8 @@ jobs:
               - 'scripts/site-media.mjs'
             docker:
               - 'server/**'
+              - 'compose.yaml'
+              - '.env.example'
               - 'scripts/server-mode-docker-smoke.mjs'
               - '.github/workflows/ci.yml'
               - '.github/workflows/docker.yml'

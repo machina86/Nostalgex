@@ -80,28 +80,34 @@ export function createLanHttpNetworks(value, lanAddress) {
 }
 
 // Internal adapter for future protected routes. No caller body supplies trust.
-// Single trusted hop only: exact operator-configured proxy IPs, never a subnet,
-// DNS lookup, arbitrary proxy chain or X-Forwarded-Host. Proxies MUST overwrite
-// X-Forwarded-For/Proto and Host and strip all other forwarding headers.
+// Single trusted hop only: a private Unix listener or exact proxy IPs.
+// Proxies MUST overwrite X-Forwarded-For/Proto, preserve Host for validation,
+// and strip all other forwarding headers.
 export function createIngressPolicy({ origins, allowLanHttp = false, allowHttpAdmin = true, browserLocalOrigin,
-  lanHttpNetworks, trustedProxyAddresses = [], now } = {}) {
+  lanHttpNetworks, trustedProxyAddresses = [], trustedProxySocket = false, now } = {}) {
   if (!Array.isArray(origins) || !origins.length || origins.length > 16
       || origins.some((value) => !origin(value)) || typeof allowLanHttp !== 'boolean' || typeof allowHttpAdmin !== 'boolean'
       || !Array.isArray(trustedProxyAddresses) || trustedProxyAddresses.length > 16
-      || trustedProxyAddresses.some((value) => !address(value))) throw new Error('Invalid ingress configuration');
+      || trustedProxyAddresses.some((value) => !address(value))
+      || typeof trustedProxySocket !== 'boolean' || (trustedProxySocket && trustedProxyAddresses.length)) {
+    throw new Error('Invalid ingress configuration');
+  }
   const expected = new Set(origins.map(origin));
   const proxies = new Set(trustedProxyAddresses.map(address));
   const limit = createAttemptLimiter({ now });
   return Object.freeze({
     authorize(request, { browser = false } = {}) {
-      // Charge socket attempts before parsing, including invalid forwarding.
-      // A shared proxy is subject to the same finite budget as a direct peer.
-      limit(request.socket.remoteAddress);
+      const remoteAddress = request.socket.remoteAddress;
+      // Node's Unix connections have no IP peer. Use one budget for the shared
+      // socket, just as for a TCP proxy. The parsed client IP is never the key.
+      const socketProxy = trustedProxySocket && remoteAddress === undefined;
+      limit(socketProxy ? '127.0.0.1' : remoteAddress);
+      if (trustedProxySocket && !socketProxy) deny(403, 'transport_denied');
       const headers = headersOf(request);
-      const socketPeer = address(request.socket.remoteAddress);
+      const socketPeer = address(remoteAddress);
       let peer = socketPeer, encrypted = request.socket.encrypted === true;
       const forwarded = [...headers.keys()].filter((key) => key === 'forwarded' || key === 'x-real-ip' || key.startsWith('x-forwarded-'));
-      if (proxies.has(socketPeer)) {
+      if (socketProxy || proxies.has(socketPeer)) {
         if (forwarded.length !== 2 || !headers.has('x-forwarded-for') || !headers.has('x-forwarded-proto')) deny(400, 'invalid_forwarding');
         peer = address(headers.get('x-forwarded-for'));
         const protocol = headers.get('x-forwarded-proto');

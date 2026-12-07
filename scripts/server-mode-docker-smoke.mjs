@@ -4,15 +4,19 @@
 // docker build -f docker/server.Dockerfile -t nostalgex-server:ci .
 // node scripts/server-mode-docker-smoke.mjs
 import assert from 'node:assert/strict';
+import { createSocket } from 'node:dgram';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
+const webImage = process.env.NOSTALGEX_TEST_WEB_IMAGE || 'nostalgex:ci';
+const serverImage = process.env.NOSTALGEX_TEST_SERVER_IMAGE || 'nostalgex-server:ci';
 const prefix = 'nx-status-test-' + randomUUID();
 const network = prefix + '-network';
 const volume = prefix + '-data';
+const socketVolume = prefix + '-proxy';
 const keyVolume = prefix + '-provider-key';
 const setupVolumes = ['data', 'admin', 'provider'].map((name) => prefix + '-setup-' + name);
 const emptySetupData = prefix + '-empty-setup-data';
@@ -27,10 +31,10 @@ function run(name, args) {
   containers.push(name);
 }
 function backend(name) {
-  run(name, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL', '-e', 'NOSTALGEX_SERVER_MODE=on', '-v', volume + ':/data', 'nostalgex-server:ci']);
+  run(name, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL', '-e', 'NOSTALGEX_SERVER_MODE=on', '-v', volume + ':/data', serverImage]);
 }
 function web(name, enabled) {
-  run(name, ['--tmpfs', '/tmp', '-p', '127.0.0.1::8080', '-e', 'NOSTALGEX_SERVER_MODE=' + (enabled ? 'on' : 'off'), 'nostalgex:ci']);
+  run(name, ['--tmpfs', '/tmp', '-p', '127.0.0.1::8080', '-e', 'NOSTALGEX_SERVER_MODE=' + (enabled ? 'on' : 'off'), webImage]);
   const port = JSON.parse(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', name))['8080/tcp'][0].HostPort;
   return 'http://127.0.0.1:' + port;
 }
@@ -97,12 +101,12 @@ try {
       }
     }).listen(8090, '0.0.0.0');
   `;
-  run(service, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL', 'nostalgex-server:ci', 'node', '--input-type=module', '-e', fixtureScript]);
+  run(service, ['--network-alias', 'nostalgex-server', '--cap-drop', 'ALL', serverImage, 'node', '--input-type=module', '-e', fixtureScript]);
   const fixtureHeaders = { Host: 'nostalgex.example.test:8080', Origin: 'http://nostalgex.example.test:8080' };
   // node:http preserves an explicit Host. fetch may replace this forbidden field.
-  function probe(headers, path = '/api/v1/admin/test', method = 'GET', body) {
+  function probe(headers, path = '/api/v1/admin/test', method = 'GET', body, origin = base) {
     return new Promise((resolve, reject) => {
-      const req = request(base + path, { headers, method, agent: false }, (res) => {
+      const req = request(origin + path, { headers, method, agent: false }, (res) => {
         let text = ''; res.setEncoding('utf8'); res.on('data', (part) => text += part);
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: /^(text\/|application\/javascript)/.test(res.headers['content-type'] || '') ? text : JSON.parse(text) }));
       });
@@ -137,7 +141,7 @@ try {
   // arguments, environment, handoffs or test logs. Production CLI never prints it.
   docker('rm', '-f', service);
   const adminSecret = docker('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
-    '--tmpfs', '/bootstrap:uid=1000,gid=1000,mode=0700', '-v', volume + ':/data', 'nostalgex-server:ci',
+    '--tmpfs', '/bootstrap:uid=1000,gid=1000,mode=0700', '-v', volume + ':/data', serverImage,
     'node', '--input-type=module', '-e', `
       import { bootstrapAdministrator } from './server/credentials.mjs';
       import { readFile } from 'node:fs/promises';
@@ -151,7 +155,7 @@ try {
       '-e', 'NOSTALGEX_TRUSTED_PROXY_ADDRESSES=' + JSON.stringify([proxyAddress]),
       ...(provider ? ['-e', 'NOSTALGEX_PROVIDER_MODE=on', '-e', 'NOSTALGEX_PROVIDER_KEY_FILE=/run/nostalgex-provider/provider.key',
         '-v', keyVolume + ':/run/nostalgex-provider:ro'] : []),
-      '-v', volume + ':/data', 'nostalgex-server:ci']);
+      '-v', volume + ':/data', serverImage]);
   }
   async function waitForAdmin() {
     for (let i = 0; i < 40; i++) {
@@ -196,9 +200,9 @@ try {
   // image's owned /data directory attributes when first populating this volume.
   docker('stop', '-t', '8', service); docker('rm', service);
   docker('volume', 'create', keyVolume); createdKeyVolume = true;
-  docker('run', '--rm', '--network', 'none', '-v', keyVolume + ':/data', 'nostalgex-server:ci', 'node', '-e', '');
+  docker('run', '--rm', '--network', 'none', '-v', keyVolume + ':/data', serverImage, 'node', '-e', '');
   const provision = docker('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
-    '-v', volume + ':/data', '-v', keyVolume + ':/key-output', 'nostalgex-server:ci',
+    '-v', volume + ':/data', '-v', keyVolume + ':/key-output', serverImage,
     'node', 'server/provider-admin.mjs', 'init', '--data-dir', '/data', '--key-file', '/key-output/provider.key');
   equal(provision, 'Provider vault initialized. Keep its key separate and private.');
   adminBackend(true); await waitForAdmin();
@@ -264,17 +268,28 @@ try {
   equal(keyMount.read_only, true); equal(keyMount.bind.create_host_path === true, false); // Compose omits false fields in normalized JSON.
   equal(compose.services.nostalgex.volumes.some((mount) => mount.target === '/run/nostalgex-provider'), false);
 
-  const readRootCompose = (overrides = {}) => JSON.parse(execFileSync('docker', ['compose', '--env-file', '.env.example', '-p', prefix, 'config', '--format', 'json'], {
+  const readRootCompose = (overrides = {}, files = ['-f', 'compose.yaml']) => JSON.parse(execFileSync('docker', ['compose', ...files, '--env-file', '.env.example', '-p', prefix, 'config', '--format', 'json'], {
     encoding: 'utf8', env: { ...process.env, NOSTALGEX_LAN_IP: '192.168.1.20', NOSTALGEX_KEY_DIR: '',
       NOSTALGEX_PROVIDER_KEY_DIR: '', NOSTALGEX_ADMIN_OUTPUT_DIR: '', ...overrides },
   }));
-  const rootCompose = readRootCompose();
+  const rootCompose = readRootCompose({ NOSTALGEX_SERVER_SUBNET: '192.168.1.0/24', NOSTALGEX_WEB_PROXY_IP: '192.168.1.2' });
+  equal(rootCompose.networks.default.ipam?.config, undefined);
+  equal(rootCompose.services.nostalgex.networks.default?.ipv4_address, undefined);
+  const manual = readRootCompose({ NOSTALGEX_SERVER_SUBNET: '172.30.248.0/24' }, ['-f', 'compose.yaml', '-f', 'docker/compose.network.yaml']);
+  equal(manual.networks.default.ipam.config[0].subnet, '172.30.248.0/24');
+  equal(manual.services.nostalgex.networks.default?.ipv4_address, undefined);
   const init = rootCompose.services['nostalgex-init'];
   const sync = rootCompose.services['nostalgex-server'];
   equal(init.image, sync.image);
   equal(init.network_mode, 'none');
   equal(sync.depends_on['nostalgex-init'].condition, 'service_completed_successfully');
   equal(sync.environment.NOSTALGEX_PLEX_OWNER, 'on');
+  equal(sync.environment.NOSTALGEX_TRUSTED_PROXY_ADDRESSES, undefined);
+  equal(sync.ports.map(({ target, protocol }) => ({ target, protocol })), [{ target: 8328, protocol: 'udp' }]);
+  const proxyMount = rootCompose.services.nostalgex.volumes.find(mount => mount.target === '/run/nostalgex-proxy');
+  equal(proxyMount.read_only, true);
+  equal(proxyMount.volume.nocopy, true);
+  equal(sync.volumes.find(mount => mount.target === proxyMount.target).source, proxyMount.source);
   equal(sync.volumes.find((mount) => mount.target === '/run/nostalgex-provider').read_only, true);
   equal(sync.volumes.some((mount) => mount.target === '/run/nostalgex-admin'), false);
   const checkKeyPaths = (resolved, providerDir, adminDir) => {
@@ -295,8 +310,8 @@ try {
   const setup = (environment = init.environment, volumes = setupVolumes) => docker('run', '--rm', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges:true',
     '--user', '0:0', '--cap-drop', 'ALL', ...init.cap_add.flatMap((cap) => ['--cap-add', cap]),
     ...Object.entries(environment).flatMap(([name, value]) => ['-e', `${name}=${value}`]), ...mountArgs(volumes),
-    'nostalgex-server:ci', ...init.command);
-  const inspectSetup = (script, volumes = setupVolumes) => docker('run', '--rm', '--network', 'none', ...mountArgs(volumes), 'nostalgex-server:ci', 'sh', '-c', script);
+    serverImage, ...init.command);
+  const inspectSetup = (script, volumes = setupVolumes) => docker('run', '--rm', '--network', 'none', ...mountArgs(volumes), serverImage, 'sh', '-c', script);
   const created = setup();
   equal(created, 'Server Mode credentials created.\nAdministrator key file on the Docker host: /var/lib/nostalgex/admin-output/administrator.secret');
   const files = '/data/identity.json /data/credentials.json /data/provider-vault.json /run/nostalgex-admin/administrator.secret /run/nostalgex-provider/provider.key';
@@ -343,11 +358,73 @@ try {
   equal(inspectSetup('ls -A /data'), '.compose-key-paths.json\ncredentials.json\nidentity.json\nkeep\nprovider-vault.json\nuntracked');
   equal(JSON.parse(inspectSetup('cat /data/credentials.json', resetVolumes)).administrator.plexOwnerHash, null);
   equal(reset().startsWith('Existing Server Mode credentials verified.'), true);
+  // Exercise the root transport on Docker-assigned addresses with real nginx,
+  // credential stores, and a published discovery port.
+  const socketBackend = prefix + '-socket-backend';
+  const socketWeb = prefix + '-socket-web';
+  const socketPath = proxyMount.target;
+  const lanOrigin = sync.environment.NOSTALGEX_ROKU_HTTP_ORIGIN;
+  const loopbackOrigin = sync.environment.NOSTALGEX_BROWSER_LOOPBACK_ORIGIN;
+  const httpsOrigin = 'https://nostalgex.example.test';
+  run(socketBackend, ['--network-alias', 'nostalgex-socket-backend', '--cap-drop', 'ALL',
+    '-p', '127.0.0.1::8328/udp', '-v', `${socketVolume}:${socketPath}`,
+    '-v', `${resetVolumes[0]}:/data`, '-v', `${resetVolumes[2]}:/run/nostalgex-provider:ro`,
+    ...Object.entries({ ...sync.environment, NOSTALGEX_LAN_HTTP_SUBNETS: 'off',
+      NOSTALGEX_PUBLIC_HTTPS_ORIGIN: httpsOrigin, NOSTALGEX_TLS_PROXY_IP: '192.0.2.1',
+    }).flatMap(([name, value]) => ['-e', `${name}=${value}`]), serverImage]);
+  run(socketWeb, ['--tmpfs', '/tmp', '--group-add', rootCompose.services.nostalgex.group_add[0],
+    '--mount', `type=volume,source=${socketVolume},target=${socketPath},readonly,volume-nocopy`,
+    '-p', '127.0.0.1::8080', '-p', '127.0.0.1::8081',
+    '-e', 'NOSTALGEX_SERVER_MODE=on', '-e', 'NOSTALGEX_WEB_LOOPBACK=on',
+    '-e', 'NOSTALGEX_PROXY_SOCKET=' + rootCompose.services.nostalgex.environment.NOSTALGEX_PROXY_SOCKET, webImage]);
+  function published(name, key) {
+    return Number(JSON.parse(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', name))[key][0].HostPort);
+  }
+  const lanUrl = 'http://127.0.0.1:' + published(socketWeb, '8080/tcp');
+  const loopbackUrl = 'http://127.0.0.1:' + published(socketWeb, '8081/tcp');
+  await waitFor(lanUrl + '/api/v1/status', 200);
+  const host = { Host: new URL(lanOrigin).host };
+  const lan = { ...host, Origin: lanOrigin };
+  const local = { Host: new URL(loopbackOrigin).host, Origin: loopbackOrigin };
+  const viaSocket = (origin, headers, path, method, body) => probe(headers, path, method, body, origin);
+  const status = await viaSocket(lanUrl, host, '/api/v1/status');
+  equal(status.body.capabilities, ['roku_http_pairing']);
+  equal((await viaSocket(lanUrl, lan, '/api/v1/admin/session')).body.error.code, 'lan_http_subnet_denied');
+  equal((await viaSocket(lanUrl, { ...local, 'X-Forwarded-For': '127.0.0.1' }, '/api/v1/admin/session')).body.error.code, 'lan_http_subnet_denied');
+  equal((await viaSocket(loopbackUrl, local, '/api/v1/admin/session')).status, 401);
+  const forgedTls = { Host: new URL(httpsOrigin).host, Origin: httpsOrigin,
+    'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Proto': 'https' };
+  equal((await viaSocket(lanUrl, forgedTls, '/api/v1/admin/session')).body.error.code, 'host_denied');
+  const challenge = await viaSocket(lanUrl, { ...host, 'Content-Type': 'application/json' },
+    '/api/v1/roku/http-challenge', 'POST', '{}');
+  equal(challenge.status, 200);
+  assert.match(challenge.body.nonce, /^[0-9a-f]{32}$/); checks++;
+  equal(docker('exec', socketBackend, 'stat', '-c', '%u:%g:%a', socketPath, socketPath + '/api.sock'), '1000:1000:750\n1000:1000:660');
+  assert.throws(() => docker('exec', socketWeb, 'wget', '-T', '2', '-qO-', 'http://nostalgex-socket-backend:8090/api/v1/status')); checks++;
+  const udp = createSocket('udp4');
+  const nonce = 'a'.repeat(32);
+  try {
+    const discovery = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Docker UDP discovery did not respond')), 5000);
+      udp.once('message', bytes => { clearTimeout(timeout); resolve(JSON.parse(bytes)); });
+      udp.send('NOSTALGEX-DISCOVER/1 ' + nonce, published(socketBackend, '8328/udp'), '127.0.0.1');
+    });
+    equal(discovery.nonce, nonce);
+    equal(discovery.origin, lanOrigin);
+    equal(discovery.id, status.body.server.id);
+  } finally { udp.close(); }
+
+  docker('kill', socketBackend);
+  equal((await waitFor(lanUrl + '/api/v1/status', 503)).status, 503);
+  docker('start', socketBackend);
+  await waitFor(lanUrl + '/api/v1/status', 200);
+  equal((await viaSocket(lanUrl, host, '/api/v1/status')).body.server.id, status.body.server.id);
+  equal((await viaSocket(loopbackUrl, local, '/api/v1/admin/session')).status, 401);
   console.log(`server-mode Docker smoke: ${checks} checks passed`);
 } finally {
   for (const name of new Set(containers)) { try { docker('rm', '-f', name); } catch { /* already gone */ } }
   if (createdVolume) docker('volume', 'rm', volume);
   if (createdKeyVolume) docker('volume', 'rm', keyVolume);
-  for (const name of new Set([...setupVolumes, ...resetVolumes, emptySetupData])) { try { docker('volume', 'rm', name); } catch { /* not created */ } }
+  for (const name of new Set([...setupVolumes, ...resetVolumes, emptySetupData, socketVolume])) { try { docker('volume', 'rm', name); } catch { /* not created */ } }
   if (createdNetwork) docker('network', 'rm', network);
 }
