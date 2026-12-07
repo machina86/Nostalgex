@@ -17,18 +17,8 @@ const browser = await engine.launch({ headless: true });
 let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
-async function checkHttpLayout(card, copy, button, option, sideBySide) {
-  const [bounds, text, action, checkbox] = await Promise.all([card, copy, button, option].map(node => node.boundingBox()));
-  assert(bounds && text && action && checkbox);
-  equal(checkbox.y >= Math.max(text.y + text.height, action.y + action.height), true);
-  equal(checkbox.x >= bounds.x && checkbox.x + checkbox.width <= bounds.x + bounds.width, true);
-  if (sideBySide) {
-    equal(action.x >= text.x + text.width, true);
-    equal(action.y < text.y + text.height && text.y < action.y + action.height, true);
-  }
-}
-
-async function fixture({ selfhost = true, origin = base, available = true, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof, guideChannelId = 70012, httpOrigin } = {}) {
+async function fixture({ selfhost = true, origin = base, available = true, adminHttpBlocked = false, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof,
+  lanViewer = false, guideChannelId = 70012, httpOrigin, ownerState, plexProof, indexFailed = false } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered, approvalFailure;
@@ -38,7 +28,8 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
     configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444',
     updatedRevision: '55555555-5555-4555-8555-555555555555' };
-  if (publishedDraft) saved = { state: 'published', configRevision: ids.configRevision, scopeEpoch: ids.scopeEpoch };
+  if (publishedDraft) saved = { state: 'published', configRevision: ids.configRevision, scopeEpoch: ids.scopeEpoch,
+    providerServerIds: publishedDraft.sources.map(source => source.providerServerId) };
   const now = Math.floor(Date.now() / 1000);
   const fail = code => ({ error: { code } });
   const guidePage = body => {
@@ -68,6 +59,9 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       const body = request.postDataJSON();
       paths.push({ path, headers, body });
       const reply = (status, json) => route.fulfill({ status, json });
+      if (path === 'guide-session' && url.protocol === 'http:' && url.hostname !== 'localhost' && !headers.authorization) {
+        return lanViewer ? reply(401, fail('browser_plex_access_required')) : reply(403, fail('lan_http_subnet_denied'));
+      }
       if (path === 'guide-session' && viewerProof && headers.authorization === 'Bearer ' + viewerProof) {
         viewerToken = 'nx_viewer_' + 'v'.repeat(43);
         editorToken = 'nx_editor_' + 'e'.repeat(43);
@@ -94,7 +88,25 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
       paths.push({ path, headers, body, method: request.method(), search: url.search });
       const reply = (status, json) => route.fulfill({ status, json });
       if (!available) return reply(404, fail('not_found'));
+      if (adminHttpBlocked) return reply(403, fail('lan_http_subnet_denied'));
+      if (path.startsWith('session/plex')) {
+        if (!ownerState) return reply(404, fail('not_found'));
+        if (path === 'session/plex' && !headers.authorization) return reply(200, { state: ownerState });
+        if (headers.authorization !== 'Bearer fixture-plex-owner') return reply(403, fail('plex_owner_required'));
+        if (path === 'session/plex/link') {
+          if (!authenticated || headers['x-nostalgex-csrf'] !== csrf) return reply(403, fail('csrf_required'));
+          ownerState = 'linked';
+          return reply(200, { state: ownerState });
+        }
+        if (path === 'session/plex/claim') ownerState = 'linked';
+        authenticated = ownerState === 'linked';
+        return reply(201, { role: 'admin', csrfToken: csrf });
+      }
       if (path === 'session') {
+        if (request.method() === 'DELETE') {
+          authenticated = false;
+          return reply(200, { state: 'signed_out' });
+        }
         authenticated = body?.administratorSecret === fixtureKey;
         return authenticated ? reply(201, { role: 'admin', csrfToken: csrf }) : reply(401, fail('admin_authentication_required'));
       }
@@ -133,8 +145,8 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
         saved = { ...saved, configRevision: ids.updatedRevision };
         return reply(200, saved);
       }
-      if (path === 'lineup/index-status') return reply(200, { state: 'ready', items: 5 });
-      if (path === 'lineup/schedule-status') return reply(200, { state: 'prepared', channels: 1 });
+      if (path === 'lineup/index-status') return reply(200, indexFailed ? { state: 'index_failed' } : { state: 'ready', items: 5 });
+      if (path === 'lineup/schedule-status') return reply(200, indexFailed ? { state: 'index_required' } : { state: 'prepared', channels: 1 });
       if (path === 'guide' && saved.state === 'published') {
         return reply(200, guidePage(body));
       }
@@ -158,26 +170,65 @@ async function fixture({ selfhost = true, origin = base, available = true, exist
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin + '/plex-tuner.html');
-  await page.evaluate(({ kind, snapshot, proof }) => {
+  await page.evaluate(({ kind, snapshot, proof, accountProof }) => {
     // Only the page's existing signed-in state is simulated. The Settings
     // route, markup, keyboard handling and networking run from the real tuner.
     mediaBackend = kind;
     plexConnected = true;
     if (snapshot) capturePlexLineupDraft = async () => snapshot;
+    if (accountProof) sessionStorage.setItem('plex90_user_token', accountProof);
     if (proof) {
       sessionStorage.setItem('plex90_user_token', proof);
       localStorage.setItem('nostalgex_published_lineup', '1');
     } else showConfig();
-  }, { kind: backend, snapshot: draft, proof: viewerProof });
+  }, { kind: backend, snapshot: draft, proof: viewerProof, accountProof: plexProof });
   if (!viewerProof) await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
   return { context, page, paths, errors, providerReady: value => { providerVerified = value; },
     ids,
+    indexReady: () => { indexFailed = false; },
     failApproval: (status, code) => { approvalFailure = { status, code }; },
     expireViewer: () => { viewerToken = editorToken = undefined; },
     expireSession: () => { authenticated = false; }, holdApproval(wait, entered) { pauseApproval = wait; approvalEntered = entered; } };
 }
 
 try {
+  const phoneOrigin = 'http://192.168.40.2:8080';
+  const setup = await fixture({ origin: phoneOrigin, ownerState: 'claimable', plexProof: 'fixture-plex-owner' });
+  const claim = setup.page.getByRole('button', { name: 'MAKE THIS PLEX ACCOUNT THE OWNER', exact: true });
+  await claim.waitFor();
+  equal(setup.paths.find(row => row.path === 'session/plex').headers.authorization, undefined);
+  equal(await setup.page.getByLabel('Server administrator key').isHidden(), true);
+  await claim.click();
+  await setup.page.getByRole('button', { name: 'APPROVE TV', exact: true }).waitFor();
+  equal(setup.paths.find(row => row.path === 'session/plex/claim').headers.authorization, 'Bearer fixture-plex-owner');
+  await setup.context.close();
+
+  const phoneOwner = await fixture({ origin: phoneOrigin, ownerState: 'linked', plexProof: 'fixture-plex-owner' });
+  await phoneOwner.page.getByRole('button', { name: 'APPROVE TV', exact: true }).waitFor();
+  equal(phoneOwner.paths.filter(row => row.path === 'session/plex').map(row => row.headers.authorization),
+    [undefined, 'Bearer fixture-plex-owner']);
+  await phoneOwner.page.getByLabel('TV approval code').fill('ABCD2345');
+  await phoneOwner.page.getByRole('button', { name: 'APPROVE TV', exact: true }).click();
+  await phoneOwner.page.getByText('Device approved. Continue on the TV.').waitFor();
+  equal(phoneOwner.paths.find(row => row.path === 'pairing/approve').body, { userCode: 'ABCD-2345' });
+  const logout = phoneOwner.page.waitForResponse(res => res.url().endsWith('/admin/session') && res.request().method() === 'DELETE');
+  await phoneOwner.page.evaluate(() => signOut());
+  equal((await logout).status(), 200);
+  await phoneOwner.context.close();
+
+  const otherAccount = await fixture({ origin: phoneOrigin, ownerState: 'linked', plexProof: 'fixture-other-account' });
+  await otherAccount.page.getByText('This Plex sign-in could not be verified as the server owner.').waitFor();
+  equal(await otherAccount.page.getByRole('button', { name: 'APPROVE TV', exact: true }).isHidden(), true);
+  await otherAccount.context.close();
+
+  const migrate = await fixture({ origin: phoneOrigin, ownerState: 'unlinked', plexProof: 'fixture-plex-owner' });
+  await migrate.page.getByLabel('Server administrator key').fill(fixtureKey);
+  await migrate.page.getByLabel('Server administrator key').press('Enter');
+  await migrate.page.getByRole('button', { name: 'MAKE THIS PLEX ACCOUNT THE OWNER', exact: true }).click();
+  await migrate.page.getByRole('button', { name: 'APPROVE TV', exact: true }).waitFor();
+  equal(migrate.paths.find(row => row.path === 'session/plex/link').headers['x-nostalgex-csrf'], csrf);
+  await migrate.context.close();
+
   const { context, page, paths, errors, providerReady, expireSession, holdApproval, failApproval } = await fixture();
   const panel = page.locator('#cfg-device-pairing');
   await panel.waitFor(); checks++;
@@ -277,41 +328,34 @@ try {
   }
 
   const draft = { schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture-plex', libraryIds: ['1'] }] };
-  const local = await fixture({ origin: 'http://tuner-fixture.example', draft });
+  const local = await fixture({ origin: 'http://tuner-fixture.example', draft, indexFailed: true });
   const localPanel = local.page.locator('#cfg-device-pairing');
   await localPanel.getByLabel('Server administrator key').fill(fixtureKey);
   const signIn = localPanel.getByRole('button', { name: 'SIGN IN' });
-  await checkHttpLayout(localPanel.locator('[data-pair-login] .cfg-row'), localPanel.locator('[data-pair-login] .cfg-sync-field'),
-    signIn, localPanel.locator('[data-pair-http]'), true);
-  equal(await signIn.isDisabled(), true);
-  await localPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
+  equal(await signIn.isEnabled(), true);
+  equal(await localPanel.getByRole('checkbox').count(), 0);
   await signIn.click();
   const allow = localPanel.getByRole('button', { name: 'ALLOW SYNC' });
   await allow.waitFor();
-  const lineupCard = localPanel.locator('[data-pair-lineup]');
-  const lineupCopy = lineupCard.locator(':scope > div').first();
-  const mediaHttp = lineupCard.locator('[data-pair-media-http]');
-  await checkHttpLayout(lineupCard, lineupCopy, allow, mediaHttp, true);
   await local.page.setViewportSize({ width: 420, height: 800 });
-  await checkHttpLayout(lineupCard, lineupCopy, allow, mediaHttp, false);
+  equal(await allow.isVisible(), true);
   await local.page.setViewportSize({ width: 1280, height: 720 });
   const localCode = localPanel.getByLabel('TV approval code');
   await localCode.fill('ab12'.repeat(8));
   await localCode.press('Enter');
-  await localPanel.getByText(/localhost address or over trusted HTTPS/).waitFor();
+  await localPanel.getByText(/when this server has a published lineup/).waitFor();
   equal(local.paths.some(row => row.path === 'roku/invite' || row.path === 'pairing/approve'), false);
   await localCode.fill(openCode);
   await localPanel.getByRole('button', { name: 'APPROVE' }).click();
   await localPanel.getByText('Device approved. Continue on the TV.').waitFor();
   equal(local.paths.find(row => row.path === 'pairing/approve').body, { userCode: 'ABCD-3456' });
-  await localPanel.getByLabel('Allow the server to contact Plex over LAN HTTP when required').check();
   await allow.click();
   await local.page.waitForURL('https://app.plex.tv/auth**');
   const returned = new URLSearchParams(new URL(local.page.url()).hash.slice(2)).get('forwardUrl');
   equal(returned, 'http://tuner-fixture.example/plex-tuner.html#sync-plex-return');
   equal(local.context.pages().length, 1);
   equal(local.paths.find(row => row.path === 'lineup/stage').body, { expectedRevision: null, draft });
-  equal(local.paths.find(row => row.path === 'lineup/consent/start').body, { draftId: local.ids.draftId, allowLanHttp: true });
+  equal(local.paths.find(row => row.path === 'lineup/consent/start').body, { draftId: local.ids.draftId, allowLanHttp: false });
   await local.page.goto(returned);
   await local.page.evaluate(snapshot => {
     plexConnected = true;
@@ -331,7 +375,10 @@ try {
   equal(await localPanel.locator('[data-pair-spinner]').isHidden(), true);
   equal(local.paths.some(row => row.path === 'lineup/publish'), false);
   await retry.click();
-  await localPanel.getByText('The shared guide is ready on this server.').waitFor();
+  await localPanel.getByText('Library indexing was interrupted. The server will retry automatically.').waitFor();
+  equal(await localPanel.getByRole('button', { name: 'RETRY', exact: true }).isHidden(), true);
+  local.indexReady();
+  await localPanel.getByText('The shared guide is ready on this server.').waitFor({ timeout: 20000 });
   equal(local.paths.filter(row => row.path === 'lineup/consent/poll').length, 2);
   equal(local.paths.filter(row => row.path === 'lineup/consent/verify').length, 2);
   const grid = local.page.locator('#grid-body');
@@ -371,6 +418,11 @@ try {
       stock: false, enabled: true, category: 'general', rules: {} }],
   } };
   const httpOrigin = 'http://192.168.40.2:8080';
+  const deniedHttp = await fixture({ origin: 'http://tuner-fixture.example', adminHttpBlocked: true });
+  await deniedHttp.page.getByText(/Server Sync over HTTP is unavailable from this network.*localhost web address on the Docker host/).waitFor();
+  equal(await deniedHttp.page.locator('#cfg-pair-secret').isHidden(), true);
+  equal(deniedHttp.paths.map(row => row.path), ['lineup/current']);
+  await deniedHttp.context.close();
   const locked = await fixture({ publishedDraft, origin: 'http://tuner-fixture.example', httpOrigin });
   equal(await locked.page.evaluate(async () => {
     sessionStorage.setItem('plex90_user_token', 'fixture-plex-account');
@@ -378,7 +430,7 @@ try {
     sessionStorage.removeItem('plex90_user_token');
     return restored;
   }), false);
-  equal(locked.paths.some(row => row.path === 'guide-session'), false);
+  equal(locked.paths.filter(row => row.path === 'guide-session').map(row => row.headers.authorization), [undefined]);
   await locked.page.evaluate(() => {
     hideConfig();
     showSharedGuide();
@@ -390,14 +442,44 @@ try {
   equal(await locked.page.locator('#rail-server').getAttribute('aria-selected'), 'true');
   const recoveryPanel = locked.page.locator('#cfg-device-pairing');
   await recoveryPanel.getByLabel('Server administrator key').fill(fixtureKey);
-  await recoveryPanel.getByLabel('Allow administrator sign-in over LAN HTTP').check();
   await recoveryPanel.getByRole('button', { name: 'SIGN IN' }).click();
   await locked.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
   equal(await recoveryPanel.getByLabel('TV approval code').count(), 1);
+  await recoveryPanel.getByLabel('TV approval code').fill('ab12'.repeat(8));
+  await recoveryPanel.getByRole('button', { name: 'APPROVE TV' }).click();
+  await recoveryPanel.getByText(/Setup code accepted/).waitFor();
+  equal(locked.paths.find(row => row.path === 'roku/invite').body, { code: 'ab12'.repeat(8) });
   equal(await recovery.isHidden(), true);
   equal(locked.errors, []);
   await locked.context.close();
   const viewerProof = 'fixture-plex-account';
+  const lan = await fixture({ publishedDraft, viewerProof, origin: 'http://tuner-fixture.example', lanViewer: true });
+  await lan.page.evaluate(async () => {
+    maybeChooseLibraries = async () => { throw new Error('Shared guide opened the standalone library picker'); };
+    await fetchPlexLibrary();
+  });
+  await lan.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
+  equal(lan.paths.filter(row => row.path === 'guide-session').map(row => row.headers.authorization), [undefined, 'Bearer ' + viewerProof]);
+  equal(lan.paths.some(row => row.path === 'session' || row.path === 'lineup/current'), false);
+  equal(lan.errors, []);
+  await lan.context.close();
+  const multi = await fixture({ publishedDraft, viewerProof, origin: 'http://tuner-fixture.example', lanViewer: true });
+  await multi.context.route('https://plex.tv/api/v2/resources?**', route => route.fulfill({ json: [
+    { name: 'Unrelated Plex', provides: 'server', clientIdentifier: 'other-plex', owned: true, connections: [{ uri: 'https://other-plex.fixture.example' }] },
+    { name: 'Published Plex', provides: 'server', clientIdentifier: 'fixture-plex', owned: true, connections: [{ uri: 'https://shared-plex.fixture.example' }] },
+  ] }));
+  const selectedSources = await multi.page.evaluate(async proof => {
+    plexToken = proof;
+    findWorkingConnection = async server => server.connections[0];
+    switchChannel = () => {};
+    await discoverServers();
+    return selectedServers.map(server => server.machineIdentifier);
+  }, viewerProof);
+  equal(selectedSources, ['fixture-plex']);
+  equal(await multi.page.locator('#server-picker').isHidden(), true);
+  await multi.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
+  equal(multi.errors, []);
+  await multi.context.close();
   const viewer = await fixture({ publishedDraft, viewerProof, origin: 'http://localhost:8081', guideChannelId: 1 });
   await viewer.context.route('https://shared-plex.fixture.example/photo/**', route => {
     const url = new URL(route.request().url());

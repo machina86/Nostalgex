@@ -20,7 +20,7 @@ const errors = new Map([
   ['lineup_consent_invalidated', 410], ['lineup_consent_in_progress', 409],
 ]);
 const uuid = (value) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
-export function createProviderSetupHandler({ ingress, sessions, setup, maintenance, lineupConsent }) {
+export function createProviderSetupHandler({ ingress, sessions, setup, maintenance, lineupConsent, allowHttpPlex }) {
   const authorize = createAdminRequestAuthorizer({ ingress, sessions });
   return async function handle(request, response) {
     const path = request.url?.split('?')[0];
@@ -48,7 +48,7 @@ export function createProviderSetupHandler({ ingress, sessions, setup, maintenan
       if (lineup) {
         if (operation === 'start') {
           if (!uuid(body.draftId) || typeof body.allowLanHttp !== 'boolean') throw new AdminSessionError(400, 'invalid_setup_request');
-          result = await lineupConsent.start(body.draftId, authorization, body.allowLanHttp);
+          result = await lineupConsent.start(body.draftId, authorization, allowHttpPlex ?? body.allowLanHttp);
         }
         if (operation === 'resume') result = lineupConsent.resume(authorization);
         if (operation === 'poll') result = await lineupConsent.poll(body.requestId, authorization);
@@ -66,7 +66,7 @@ export function createProviderSetupHandler({ ingress, sessions, setup, maintenan
       if (operation === 'resources') result = await setup.resources(body.requestId, authorization);
       if (operation === 'libraries') {
         if (!uuid(body.connectionId) || typeof body.allowLanHttp !== 'boolean') throw new AdminSessionError(400, 'invalid_setup_request');
-        result = await setup.libraries(body.requestId, body.connectionId, body.allowLanHttp, authorization);
+        result = await setup.libraries(body.requestId, body.connectionId, allowHttpPlex ?? body.allowLanHttp, authorization);
       }
       if (operation === 'complete') {
         if (body.confirm !== true || !Array.isArray(body.libraryIds)) throw new AdminSessionError(400, 'setup_confirmation_required');

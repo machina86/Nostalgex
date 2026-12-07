@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Actual setup/vault/runtime with deterministic provider fixtures, never accounts.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -368,6 +368,7 @@ try {
   const httpOrigin = 'http://192.168.40.2:8080';
   const httpHeaders = { Host: '192.168.40.2:8080', Origin: httpOrigin };
   const consentEnv = { NOSTALGEX_SERVER_MODE: 'on', NOSTALGEX_ADMIN_MODE: 'on', NOSTALGEX_ALLOW_LAN_HTTP: 'on',
+    NOSTALGEX_ALLOW_HTTP_ADMIN: 'on',
     NOSTALGEX_SERVER_DATA_DIR: consentWeb.directory, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, loopback.Origin, rokuOrigin, httpOrigin]),
     NOSTALGEX_ROKU_HTTP_ORIGIN: httpOrigin,
     NOSTALGEX_PROVIDER_MODE: 'on', NOSTALGEX_ROKU_PAIRING: 'on', NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.3"]',
@@ -462,8 +463,9 @@ try {
   const insecureOperator = await ask('/api/v1/admin/session', httpHeaders, { administratorSecret: consentWeb.secret });
   equal(insecureOperator.status, 201);
   const insecureInvite = await ask('/api/v1/admin/roku/invite', { ...httpHeaders,
-    Cookie: insecureOperator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': insecureOperator.body.csrfToken }, { code: setupCode });
-  equal(insecureInvite.body.error.code, 'roku_invite_requires_secure_admin');
+    Cookie: insecureOperator.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': insecureOperator.body.csrfToken }, { code: 'e5f6a7b8'.repeat(4) });
+  equal(insecureInvite.status, 201);
+  equal(insecureInvite.body, { origin: httpOrigin, state: 'registered' });
   const inviteKey = createHash('sha256').update('nostalgex-http-key:' + setupCode).digest();
   const inviteHandle = createHash('sha256').update('nostalgex-http-id:' + setupCode).digest('hex').slice(0, 32);
   const httpSession = { key: inviteKey, handle: inviteHandle };
@@ -555,6 +557,52 @@ try {
   const browserSession = '/api/v1/browser/guide-session', browserEditor = '/api/v1/browser/lineup/editor';
   const browserUpdate = '/api/v1/browser/lineup/update';
   const signedBrowser = (proof, headers = loopback) => ask(browserSession, { ...headers, Authorization: 'Bearer ' + proof }, {});
+  // Open a copy of the published volume with the root Compose LAN policy.
+  const oldRuntime = runtime;
+  const lanDirectory = join(temporary, 'lan-browser-runtime');
+  await cp(consentWeb.directory, lanDirectory, { recursive: true });
+  let lanRuntime;
+  try {
+    lanRuntime = await createServerRuntime({ env: { ...consentEnv, NOSTALGEX_SERVER_DATA_DIR: lanDirectory,
+      NOSTALGEX_BROWSER_LOOPBACK_ORIGIN: loopback.Origin, NOSTALGEX_ALLOW_HTTP_ADMIN: undefined,
+      NOSTALGEX_LAN_HTTP_SUBNETS: 'auto,10.20.30.0/24' }, fetch: consentWeb.fetch });
+    runtime = lanRuntime;
+    runtime.server.listen(0, '127.0.0.1'); await once(runtime.server, 'listening');
+    const home = { ...httpHeaders, 'X-Forwarded-Proto': 'http', 'X-Forwarded-For': '192.168.40.88' };
+    const admittedVlan = { ...home, 'X-Forwarded-For': '10.20.30.40' };
+    const other = { ...home, 'X-Forwarded-For': '192.168.41.88' };
+    equal((await ask(browserSession, home)).body.error.code, 'browser_plex_access_required');
+    equal((await ask(browserSession, admittedVlan)).body.error.code, 'browser_plex_access_required');
+    equal((await ask(browserSession, other)).body.error.code, 'lan_http_subnet_denied');
+    equal((await ask('/api/v1/admin/session', other, { administratorSecret: consentWeb.secret })).status, 403);
+    const lanAdmin = await ask('/api/v1/admin/session', admittedVlan, { administratorSecret: consentWeb.secret });
+    equal(lanAdmin.status, 201);
+    const lanAdminHeaders = { ...admittedVlan, Cookie: lanAdmin.headers['set-cookie'][0].split(';')[0],
+      'X-Nostalgex-CSRF': lanAdmin.body.csrfToken };
+    let invitation;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      invitation = await ask('/api/v1/admin/roku/invite', lanAdminHeaders, { code: 'f9e8d7c6'.repeat(4) });
+      if (invitation.status !== 409) break;
+      await delay(35);
+    }
+    equal(invitation.status, 201);
+    const lanViewer = await signedBrowser('fixture-account-token', home);
+    equal(lanViewer.status, 200);
+    equal(lanViewer.body.view.configRevision, published.body.configRevision);
+    equal(lanViewer.body.view.providerServerIds.toSorted(), collectionDraft.draft.sources.map(source => source.providerServerId).toSorted());
+    equal(lanViewer.headers['set-cookie'], undefined);
+    equal((await signedBrowser('fixture-other-editor-proof', home)).body.error.code, 'browser_plex_access_required');
+    const window = { fromSec: nowSec, toSec: nowSec + 1800, allChannels: true };
+    const viewerHeaders = { Authorization: 'Bearer ' + lanViewer.body.token };
+    const lanGuide = await ask('/api/v1/browser/guide', { ...home, ...viewerHeaders }, window);
+    equal(lanGuide.status, 200);
+    equal(lanGuide.body.airings.length > 0, true);
+    equal((await ask('/api/v1/browser/guide', { ...other, ...viewerHeaders }, window)).body.error.code, 'lan_http_subnet_denied');
+    equal((await signedBrowser('fixture-account-token', { ...rokuIngress, 'X-Forwarded-For': '203.0.113.20' })).status, 200);
+  } finally {
+    await lanRuntime?.close();
+    runtime = oldRuntime;
+  }
   equal((await signedBrowser('fixture-other-editor-proof')).body.error.code, 'browser_plex_access_required');
   const browser = await signedBrowser('fixture-account-token');
   equal(browser.status, 200);

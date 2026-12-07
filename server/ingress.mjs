@@ -1,5 +1,5 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { transportAllowed } from './access-policy.mjs';
 
@@ -61,13 +61,32 @@ export function createAttemptLimiter({ now = () => performance.now() } = {}) {
   };
 }
 
+export function createLanHttpNetworks(value, lanAddress) {
+  const networks = new BlockList();
+  if (value === 'off') return networks;
+  const entries = value.split(',').map((entry) => entry.trim());
+  if (entries.length > 16) throw new Error('Too many LAN HTTP networks');
+  for (const entry of entries) {
+    const [ip, bits, extra] = (entry === 'auto' ? `${lanAddress}/24` : entry).split('/');
+    const prefix = Number(bits);
+    const privateAddress = transportAllowed({ allowLanHttp: true, remoteAddress: ip }) && !ip.startsWith('127.');
+    const minimum = ip.startsWith('10.') ? 8 : ip.startsWith('172.') ? 12 : 16;
+    if (extra !== undefined || isIP(ip) !== 4 || !privateAddress || !/^[1-9][0-9]?$/.test(bits) || prefix < minimum || prefix > 32) {
+      throw new Error('LAN HTTP networks must be private IPv4 CIDRs');
+    }
+    networks.addSubnet(ip, prefix, 'ipv4');
+  }
+  return networks;
+}
+
 // Internal adapter for future protected routes. No caller body supplies trust.
 // Single trusted hop only: exact operator-configured proxy IPs, never a subnet,
 // DNS lookup, arbitrary proxy chain or X-Forwarded-Host. Proxies MUST overwrite
 // X-Forwarded-For/Proto and Host and strip all other forwarding headers.
-export function createIngressPolicy({ origins, allowLanHttp = false, trustedProxyAddresses = [], now } = {}) {
+export function createIngressPolicy({ origins, allowLanHttp = false, allowHttpAdmin = true, browserLocalOrigin,
+  lanHttpNetworks, trustedProxyAddresses = [], now } = {}) {
   if (!Array.isArray(origins) || !origins.length || origins.length > 16
-      || origins.some((value) => !origin(value)) || typeof allowLanHttp !== 'boolean'
+      || origins.some((value) => !origin(value)) || typeof allowLanHttp !== 'boolean' || typeof allowHttpAdmin !== 'boolean'
       || !Array.isArray(trustedProxyAddresses) || trustedProxyAddresses.length > 16
       || trustedProxyAddresses.some((value) => !address(value))) throw new Error('Invalid ingress configuration');
   const expected = new Set(origins.map(origin));
@@ -93,6 +112,11 @@ export function createIngressPolicy({ origins, allowLanHttp = false, trustedProx
       const scheme = encrypted ? 'https' : 'http';
       const effectiveOrigin = origin(`${scheme}://${headers.get('host') || ''}`);
       if (!effectiveOrigin || !expected.has(effectiveOrigin)) deny(403, 'host_denied');
+      const localBrowser = effectiveOrigin === browserLocalOrigin && (peer === '::1' || peer.startsWith('127.'));
+      const peerOnLan = Boolean(lanHttpNetworks) && isIP(peer) === 4 && lanHttpNetworks.check(peer, 'ipv4');
+      const lanBrowserAllowed = !encrypted && peerOnLan;
+      if (browser && lanHttpNetworks && !encrypted && !localBrowser && !lanBrowserAllowed) deny(403, 'lan_http_subnet_denied');
+      if (browser && !encrypted && !allowHttpAdmin && !localBrowser) deny(403, 'admin_https_required');
       const suppliedOrigin = headers.get('origin');
       if ((browser && !suppliedOrigin) || (suppliedOrigin !== undefined
           && (origin(suppliedOrigin) !== effectiveOrigin || suppliedOrigin.endsWith('/')))) deny(403, 'origin_denied');
@@ -103,7 +127,8 @@ export function createIngressPolicy({ origins, allowLanHttp = false, trustedProx
       // encoded separators or alternate path normalization at another hop.
       if (!/^\/api\/v1\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(request.url)) deny(400, 'invalid_target');
       if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) deny(405, 'method_not_allowed');
-      return Object.freeze({ remoteAddress: peer, encrypted, origin: effectiveOrigin });
+      return Object.freeze({ remoteAddress: peer, encrypted, origin: effectiveOrigin, ...(lanBrowserAllowed && { lanBrowserAllowed }),
+        ...(browser && (localBrowser || peerOnLan) && { browserOnLocalNetwork: true }) });
     },
   });
 }

@@ -7,6 +7,8 @@
     <field id="manualOrigin" type="boolean" />
     <field id="discover" type="boolean" />
     <field id="discovered" type="array" alwaysNotify="true" />
+    <field id="probeAddress" type="string" />
+    <field id="addressResult" type="assocarray" alwaysNotify="true" />
     <field id="advertisedServerId" type="string" />
     <field id="httpCode" type="string" />
     <field id="cancel" type="boolean" />

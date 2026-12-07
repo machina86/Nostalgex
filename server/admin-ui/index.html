@@ -19,7 +19,6 @@
       <p>Use the administrator secret created during local server setup. It is separate from your Plex password.</p>
       <form id="login-form" method="post" action="/admin/" autocomplete="off">
         <label for="admin-secret">Administrator secret</label><input id="admin-secret" type="password" autocomplete="off" spellcheck="false" required>
-        <label id="http-login" class="check" hidden><input id="http-ack" type="checkbox"><span>I understand this LAN HTTP connection is unencrypted and will carry my administrator secret over the network.</span></label>
         <button id="login" class="primary" type="submit">Sign in</button>
       </form>
     </section>
@@ -30,7 +29,7 @@
         <div class="actions"><button id="begin" class="primary" type="button">Sign in to Plex</button><button id="cancel" type="button" hidden>Cancel setup</button></div>
         <div id="signin-panel" class="step" hidden><h3>Checking Plex sign-in</h3><p>Plex returns you here after sign-in. If you cancelled there, cancel this setup and start again.</p><p id="poll-state" class="muted">Waiting for Plex approval…</p></div>
         <div id="connections-panel" class="step" hidden><fieldset><legend>Choose a registered server connection</legend><div id="connections"></div></fieldset>
-          <label id="media-http" class="check" hidden><input id="media-http-ack" type="checkbox"><span>I allow unencrypted HTTP access to this media server over my private network.</span></label><button id="libraries-load" type="button">Load libraries</button>
+          <button id="libraries-load" type="button">Load libraries</button>
         </div>
         <div id="libraries-panel" class="step" hidden><fieldset><legend>Choose video libraries</legend><div id="libraries"></div></fieldset>
           <div class="review"><h3>Review your selection</h3><p id="review-server"></p><ul id="review-libraries"></ul><p id="review-empty" class="muted">Select at least one library to continue.</p>

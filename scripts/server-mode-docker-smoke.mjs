@@ -14,6 +14,10 @@ const prefix = 'nx-status-test-' + randomUUID();
 const network = prefix + '-network';
 const volume = prefix + '-data';
 const keyVolume = prefix + '-provider-key';
+const setupVolumes = ['data', 'admin', 'provider'].map((name) => prefix + '-setup-' + name);
+const emptySetupData = prefix + '-empty-setup-data';
+const resetVolumes = [setupVolumes[0], prefix + '-reset-admin', prefix + '-reset-provider'];
+const setupMounts = ['/data', '/run/nostalgex-admin', '/run/nostalgex-provider'];
 const containers = [];
 let createdNetwork = false, createdVolume = false, createdKeyVolume = false, checks = 0;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -259,10 +263,91 @@ try {
   const keyMount = compose.services['nostalgex-server'].volumes.find((mount) => mount.target === '/run/nostalgex-provider');
   equal(keyMount.read_only, true); equal(keyMount.bind.create_host_path === true, false); // Compose omits false fields in normalized JSON.
   equal(compose.services.nostalgex.volumes.some((mount) => mount.target === '/run/nostalgex-provider'), false);
+
+  const readRootCompose = (overrides = {}) => JSON.parse(execFileSync('docker', ['compose', '--env-file', '.env.example', '-p', prefix, 'config', '--format', 'json'], {
+    encoding: 'utf8', env: { ...process.env, NOSTALGEX_LAN_IP: '192.168.1.20', NOSTALGEX_KEY_DIR: '',
+      NOSTALGEX_PROVIDER_KEY_DIR: '', NOSTALGEX_ADMIN_OUTPUT_DIR: '', ...overrides },
+  }));
+  const rootCompose = readRootCompose();
+  const init = rootCompose.services['nostalgex-init'];
+  const sync = rootCompose.services['nostalgex-server'];
+  equal(init.image, sync.image);
+  equal(init.network_mode, 'none');
+  equal(sync.depends_on['nostalgex-init'].condition, 'service_completed_successfully');
+  equal(sync.environment.NOSTALGEX_PLEX_OWNER, 'on');
+  equal(sync.volumes.find((mount) => mount.target === '/run/nostalgex-provider').read_only, true);
+  equal(sync.volumes.some((mount) => mount.target === '/run/nostalgex-admin'), false);
+  const checkKeyPaths = (resolved, providerDir, adminDir) => {
+    const setup = resolved.services['nostalgex-init'];
+    const backend = resolved.services['nostalgex-server'];
+    equal(setup.environment, { NOSTALGEX_PROVIDER_KEY_DIR: providerDir, NOSTALGEX_ADMIN_OUTPUT_DIR: adminDir });
+    equal(setup.volumes.find((mount) => mount.target === '/run/nostalgex-provider').source, providerDir);
+    equal(setup.volumes.find((mount) => mount.target === '/run/nostalgex-admin').source, adminDir);
+    equal(backend.volumes.find((mount) => mount.target === '/run/nostalgex-provider').source, providerDir);
+  };
+  checkKeyPaths(rootCompose, '/var/lib/nostalgex/provider-key', '/var/lib/nostalgex/admin-output');
+  checkKeyPaths(readRootCompose({ NOSTALGEX_KEY_DIR: '/example/keys' }), '/example/keys/provider-key', '/example/keys/admin-output');
+  checkKeyPaths(readRootCompose({ NOSTALGEX_KEY_DIR: '/example/keys', NOSTALGEX_PROVIDER_KEY_DIR: '/example/provider' }),
+    '/example/provider', '/example/keys/admin-output');
+  checkKeyPaths(readRootCompose({ NOSTALGEX_ADMIN_OUTPUT_DIR: '/example/admin' }), '/var/lib/nostalgex/provider-key', '/example/admin');
+
+  const mountArgs = (volumes) => volumes.flatMap((name, index) => ['-v', `${name}:${setupMounts[index]}`]);
+  const setup = (environment = init.environment, volumes = setupVolumes) => docker('run', '--rm', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges:true',
+    '--user', '0:0', '--cap-drop', 'ALL', ...init.cap_add.flatMap((cap) => ['--cap-add', cap]),
+    ...Object.entries(environment).flatMap(([name, value]) => ['-e', `${name}=${value}`]), ...mountArgs(volumes),
+    'nostalgex-server:ci', ...init.command);
+  const inspectSetup = (script, volumes = setupVolumes) => docker('run', '--rm', '--network', 'none', ...mountArgs(volumes), 'nostalgex-server:ci', 'sh', '-c', script);
+  const created = setup();
+  equal(created, 'Server Mode credentials created.\nAdministrator key file on the Docker host: /var/lib/nostalgex/admin-output/administrator.secret');
+  const files = '/data/identity.json /data/credentials.json /data/provider-vault.json /run/nostalgex-admin/administrator.secret /run/nostalgex-provider/provider.key';
+  equal(inspectSetup('stat -c "%u:%a" ' + files).split('\n'), Array(5).fill('1000:600'));
+  equal(JSON.parse(inspectSetup('cat /data/credentials.json')).administrator.plexOwnerHash, null);
+  const original = inspectSetup('cat ' + files + ' | sha256sum');
+  const retainedKeys = [emptySetupData, ...setupVolumes.slice(1)];
+  assert.throws(() => setup(init.environment, retainedKeys), (error) => error.status === 1 &&
+    error.stderr.includes('backend data volume is empty, but one or both host key files still exist') &&
+    error.stderr.includes('set NOSTALGEX_KEY_DIR to a new empty directory')); checks++;
+  equal(inspectSetup('ls -A /data', retainedKeys), '');
+  equal(inspectSetup('cat ' + files + ' | sha256sum'), original);
+  equal(setup().startsWith('Existing Server Mode credentials verified.'), true);
+  equal(inspectSetup('cat ' + files + ' | sha256sum') === original, true);
+
+  inspectSetup('mv /run/nostalgex-provider/provider.key /run/nostalgex-provider/saved');
+  assert.throws(setup, (error) => error.status === 1 &&
+    error.stderr.includes('its key file is missing at /var/lib/nostalgex/provider-key/provider.key') &&
+    error.stderr.includes('Set NOSTALGEX_KEY_DIR to the original key directory parent')); checks++;
+  equal(inspectSetup('test ! -e /run/nostalgex-provider/provider.key && echo preserved'), 'preserved');
+  inspectSetup('mv /run/nostalgex-provider/saved /run/nostalgex-provider/provider.key');
+  equal(inspectSetup('cat ' + files + ' | sha256sum') === original, true);
+  inspectSetup('mv /run/nostalgex-admin/administrator.secret /run/nostalgex-admin/saved');
+  equal(setup(), 'Server Mode storage is ready. Use the administrator key saved during the original setup.');
+  equal(inspectSetup('test ! -e /run/nostalgex-admin/administrator.secret && echo preserved'), 'preserved');
+  inspectSetup('mv /run/nostalgex-admin/saved /run/nostalgex-admin/administrator.secret');
+  const resetEnvironment = readRootCompose({ NOSTALGEX_KEY_DIR: '/example/new-keys' }).services['nostalgex-init'].environment;
+  const reset = () => setup(resetEnvironment, resetVolumes);
+  assert.throws(() => setup(init.environment, resetVolumes), (error) => error.status === 1 &&
+    error.stderr.includes('its key file is missing')); checks++;
+  inspectSetup('mv /data/.compose-key-paths.json /data/untracked');
+  assert.throws(reset, (error) => error.status === 1 && error.stderr.includes('its key file is missing')); checks++;
+  equal(setup().startsWith('Existing Server Mode credentials verified.'), true);
+
+  inspectSetup('touch /data/canonical-lineup.json /data/library-index.ndjson /data/channel-schedule.json /data/keep && mkdir /data/.library-index.pending');
+  const oldKeys = inspectSetup('cat /run/nostalgex-admin/administrator.secret /run/nostalgex-provider/provider.key | sha256sum');
+  assert.throws(reset, (error) => error.status === 1); checks++;
+  const stagedKeys = inspectSetup('cat /run/nostalgex-admin/administrator.secret /run/nostalgex-provider/provider.key | sha256sum', resetVolumes);
+  equal(stagedKeys === oldKeys, false);
+  inspectSetup('rmdir /data/.library-index.pending');
+  equal(reset().startsWith('Key directory changed. Server Mode vault, lineup and pairing state reset.'), true);
+  equal(inspectSetup('cat /run/nostalgex-admin/administrator.secret /run/nostalgex-provider/provider.key | sha256sum', resetVolumes) === stagedKeys, true);
+  equal(inspectSetup('cat /run/nostalgex-admin/administrator.secret /run/nostalgex-provider/provider.key | sha256sum') === oldKeys, true);
+  equal(inspectSetup('ls -A /data'), '.compose-key-paths.json\ncredentials.json\nidentity.json\nkeep\nprovider-vault.json\nuntracked');
+  equal(JSON.parse(inspectSetup('cat /data/credentials.json', resetVolumes)).administrator.plexOwnerHash, null);
+  equal(reset().startsWith('Existing Server Mode credentials verified.'), true);
   console.log(`server-mode Docker smoke: ${checks} checks passed`);
 } finally {
   for (const name of new Set(containers)) { try { docker('rm', '-f', name); } catch { /* already gone */ } }
   if (createdVolume) docker('volume', 'rm', volume);
   if (createdKeyVolume) docker('volume', 'rm', keyVolume);
+  for (const name of new Set([...setupVolumes, ...resetVolumes, emptySetupData])) { try { docker('volume', 'rm', name); } catch { /* not created */ } }
   if (createdNetwork) docker('network', 'rm', network);
 }

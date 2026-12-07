@@ -3534,9 +3534,6 @@
   }
   .cfg-sync-field > label { display: block; margin-bottom: 6px; }
   .cfg-sync-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-inline-start: auto; }
-  .cfg-sync-http { display: flex; align-items: baseline; gap: 8px; flex: 0 0 100%; }
-  .cfg-sync-http[hidden] { display: none; }
-  .cfg-sync-http input { flex-shrink: 0; margin: 0; }
   .cfg-sync-progress { display: flex; align-items: center; gap: 8px; }
   .cfg-sync-progress[hidden], .cfg-sync-spinner[hidden] { display: none; }
   .cfg-sync-spinner { width: 1em; height: 1em; flex: 0 0 auto; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: cfg-sync-spin 900ms linear infinite; }
@@ -4653,17 +4650,21 @@
         <div class="config-section-label">SERVER SYNC</div>
         <p class="cfg-row-desc" data-pair-message role="status"></p>
         <p class="cfg-row-desc" data-pair-edit-status role="status"></p>
+        <p class="cfg-row-desc" data-pair-transport-message hidden></p>
+        <div class="cfg-row cfg-row--wrap" data-pair-owner hidden>
+          <p class="cfg-row-desc" data-pair-owner-hint></p>
+          <button class="plex-btn" type="button" data-pair-owner-action></button>
+        </div>
         <form data-pair-login hidden>
           <div class="cfg-row cfg-row--wrap">
             <div class="cfg-sync-field">
               <label class="cfg-row-title" for="cfg-pair-secret">Server administrator key</label>
               <input id="cfg-pair-secret" type="password" autocomplete="off" required maxlength="52" aria-describedby="cfg-pair-secret-help">
-              <div id="cfg-pair-secret-help" class="cfg-row-desc">Use the key file created during server setup. The Docker setup guide saves it on the host at <code>/var/lib/nostalgex/<wbr>admin-output/<wbr>administrator.secret</code>.</div>
+              <div id="cfg-pair-secret-help" class="cfg-row-desc">Docker Compose creates the key on the server host at <code>/var/lib/nostalgex/<wbr>admin-output/<wbr>administrator.secret</code> by default. If you changed the administrator output directory, look there.</div>
             </div>
             <div class="cfg-sync-actions">
               <button class="plex-btn" type="submit">SIGN IN</button>
             </div>
-            <label class="cfg-sync-http" data-pair-http hidden><input type="checkbox"> <span>Allow administrator sign-in over LAN HTTP</span></label>
           </div>
         </form>
         <div class="cfg-row cfg-row--wrap" data-pair-lineup hidden>
@@ -4680,7 +4681,6 @@
             <button class="plex-btn" type="button" data-pair-cancel hidden>CANCEL</button>
             <button class="plex-btn" type="button" data-pair-disable hidden>DISABLE SYNC</button>
           </div>
-          <label class="cfg-sync-http" data-pair-media-http hidden><input type="checkbox"> <span>Allow the server to contact Plex over LAN HTTP when required</span></label>
         </div>
         <form data-pair-approval hidden>
           <div class="cfg-row cfg-row--wrap">
@@ -10966,7 +10966,8 @@
     if (tab === 'bundles') { showChannelsPage('list'); }
     if (tab === 'server' && plexConnected && !isDemoMode && mediaBackend === 'plex') {
       globalThis.NostalgexPairingSettings?.show(capturePlexLineupDraft,
-        (view, read, published) => showSharedGuide(view, read, false, published));
+        (view, read, published) => showSharedGuide(view, read, false, published),
+        sessionStorage.getItem('plex90_user_token'));
     } else globalThis.NostalgexPairingSettings?.hide();
     if (opts && opts.enter) enterConfigContent();
   }
@@ -11899,6 +11900,19 @@
         selectedServerIndices = new Set([0]);
         confirmMultiServerSelection();
       } else {
+        const read = browserGuideReader();
+        if (read) {
+          const view = await read('lineup/current', AbortSignal.timeout(8000)).catch(() => null);
+          const sources = view?.state === 'published' && view.providerServerIds;
+          if (Array.isArray(sources) && sources.length) {
+            const matches = sources.map(id => discoveredServers.findIndex(server => server.machineIdentifier === id));
+            if (matches.every(index => index >= 0)) {
+              selectedServerIndices = new Set(matches);
+              await confirmMultiServerSelection({ view, read });
+              return;
+            }
+          }
+        }
         // Default, as the Apple TV: every server you own is on, and servers shared with you start OFF and are one press
         // away, so a first setup never scans a friend's server by surprise. With none of your own, all start on
         // (scripts/nostalgex-library-picker.js, rule 4; scripts/library-picker-golden.json `serverDefaults`).
@@ -11989,7 +12003,7 @@
     connectBtn.type = 'button';
     connectBtn.textContent = 'CONTINUE';
     connectBtn.disabled = selectedServerIndices.size === 0;
-    connectBtn.addEventListener('click', confirmMultiServerSelection);
+    connectBtn.addEventListener('click', () => confirmMultiServerSelection());
     picker.appendChild(connectBtn);
   }
 
@@ -12013,7 +12027,7 @@
     if (btn) btn.focus({ preventScroll: true });
   }
 
-  async function confirmMultiServerSelection() {
+  async function confirmMultiServerSelection(shared) {
     if (selectedServerIndices.size === 0) return;
     document.getElementById('server-picker').classList.remove('active');
     document.getElementById('plex-waiting').classList.add('active');
@@ -12070,6 +12084,7 @@
     plexConnected = true;
     updateConfigPlexStatus();
     beginSignInChoices();
+    if (shared && showSharedGuide(shared.view, shared.read, true, false, true)) return;
     await fetchPlexLibrary();
   }
 
@@ -12344,7 +12359,7 @@
     // Close modal first so user sees immediate feedback
     document.getElementById('config-overlay').classList.remove('open');
     configVisible = false;
-    globalThis.NostalgexPairingSettings?.hide();
+    globalThis.NostalgexPairingSettings?.signOut();
     disconnectSharedGuide();
     sleepTimer.cancel();
     closePlaybackInfo();
@@ -14296,9 +14311,9 @@
 
   async function fetchPlexLibrary({ skipSharedGuide = false } = {}) {
     const LL = globalThis.NostalgexLibraryLoad;
-    // First setup: CHOOSE YOUR LIBRARIES, between the server step and the scan. Back goes to the server list.
-    if (await maybeChooseLibraries() === 'back') return;
     if (!skipSharedGuide && await restoreSharedGuide()) return;
+    // Standalone setup chooses libraries before scanning. A published lineup has its own selection.
+    if (await maybeChooseLibraries() === 'back') return;
     document.getElementById('plex-connect').style.display = 'none';
     document.getElementById('plex-waiting').classList.remove('active');
     document.getElementById('server-picker').classList.remove('active');

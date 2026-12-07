@@ -40,13 +40,17 @@ export function createAdminRequestAuthorizer({ ingress, sessions }) {
   };
 }
 
-export function createAdminSessionHandler({ ingress, sessions }) {
+export function createAdminSessionHandler({ ingress, sessions, plexOwner }) {
   if (typeof ingress?.authorize !== 'function' || !sessions
       || !['start', 'authorize', 'logout'].every((key) => typeof sessions[key] === 'function')) throw new Error('Invalid session HTTP adapter');
+  let verifyingOwner = 0;
   return async function handle(request, response) {
     // Let the owning router handle all other endpoints. Never claim pairing.
-    const restore = request.url?.split('?')[0] === PATH + '/restore';
-    if (!restore && request.url !== PATH && !request.url?.startsWith(PATH + '?')) return false;
+    const path = request.url?.split('?')[0];
+    const restore = path === PATH + '/restore';
+    const plexOperation = plexOwner && path?.startsWith(PATH + '/plex') ? path.slice((PATH + '/plex').length) : null;
+    const plexRoute = ['', '/claim', '/link'].includes(plexOperation);
+    if (!restore && !plexRoute && path !== PATH) return false;
     let context;
     function send(status, body, extra = {}) {
       const text = JSON.stringify(body) + '\n';
@@ -56,12 +60,64 @@ export function createAdminSessionHandler({ ingress, sessions }) {
     }
     try {
       context = ingress.authorize(request, { browser: true });
-      if (restore ? request.method !== 'POST' : !['GET', 'POST', 'DELETE'].includes(request.method)) {
+      if (restore || plexRoute ? request.method !== 'POST' : !['GET', 'POST', 'DELETE'].includes(request.method)) {
         throw new AdminSessionError(405, 'method_not_allowed');
+      }
+      const input = { sessionToken: sessionCookie(request, context.encrypted), origin: context.origin, encrypted: context.encrypted,
+        csrfToken: request.headers['x-nostalgex-csrf'] };
+      const sendSession = ({ sessionToken, ...view }) => send(201, view, { 'Set-Cookie': cookie(sessionToken, context.encrypted) });
+      if (plexRoute) {
+        if (request.headers['transfer-encoding'] !== undefined || ![undefined, '0'].includes(request.headers['content-length'])) {
+          throw new AdminSessionError(413, 'body_not_allowed');
+        }
+        const { credentials, verify } = plexOwner;
+        const state = credentials.plexOwnerState();
+        const header = request.headers.authorization;
+        if (plexOperation === '' && header === undefined) {
+          send(200, { state: state === 'claimable' && !context.browserOnLocalNetwork ? 'lan_required' : state });
+          return true;
+        }
+        if (plexOperation === '/claim' && !context.browserOnLocalNetwork) {
+          throw new AdminSessionError(403, 'plex_owner_claim_lan_required');
+        }
+        const accountToken = /^Bearer ([^\x00-\x20\x7f]{1,8192})$/.exec(header || '')?.[1];
+        if (!accountToken) throw new AdminSessionError(403, 'plex_owner_required');
+        const expected = plexOperation === '/claim' ? 'claimable' : plexOperation === '/link' ? 'unlinked' : 'linked';
+        if (state !== expected) throw new AdminSessionError(409, 'plex_owner_state_changed');
+        const authorization = plexOperation === '/link' ? sessions.createAuthorization(input) : null;
+        let principal;
+        if (verifyingOwner >= 4) throw new AdminSessionError(429, 'too_many_attempts');
+        verifyingOwner++;
+        try { principal = await verify(accountToken); }
+        catch (error) {
+          if (error.code === 'provider_auth_failed') throw new AdminSessionError(403, 'plex_owner_required');
+          throw new AdminSessionError(503, 'plex_owner_unavailable');
+        } finally { verifyingOwner--; }
+        if (!principal) throw new AdminSessionError(403, 'plex_owner_required');
+        if (plexOperation) {
+          try { await credentials.linkPlexOwner(principal, authorization ? () => Boolean(sessions.resolveAuthorization(authorization)) : undefined); }
+          catch (error) {
+            if (error.code === 'plex_owner_already_set') throw new AdminSessionError(409, 'plex_owner_state_changed');
+            if (error.code === 'admin_authorization_changed') throw new AdminSessionError(403, 'csrf_required');
+            throw error;
+          }
+        }
+        const administratorId = credentials.plexAdministratorId(principal);
+        if (!administratorId) throw new AdminSessionError(403, 'plex_owner_required');
+        if (authorization) send(200, { state: 'linked' });
+        else {
+          let existing;
+          if (input.sessionToken) {
+            try { existing = sessions.authorize(input); }
+            catch (error) { if (error.status !== 401) throw error; }
+          }
+          if (existing?.administratorId === administratorId) send(200, existing);
+          else sendSession(sessions.startForAdministrator({ ...input, administratorId }));
+        }
+        return true;
       }
       // Root credentials are accepted only in the explicitly typed login body.
       if (request.headers.authorization !== undefined) throw new AdminSessionError(400, 'authorization_header_not_allowed');
-      const sessionToken = sessionCookie(request, context.encrypted);
       if (request.method === 'POST' && !restore) {
         const body = await readJsonBody(request);
         if (Object.keys(body).join(',') !== 'administratorSecret' || typeof body.administratorSecret !== 'string'
@@ -69,13 +125,11 @@ export function createAdminSessionHandler({ ingress, sessions }) {
         let result;
         try { result = sessions.start({ administratorSecret: body.administratorSecret, origin: context.origin, encrypted: context.encrypted }); }
         finally { delete body.administratorSecret; } // Drop the parsed reference, not a secure-erasure claim.
-        const { sessionToken: issuedToken, ...view } = result;
-        send(201, view, { 'Set-Cookie': cookie(issuedToken, context.encrypted) });
+        sendSession(result);
       } else {
         if (request.headers['transfer-encoding'] !== undefined || (request.headers['content-length'] !== undefined && request.headers['content-length'] !== '0')) {
           throw new AdminSessionError(413, 'body_not_allowed');
         }
-        const input = { sessionToken, origin: context.origin, encrypted: context.encrypted, csrfToken: request.headers['x-nostalgex-csrf'] };
         if (request.method === 'GET' || restore) send(200, sessions.authorize(input));
         else {
           sessions.logout(input);
@@ -86,7 +140,7 @@ export function createAdminSessionHandler({ ingress, sessions }) {
       const known = error instanceof AdminSessionError || error instanceof IngressError;
       const status = known ? error.status : 503;
       send(status, { error: { code: known ? error.code : 'admin_sessions_unavailable' } }, {
-        Connection: 'close', ...(status === 405 ? { Allow: restore ? 'POST' : 'GET, POST, DELETE' } : {}),
+        Connection: 'close', ...(status === 405 ? { Allow: restore || plexRoute ? 'POST' : 'GET, POST, DELETE' } : {}),
         ...(status === 401 && context ? { 'Set-Cookie': cookie('', context.encrypted, true) } : {}),
       });
     }

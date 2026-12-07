@@ -10,6 +10,10 @@ sub runPairingPreview()
         m.top.discovered = NxDiscoverSyncServers()
         return
     end if
+    if NxToStr(m.top.probeAddress) <> "" then
+        m.top.addressResult = NxProbeSyncAddress(m.top.probeAddress)
+        return
+    end if
     origin = m.top.origin
     protectedHttp = Left(origin, 7) = "http://"
     if origin = "" or NxNormalizeSyncOrigin(origin) <> origin or (protectedHttp and m.top.manualOrigin <> true) then
@@ -101,6 +105,26 @@ sub runPairingPreview()
     end if
     m.top.status = NxPreviewPairingSession(origin, code, proof, started.json, clock)
 end sub
+
+function NxProbeSyncAddress(address as String) as Object
+    candidates = NxSyncAddressCandidates(address)
+    for each origin in candidates
+        reply = NxServerRequest("GET", origin + "/api/v1/status", { "Accept": "application/json" }, "", 5000, false, "common:/certs/ca-bundle.crt")
+        if reply.code = 200 then
+            id = NxSyncServerId(reply.json, Left(origin, 7) = "http://")
+            if id <> "" then return { origin: origin, id: id }
+            exit for
+        end if
+        failure = LCase(NxToStr(reply.failure))
+        if reply.code = -51 or reply.code = -60 or (reply.code = -35 and failure.Instr("certificate") >= 0) then
+            return { error: "certificate" }
+        end if
+        ' Plain HTTP listeners can answer a TLS ClientHello with plaintext.
+        plaintext = reply.code = -35 and (failure.Instr("wrong version number") >= 0 or failure.Instr("unknown protocol") >= 0)
+        if reply.code <> -7 and not plaintext then exit for
+    end for
+    return { error: "unavailable" }
+end function
 
 function NxPreviewWaitForHttpSetup(origin as String, body as String, pairingClock as Object) as Dynamic
     device = CreateObject("roDeviceInfo")

@@ -5,7 +5,7 @@ import { join, isAbsolute } from 'node:path';
 import { isIP } from 'node:net';
 import { transportAllowed } from './access-policy.mjs';
 import { createStatusServer } from './server.mjs';
-import { createIngressPolicy } from './ingress.mjs';
+import { createIngressPolicy, createLanHttpNetworks } from './ingress.mjs';
 import { openCredentialStore } from './credentials.mjs';
 import { createAdminSessions } from './admin-sessions.mjs';
 import { createAdminSessionHandler } from './admin-session-http.mjs';
@@ -35,11 +35,22 @@ import { createPlexPairingAdapters } from './plex-pairing.mjs';
 import { createDeviceRenewalHandler } from './device-renewal-http.mjs';
 import { createPairingHandler } from './pairing-http.mjs';
 import { createPlexFetch } from './plex-transport.mjs';
+import { createPlexJsonClient, plexPrincipalId } from './plex-client.mjs';
 
 // Provider selection is confined to composition; refresh policy is generic.
 const providerFactories = Object.freeze({ plex: { revalidator: createPlexProfileRevalidator, setup: createPlexIndexerSetup,
   consent: createPlexLineupConsent, lineupRevalidator: createPlexCanonicalRevalidator, libraryScan: createPlexLibraryScan,
   guidePlaybackReference: plexGuidePlaybackReference, pairing: createPlexPairingAdapters } });
+
+export class ProvisioningRequiredError extends Error {}
+
+async function requireProvisionedFile(file, message) {
+  const info = await lstat(file).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!info?.isFile()) throw new ProvisioningRequiredError(message);
+}
 
 function flag(value = 'off') {
   if (!['on', 'off'].includes(value)) throw new Error('Invalid runtime flag');
@@ -61,14 +72,31 @@ export function readRuntimeConfiguration(env = process.env) {
   let origins = [];
   let ingressOptions;
   let hasHttpsOrigin = false;
+  const publicHttpsOrigin = env.NOSTALGEX_PUBLIC_HTTPS_ORIGIN || '';
+  const tlsProxyIp = env.NOSTALGEX_TLS_PROXY_IP || '';
+  const allowHttpAdmin = flag(env.NOSTALGEX_ALLOW_HTTP_ADMIN);
+  const rokuHttpOrigin = env.NOSTALGEX_ROKU_HTTP_ORIGIN || '';
+  const allowHttpPlex = env.NOSTALGEX_ALLOW_HTTP_PLEX === undefined ? undefined : flag(env.NOSTALGEX_ALLOW_HTTP_PLEX);
   const browserLocalOrigin = env.NOSTALGEX_BROWSER_LOOPBACK_ORIGIN || undefined;
+  const plexOwner = flag(env.NOSTALGEX_PLEX_OWNER);
   if (flag(env.NOSTALGEX_ADMIN_MODE)) {
     origins = list(env.NOSTALGEX_SERVER_ORIGINS);
+    if (publicHttpsOrigin || tlsProxyIp) {
+      const target = new URL(publicHttpsOrigin);
+      if (target.protocol !== 'https:' || target.origin !== publicHttpsOrigin || isIP(tlsProxyIp) !== 4) {
+        throw new Error('A public HTTPS origin and exact TLS proxy IPv4 address are required');
+      }
+      if (Array.isArray(origins) && !origins.includes(publicHttpsOrigin)) origins.push(publicHttpsOrigin);
+    }
     const trustedProxyAddresses = list(env.NOSTALGEX_TRUSTED_PROXY_ADDRESSES || '[]');
     const allowLanHttp = flag(env.NOSTALGEX_ALLOW_LAN_HTTP);
+    const lanSetting = env.NOSTALGEX_LAN_HTTP_SUBNETS;
+    const lanHttpNetworks = lanSetting === undefined ? undefined :
+      createLanHttpNetworks(lanSetting, rokuHttpOrigin ? new URL(rokuHttpOrigin).hostname : '');
     if (browserLocalOrigin && (!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(browserLocalOrigin) ||
         !origins.includes(browserLocalOrigin))) throw new Error('Browser guide loopback origin must match configured ingress');
-    ingressOptions = { origins, trustedProxyAddresses, allowLanHttp };
+    ingressOptions = { origins, trustedProxyAddresses, allowLanHttp, browserLocalOrigin, lanHttpNetworks,
+      allowHttpAdmin: lanHttpNetworks !== undefined || env.NOSTALGEX_ALLOW_HTTP_ADMIN === undefined || allowHttpAdmin };
     ingress = createIngressPolicy(ingressOptions);
     hasHttpsOrigin = origins.some((value) => value.toLowerCase().startsWith('https:'));
     // This process serves HTTP only. HTTPS must be attested by an explicitly
@@ -84,9 +112,8 @@ export function readRuntimeConfiguration(env = process.env) {
     provider = { kind, keyFile };
   }
   const rokuPairingPreview = flag(env.NOSTALGEX_ROKU_PAIRING_PREVIEW);
-  const rokuPairing = flag(env.NOSTALGEX_ROKU_PAIRING);
+  const rokuPairing = flag(env.NOSTALGEX_ROKU_PAIRING) || Boolean(publicHttpsOrigin);
   if ((rokuPairing || rokuPairingPreview) && (!provider || !hasHttpsOrigin)) throw new Error('Roku pairing requires Plex and HTTPS ingress');
-  const rokuHttpOrigin = env.NOSTALGEX_ROKU_HTTP_ORIGIN || '';
   if (rokuHttpOrigin) {
     const target = new URL(rokuHttpOrigin);
     if (!provider || !origins.includes(rokuHttpOrigin) || target.origin !== rokuHttpOrigin || target.protocol !== 'http:' ||
@@ -107,7 +134,9 @@ export function readRuntimeConfiguration(env = process.env) {
   // Device polling and browser approval have independent limits even when
   // both arrive at the backend through the same nginx socket peer.
   const rokuHttpIngress = rokuHttpOrigin ? createIngressPolicy(ingressOptions) : null;
-  return { dataDirectory, name, ingress, provider, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin, rokuHttpOrigin, rokuHttpIngress };
+  if (plexOwner && (!provider || env.NOSTALGEX_LAN_HTTP_SUBNETS === undefined)) throw new Error('Plex ownership requires the private browser ingress policy');
+  return { dataDirectory, name, ingress, provider, plexOwner, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin,
+    rokuHttpOrigin, rokuHttpIngress, allowHttpAdmin, allowHttpPlex };
 }
 
 export async function createServerRuntime({ env = process.env, fetch = createPlexFetch() } = {}) {
@@ -128,20 +157,28 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
     if (config.ingress) {
       // Missing identity/credentials must not become fresh remote setup state.
       for (const file of ['identity.json', 'credentials.json']) {
-        const info = await lstat(join(config.dataDirectory, file));
-        if (!info.isFile()) throw new Error('Local administrator provisioning required');
+        await requireProvisionedFile(join(config.dataDirectory, file),
+          'Administrator files are missing or invalid. Check the Compose setup service and backend data volume. See docs/SERVER-MODE.md.');
       }
       credentials = await openCredentialStore({ dataDirectory: config.dataDirectory });
       sessions = createAdminSessions({ credentials });
-      const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions });
+      const serverId = config.provider ? await loadIdentity(config.dataDirectory) : undefined;
+      let plexOwner;
+      if (config.plexOwner) {
+        const plex = createPlexJsonClient({ clientId: 'nostalgex-server-' + serverId, fetch });
+        plexOwner = { credentials, verify: async token => plexPrincipalId(await plex('https://plex.tv/api/v2/user', token)) };
+      }
+      const sessionHandler = createAdminSessionHandler({ ingress: config.ingress, sessions, plexOwner });
       const uiHandler = await createAdminUiHandler({ ingress: config.ingress });
       let providerHandler, setupHandler, lineupHandler, guideHandler, renewalHandler, pairingHandler, rokuHttpHandler;
       if (config.provider) {
         const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
         const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
         const administratorAuthorization = createAdministratorAuthorizer({ credentials, sessions });
-        const info = await lstat(join(config.dataDirectory, 'provider-vault.json'));
-        if (!info.isFile()) throw new Error('Local provider vault provisioning required');
+        await requireProvisionedFile(join(config.dataDirectory, 'provider-vault.json'),
+          'Provider vault file is missing or invalid. Check the Compose setup service and backend data volume. See docs/SERVER-MODE.md.');
+        await requireProvisionedFile(config.provider.keyFile,
+          'Provider key file is missing or invalid. Check the configured key mount. For an existing deployment, restore the original key.');
         vault = await openProviderVault({ dataDirectory: config.dataDirectory, keyFile: config.provider.keyFile });
         canonical = await openCanonicalLineup({ storage: vault.openLineupStorage(), validate, catalog });
         staging = createLineupStaging({ administratorAuthorization, validate, readBase: canonical.base });
@@ -149,7 +186,6 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         maintenance = createProviderMaintenance({ vault, revalidator });
         await maintenance.start(); // Failure withholds verification but leaves admin recovery available.
         providerHandler = createProviderMaintenanceHandler({ ingress: config.ingress, sessions, maintenance });
-        const serverId = await loadIdentity(config.dataDirectory);
         const clientId = 'nostalgex-server-' + serverId;
         const provider = providerFactories[config.provider.kind];
         devicePairing = provider.pairing({ credentials, canonical, plex: { clientId }, fetch, administratorAuthorization });
@@ -167,7 +203,8 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         guideHandler = createGuideHandler({ ingress: config.ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions });
         if (config.rokuHttpOrigin) {
           rokuHttpHandler = createRokuHttpHandler({ ingress: config.ingress, deviceIngress: config.rokuHttpIngress, sessions, origin: config.rokuHttpOrigin,
-            serverId, localOrigin: config.browserLocalOrigin, ticketKey: vault.rokuHttpTicketKey(), pairing: pairingHandler,
+            serverId, localOrigin: config.browserLocalOrigin, allowHttpAdmin: config.allowHttpAdmin,
+            ticketKey: vault.rokuHttpTicketKey(), pairing: pairingHandler,
             approve: (code, authorization) => devicePairing.pairing.approve(code, authorization),
             renew: renewalHandler, guide: guideHandler, ready: () => channelSchedule.status().state === 'prepared' });
         }
@@ -179,7 +216,8 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
         void lineupMaintenance.start();
         lineupHandler = createLineupDraftHandler({ ingress: config.ingress, sessions, validate, staging, canonical, lineupConsent,
           maintenance: lineupMaintenance, libraryIndex, channelSchedule, browserSessions, rokuHttpOrigin: config.rokuHttpOrigin });
-        setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance, lineupConsent });
+        setupHandler = createProviderSetupHandler({ ingress: config.ingress, sessions, setup, maintenance, lineupConsent,
+          allowHttpPlex: config.allowHttpPlex });
       }
       handler = (request, response) => {
         if (closing) {

@@ -92,8 +92,11 @@ function proof(grant, validUntil, time, expiresAt) {
   return scope;
 }
 function validate(state, serverId) {
+  const administrator = state?.administrator;
+  const validOwner = keys(administrator, 'createdAt,id,plexOwnerHash,tokenHash') &&
+    (administrator.plexOwnerHash === null || hashed(administrator.plexOwnerHash));
   if (!keys(state, 'administrator,devices,schemaVersion,serverId,usedPairings') || state.schemaVersion !== 1 || state.serverId !== serverId
-      || !keys(state.administrator, 'createdAt,id,tokenHash') || !uuid(state.administrator.id) || !hashed(state.administrator.tokenHash) || !stamp(state.administrator.createdAt)
+      || (!validOwner && !keys(administrator, 'createdAt,id,tokenHash')) || !uuid(administrator.id) || !hashed(administrator.tokenHash) || !stamp(administrator.createdAt)
       || !Array.isArray(state.devices) || state.devices.length > 64 || !Array.isArray(state.usedPairings) || state.usedPairings.length > 160) fail('invalid_credential_store');
   const ids = new Set([state.administrator.id]), hashes = new Set([state.administrator.tokenHash]), pairings = new Set();
   for (const device of state.devices) {
@@ -116,7 +119,7 @@ function matches(secret, expected, role) {
   return timingSafeEqual(Buffer.from(hash(secret), 'hex'), Buffer.from(expected, 'hex'));
 }
 
-export async function bootstrapAdministrator({ dataDirectory, tokenFile, now = () => Math.floor(Date.now() / 1000) }) {
+export async function bootstrapAdministrator({ dataDirectory, tokenFile, allowPlexClaim = false, now = () => Math.floor(Date.now() / 1000) }) {
   const ctx = await context(dataDirectory);
   try {
     // Any existing file, even a corrupt one, must not be replaced by bootstrap.
@@ -124,6 +127,7 @@ export async function bootstrapAdministrator({ dataDirectory, tokenFile, now = (
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     const secret = token('admin');
     const state = { schemaVersion: 1, serverId: ctx.serverId, administrator: { id: randomUUID(), tokenHash: hash(secret), createdAt: now() }, devices: [], usedPairings: [] };
+    if (allowPlexClaim) state.administrator.plexOwnerHash = null;
     validate(state, ctx.serverId);
     const output = await tokenOutput(tokenFile, ctx.root);
     await writeExclusive(output, secret + '\n');
@@ -173,6 +177,21 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
     isAvailable() { return available(); },
     isAdministratorId(id) { return available() && state.administrator.id === id; },
     authenticate(secret) { return available() ? identify(secret) : null; },
+    plexOwnerState() {
+      if (!available()) fail('credential_store_unavailable');
+      const owner = state.administrator.plexOwnerHash;
+      return owner === undefined ? 'unlinked' : owner === null ? 'claimable' : 'linked';
+    },
+    plexAdministratorId(principal) {
+      return available() && state.administrator.plexOwnerHash === hash(principal) ? state.administrator.id : null;
+    },
+    linkPlexOwner(principal, authorize) {
+      return mutate((draft) => {
+        const owner = draft.administrator.plexOwnerHash;
+        if (typeof owner === 'string' || (owner === undefined && !authorize)) fail('plex_owner_already_set');
+        draft.administrator.plexOwnerHash = hash(principal);
+      }, authorize);
+    },
     authorizeLibrary(secret, resource) {
       const device = deviceRecord(secret);
       return !!device && device.grantValidUntil > now() && allowsLibraryRead(device.grant, resource);
@@ -301,7 +320,7 @@ export async function openCredentialStore({ dataDirectory, now = () => Math.floo
         const output = await tokenOutput(tokenFile, ctx.root);
         const secret = token('admin');
         await writeExclusive(output, secret + '\n');
-        draft.administrator = { id: randomUUID(), tokenHash: hash(secret), createdAt: now() };
+        draft.administrator = { ...draft.administrator, id: randomUUID(), tokenHash: hash(secret), createdAt: now() };
         return { administratorId: draft.administrator.id };
       });
     },

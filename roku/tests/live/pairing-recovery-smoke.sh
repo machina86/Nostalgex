@@ -48,6 +48,8 @@ sub Main()
     m.pairingPreviewDialog.text = m.pairingPreviewOrigin
     m.pairingPreviewDialog.buttonSelected = 0
     onSyncAddress()
+    m.syncAddressTask.addressResult = { origin: m.pairingPreviewOrigin, id: "replacement-id" }
+    onSyncAddressResult()
     checkRecovery(NxSavedSyncOrigin() = m.pairingPreviewOrigin, "manual entry keeps the link until confirmation")
     chooseRecoveryButton(0)
     checkRecovery(NxSavedSyncOrigin() = "" and m.pairingPreviewTask.origin = m.pairingPreviewOrigin, "same address can be paired again")

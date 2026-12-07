@@ -148,7 +148,8 @@ try {
   script = script.replaceAll('/tmp/nostalgex', output).replaceAll('/usr/share/nginx/html/config.json', join(temporary, 'no-config.json'));
   const entry = join(temporary, 'entry.sh'); await writeFile(entry, script);
   function configure(mode) {
-    return spawnSync('sh', [entry], { env: { ...process.env, PATH: fixture + ':' + process.env.PATH, NOSTALGEX_SERVER_MODE: mode, NOSTALGEX_SHARED_SETTINGS: 'on' }, encoding: 'utf8' });
+    return spawnSync('sh', [entry], { env: { ...process.env, PATH: fixture + ':' + process.env.PATH,
+      NOSTALGEX_SERVER_MODE: mode, NOSTALGEX_SHARED_SETTINGS: 'on', NOSTALGEX_TLS_PROXY_IP: '', NOSTALGEX_WEB_LOOPBACK: 'off' }, encoding: 'utf8' });
   }
   equal(configure('off').status, 0);
   await rejects(() => readFile(join(output, 'server.conf')));
@@ -164,14 +165,17 @@ try {
     'access_log off;',
     'error_log /dev/null;',
     'proxy_set_header Host $http_host;',
-    'proxy_set_header X-Forwarded-For $remote_addr;',
-    'proxy_set_header X-Forwarded-Proto $scheme;',
+    'proxy_set_header X-Forwarded-For $nostalgex_client_address;',
+    'proxy_set_header X-Forwarded-Proto $nostalgex_client_scheme;',
     'proxy_set_header Forwarded "";',
     'proxy_set_header X-Forwarded-Host "";',
     'proxy_set_header X-Forwarded-Port "";',
     'proxy_set_header X-Forwarded-Server "";',
     'proxy_set_header X-Real-IP "";',
   ]) equal(proxy.includes(directive), true);
+  const forwarding = await readFile(join(output + '-http', 'forwarding.conf'), 'utf8');
+  equal(forwarding.includes('default $remote_addr;'), true);
+  equal(forwarding.includes('default $scheme;'), true);
   equal((await readFile(join(output, 'settings.conf'), 'utf8')).includes('dav_methods PUT'), true);
   equal(configure('off').status, 0);
   await rejects(() => readFile(join(output, 'server.conf')));

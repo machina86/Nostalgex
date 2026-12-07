@@ -243,7 +243,7 @@ try {
   equal(signed.status, 200);
   equal(signed.headers.get('cache-control'), 'no-store');
   const viewer = await signed.json();
-  equal(viewer.view, { state: 'published', ...scope });
+  equal(viewer.view, { state: 'published', ...scope, providerServerIds: ['source-one', 'source-two'] });
   equal((await ask(viewer.token, dense, { ...adminPath, headers: { Origin: origin } })).status, 400);
   equal((await ask(viewer.token)).status, 401);
 

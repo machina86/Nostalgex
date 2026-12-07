@@ -3,11 +3,87 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-06 (Verify the Server Sync checkpoint)
+
+Updated the Server Mode smoke test to check nginx's mapped forwarding headers and its direct-connection defaults. The guide reader smoke test now expects the published Plex source IDs used for browser startup. The Roku pairing and recovery smoke tests passed in the BrightScript interpreter. Physical Roku verification of scheme-free address entry remains open.
+
+## 2026-12-06 (Clear the local Server Sync deployment for a fresh-start test)
+
+Removed the local Compose containers, both project volumes and three sets of generated credential files. Verified that Compose resolves the empty credential directories for the next first-run setup.
+
+## 2026-12-06 (Document Plex ownership in the Compose environment template)
+
+**Changed.** `.env.example` points first-time Server Sync users to the Plex owner claim in web Settings. The storage note explains that moving to an empty directory resets ownership and sharing.
+
+## 2026-12-06 (Keep Setup status current when library indexing retries)
+
+**Changed.** Server Sync Settings continues polling after an interrupted library index and tells the operator the server will retry. The server can finish preparing the saved lineup without another round of Plex consent. Rate-limited requests now show a specific retry message.
+
+**Validation.** A live lineup was published and verified before its index failed. The background retry finished and the LAN status endpoint reported the guide ready and pairing available. The updated Chromium and Firefox Settings fixtures each passed 123 checks, including automatic recovery from an interrupted index.
+
+## 2026-12-06 (Explain startup with a new volume and retained keys)
+
+**Changed.** The Compose initializer reports when an empty backend volume is paired with old host key files. The message explains how to start fresh with a new key directory or recover the volume that matches the retained keys.
+
+**Validation.** A live local build started with a fresh key directory while preserving the old files. The initializer exited successfully, both services became healthy, and the localhost and LAN URLs reported the Plex owner as claimable. The Docker smoke test passed 140 checks, including the retained-key case.
+
+## 2026-12-06 (Use a Plex account for Server Sync administration)
+
+**Changed.** A fresh root Compose installation can be claimed from the normal Server Sync settings on the configured LAN. The first verified Plex account that completes the claim becomes the owner. Existing installations can link an owner using their current administrator session. The owner uses Plex sign-in to manage lineups and approve TVs from allowed browsers, while the generated key remains available for local recovery.
+
+**Validation.** Concurrent claims produced one owner, and the owner could sign in again after a backend restart. A different account and an external HTTPS client could not claim a fresh server. The provider runtime passed 361 checks, Docker passed 137, and Chromium and Firefox passed 122 Settings checks each. Real Plex owner sign-in and physical Roku approval remain to be verified against a running deployment.
+
+## 2026-12-06 (Diagnose Docker Desktop LAN HTTP denial)
+
+**Changed.** The browser's subnet-denial message now points to the Docker host's localhost web address. The Server Mode guide explains why Docker Desktop can present LAN requests as originating from its bridge gateway and how to apply a gateway exception with host firewall filtering.
+
+**Validation.** A live credential-free probe reproduced the LAN 403 through the Docker Desktop gateway. The localhost probe reached the administrator authentication check. With the gateway explicitly allowed for the test, the shared guide loaded over LAN HTTP on both desktop and phone. The ingress smoke test passed 165 checks, and Chromium and Firefox passed 114 Settings checks each.
+
+## 2026-12-06 (Load the published guide automatically over LAN HTTP)
+
+**Changed.** The root Compose deployment applies one subnet policy to browser Server Sync and TV approval. It defaults to the private IPv4 `/24` containing the Docker host's configured LAN address. A newly signed-in browser loads the published Plex lineup before standalone library setup and uses the published Plex sources for initial server selection when they are available.
+
+**Validation.** Chromium and Firefox passed 114 checks each. Provider setup passed 458 checks, including a LAN viewer, an additional routed subnet, and approval from that subnet. A disposable Docker Desktop deployment rejected the rewritten client address by default and accepted it only when the bridge gateway was explicitly listed. HTTPS authentication remained available from outside the LAN range in the runtime fixture.
+
+## 2026-12-06 (Approve TVs through a reverse proxy and simplify Roku addresses)
+
+**Changed.** Root Compose accepts an HTTPS hostname from an explicitly trusted reverse proxy. Web Settings uses one deployment opt-in for plain LAN HTTP administration, with separate server-to-Plex transport settings. Manually entered Roku addresses try HTTPS first and can check a private HTTP address before asking the user to confirm. Certificate errors stop the fallback.
+
+**Validation.** A disposable Compose deployment with a TLS-terminating proxy verified Secure cookies, loopback login, rejection of spoofed forwarding, and LAN HTTP approval with the opt-in. The Docker, ingress, provider, browser and BrightScript smoke tests passed. The new Roku address behavior still needs a hardware check.
+
 ## 2026-12-06 (Let Roku choose a server during sync recovery)
 
 **Changed.** The Roku can open server discovery and manual address entry while waiting for the shared guide or after a connection failure. Cancelling keeps the saved link. Confirming starts a new pairing, including at the same address after a server reset. Choosing standalone clears the old link locally and continues with the existing Plex sign-in.
 
 **Validation.** The BrightScript recovery and pairing smoke tests passed. The updated ZIP was packaged and checked. The new recovery flow still needs a physical Roku check.
+
+## 2026-12-06 (Reset Server Mode when switching to an empty key directory)
+
+**Changed.** Root Compose records the paths that opened the saved vault. Selecting a different, empty key directory replaces the vault and keys and clears server-side lineup, guide, and pairing state. The setup service stages and verifies the replacement credentials before replacing active files. The environment template warns about the reset and explains how to move the existing keys.
+
+**Validation.** All 134 Docker smoke checks passed, including recovery after interrupted replacement. A disposable Compose project stopped, changed its key directory, and restarted healthy with a new identity and keys.
+
+## 2026-12-06 (Identify a missing provider key after container removal)
+
+**Changed.** When Compose finds a saved vault and the selected provider key is missing, the initializer reports the resolved key path. The setup guide explains how Docker Desktop container removal retains the data volume and how to start a separate fresh project.
+
+## 2026-12-06 (Configure one directory for Compose credentials)
+
+**Changed.** `NOSTALGEX_KEY_DIR` sets the parent of `admin-output/` and `provider-key/` in root Compose. It defaults to `/var/lib/nostalgex`. Existing overrides for either subdirectory still take precedence. The backend retains its read-only mount of the provider subdirectory.
+
+**Validation.** The Docker smoke suite passed 124 checks, including default paths, a custom parent, and legacy overrides. The running deployment switched to the parent setting and rebuilt with both credential files preserved.
+
+## 2026-12-06 (Provision Server Mode credentials during Compose startup)
+
+**Changed.** Root Compose runs an isolated setup service before the backend starts. It creates the administrator key and provider vault for a fresh install, checks existing storage on later starts, and reports the administrator key file on the Docker host. The web tuner and setup guide show where to find it. Operators upgrading a configured server keep their existing volume and provider key.
+
+**Validation.** A disposable Docker Desktop project started with an empty volume and absent credential directories. The setup service created private directories and mode 0600 credential files. A second `up` preserved both credentials. The Docker regression fixture also verified that a missing provider key blocks startup and a previously saved administrator key remains usable with its original store. The unconfigured local deployment was reprovisioned through the normal build command. Live Plex setup and Roku enrollment remain pending on that deployment.
+
+## 2026-12-06 (Explain missing Server Mode credentials at startup)
+
+**Changed.** A fresh root Compose deployment reported an unhealthy backend when its required credential files were absent. Startup now identifies missing administrator, provider vault, and provider key files without printing paths or credentials. The setup guide puts provisioning before the first start and describes the loopback port setting for hosts with a port conflict.
+
+**Validation.** Provisioned the fresh deployment and rebuilt both services with the normal Compose command. Both containers became healthy. The web tuner and proxied status endpoint returned HTTP 200 through both published addresses from the Docker host. The runtime, provider runtime, credential and server mode smoke tests passed. Plex consent and Roku pairing on this deployment are pending.
 
 ## 2026-12-06 (Show where to find the administrator key)
 

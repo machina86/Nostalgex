@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { createAttemptLimiter, createIngressPolicy, readJsonBody, IngressError } from '../server/ingress.mjs';
+import { createAttemptLimiter, createIngressPolicy, createLanHttpNetworks, readJsonBody, IngressError } from '../server/ingress.mjs';
 
 let checks = 0;
 const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
@@ -72,6 +72,28 @@ for (const Origin of ['null', 'https://nostalgex.example.test:8080', 'http://evi
 }
 equal(authorize({ headers: { Origin: fixtureOrigin, 'Sec-Fetch-Site': 'same-origin' } }, {}, true).origin, fixtureOrigin);
 denied(() => authorize({}, {}, true), 403, 'origin_denied');
+const browserLocalOrigin = 'http://localhost:8080';
+const strictAdmin = { ...proxy, origins: [fixtureOrigin, browserLocalOrigin], allowHttpAdmin: false, browserLocalOrigin };
+denied(() => authorize({ headers: { Origin: fixtureOrigin } }, strictAdmin, true), 403, 'admin_https_required');
+const localHeaders = { Host: 'localhost:8080', Origin: browserLocalOrigin };
+denied(() => authorize({ headers: localHeaders }, strictAdmin, true), 403, 'admin_https_required');
+equal(authorize({ peer: '172.20.0.2', headers: { ...localHeaders, ...forwarded, 'X-Forwarded-For': '127.0.0.1' } }, strictAdmin, true).origin, browserLocalOrigin);
+equal(authorize({ headers: { Origin: fixtureOrigin } }, strictAdmin).encrypted, false);
+equal(authorize({ headers: { Origin: fixtureOrigin } }, { ...strictAdmin, allowHttpAdmin: true }, true).origin, fixtureOrigin);
+const lanPolicy = { ...strictAdmin, allowHttpAdmin: true,
+  lanHttpNetworks: createLanHttpNetworks('auto,10.20.30.0/24', '192.168.1.20') };
+equal(authorize({ headers: { Origin: fixtureOrigin } }, lanPolicy, true).lanBrowserAllowed, true);
+equal(authorize({ peer: '172.20.0.2', headers: { ...forwarded, Origin: fixtureOrigin } }, lanPolicy, true).lanBrowserAllowed, true);
+denied(() => authorize({ peer: '172.20.0.2', headers: { ...forwarded, 'X-Forwarded-For': '192.168.2.25', Origin: fixtureOrigin } }, lanPolicy, true), 403, 'lan_http_subnet_denied');
+denied(() => authorize({ peer: '192.168.2.25', headers: localHeaders }, lanPolicy, true), 403, 'lan_http_subnet_denied');
+denied(() => authorize({ headers: { Origin: fixtureOrigin } }, { ...lanPolicy, lanHttpNetworks: createLanHttpNetworks('off') }, true), 403, 'lan_http_subnet_denied');
+equal(authorize({ headers: { Origin: fixtureOrigin }, peer: '192.168.2.25' }, lanPolicy).lanBrowserAllowed, undefined);
+equal(authorize({ peer: '172.20.0.2', headers: { ...localHeaders, ...forwarded, 'X-Forwarded-For': '127.0.0.1' } }, lanPolicy, true).origin, browserLocalOrigin);
+equal(authorize({ peer: '192.0.2.1', encrypted: true, headers: { Host: 'nostalgex.example.test', Origin: 'https://nostalgex.example.test' } },
+  { ...lanPolicy, origins: ['https://nostalgex.example.test'] }, true).encrypted, true);
+for (const value of ['10.20.30.0/0', '192.168.0.0/15', '172.32.0.0/12', '127.0.0.1/32', '192.0.2.1/32', 'auto,', 'off,auto']) {
+  assert.throws(() => createLanHttpNetworks(value, '192.168.1.20')); checks++;
+}
 for (const site of ['cross-site', 'same-site', 'invalid']) denied(() => authorize({ headers: { 'Sec-Fetch-Site': site } }), 403, 'origin_denied');
 const duplicate = fixture(); duplicate.rawHeaders.push('host', 'evil.example.test');
 denied(() => createIngressPolicy(options).authorize(duplicate), 400, 'invalid_headers');

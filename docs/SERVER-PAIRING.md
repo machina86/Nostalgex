@@ -10,8 +10,11 @@ pairing setting enables manual setup in the regular app.
 ## Configure the sync lineup in web Settings
 
 Sign in to Plex and select servers and libraries in the normal web tuner.
-Open **Settings → Servers & Accounts → Server Sync**. The section restores your
-server administrator session and shows the sign-in form if it has expired.
+Open **Settings → Servers & Accounts → Server Sync**. With root Compose, claim
+the fresh server using the Plex account you want to administer it. On an
+existing deployment, link the Plex account after signing in with the current
+administrator key. Settings can open an administrator session from the linked
+Plex account on any allowed browser.
 **Allow sync** stages your selections and opens Plex consent in the same tab.
 The existing tuner sign-in serves playback. Plex consent gives the server
 access to build the shared guide when the tuner is closed. Plex may ask you to
@@ -22,9 +25,13 @@ as the server verifies the selected libraries, saves the lineup, and builds the
 shared guide. The pane reports when the guide is ready on the server or when a
 step needs attention. **Disable sync** retires the shared lineup.
 
-On an opted-in LAN HTTP deployment, acknowledge the unencrypted administrator
-connection before entering the server key. Plex consent takes place on
-`app.plex.tv`, and the backend obtains its Plex credential directly from Plex.
+Root Compose allows browser administration and the shared guide on localhost,
+trusted HTTPS, and LAN HTTP from the IPv4 `/24` containing `NOSTALGEX_LAN_IP` by
+default. Use `NOSTALGEX_LAN_HTTP_SUBNETS` for a different network or an additional
+one. Plex consent takes place on `app.plex.tv`, and the
+backend obtains its Plex credential directly from Plex. Root Compose uses
+`NOSTALGEX_ALLOW_HTTP_PLEX=on` separately to permit registered private HTTP
+connections to Plex. See the [Compose guide](SERVER-MODE.md#use-server-sync-from-another-device).
 
 ## Connect the regular Roku app
 
@@ -207,8 +214,9 @@ code private until the client has saved the bearer or completed recovery.
 
 In the self-hosted web tuner, enter the TV code under
 **Settings → Servers & Accounts → Server Sync** and select **Approve**.
-The panel restores the same-origin administrator session or prompts for
-the server administrator key. Settings shows progress while the server
+The panel restores the administrator session for the current address. On a
+root Compose deployment with a linked Plex owner, it can also open a session
+using that Plex sign-in. Settings shows progress while the server
 checks the code and approves the TV. Approval requires verified Plex proof.
 
 ## Provider and library authorization

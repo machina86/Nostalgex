@@ -1,5 +1,5 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
-import { createServerRuntime } from './runtime.mjs';
+import { createServerRuntime, ProvisioningRequiredError } from './runtime.mjs';
 
 try {
   const runtime = await createServerRuntime();
@@ -17,7 +17,8 @@ try {
   });
   runtime.server.listen(8090, '0.0.0.0', () => console.log('Nostalgex Server API listening on port 8090.'));
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, shutdown);
-} catch {
-  console.error('Nostalgex Server could not start. Check opt-in, ingress configuration and provisioned local storage.');
+} catch (error) {
+  const detail = error instanceof ProvisioningRequiredError ? error.message : 'Check opt-in, ingress configuration and provisioned local storage.';
+  console.error('Nostalgex Server could not start. ' + detail);
   process.exitCode = 1;
 }

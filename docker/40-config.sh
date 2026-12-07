@@ -58,11 +58,43 @@ TLS
 fi
 
 # Optional backend routing. The ordinary image remains static unless explicitly on.
-# Fixed internal service name: no environment value is interpolated into nginx code.
-rm -f /tmp/nostalgex/server.conf /tmp/nostalgex/server-proxy.inc
+# Fixed internal service name and, optionally, one validated TLS proxy address.
+rm -f /tmp/nostalgex/server.conf /tmp/nostalgex/server-proxy.inc /tmp/nostalgex/web-loopback.conf
+mkdir -p /tmp/nostalgex-http
+rm -f /tmp/nostalgex-http/forwarding.conf
 case "${NOSTALGEX_SERVER_MODE:-off}" in
   off) ;;
   on)
+    if [ "${NOSTALGEX_WEB_LOOPBACK:-off}" = on ]; then
+      printf 'listen 8081;\n' > /tmp/nostalgex/web-loopback.conf
+    fi
+    tls_proxy="${NOSTALGEX_TLS_PROXY_IP:-}"
+    if [ -n "$tls_proxy" ] && ! printf '%s\n' "$tls_proxy" | awk -F. '
+      NR != 1 || NF != 4 { invalid = 1 }
+      { for (i = 1; i <= NF; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) invalid = 1 }
+      END { exit (NR != 1 || invalid) }'; then
+      echo "$0: NOSTALGEX_TLS_PROXY_IP must be a single IPv4 address." >&2
+      exit 1
+    fi
+    {
+      printf 'geo $nostalgex_tls_proxy { default 0;\n'
+      if [ -n "$tls_proxy" ]; then printf '    %s 1;\n' "$tls_proxy"; fi
+      cat <<'FORWARDING'
+}
+map "$nostalgex_tls_proxy:$http_x_forwarded_proto" $nostalgex_client_scheme {
+    default $scheme;
+    "1:https" https;
+}
+map "$nostalgex_tls_proxy:$http_x_forwarded_proto" $nostalgex_forwarded_address {
+    default $remote_addr;
+    "1:https" $http_x_forwarded_for;
+}
+map $server_port $nostalgex_client_address {
+    default $nostalgex_forwarded_address;
+    8081 127.0.0.1;
+}
+FORWARDING
+    } > /tmp/nostalgex-http/forwarding.conf
     cat > /tmp/nostalgex/server-proxy.inc <<'PROXY'
     resolver 127.0.0.11 valid=10s ipv6=off;
     resolver_timeout 1s;
@@ -70,11 +102,11 @@ case "${NOSTALGEX_SERVER_MODE:-off}" in
     proxy_pass $nostalgex_api;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
-    # One ingress hop. Never append a caller's purported peer or TLS state.
+    # The backend receives exactly one peer and TLS state, attested by nginx.
     # Host stays client-supplied for the backend's explicit origin allowlist.
     proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $nostalgex_client_address;
+    proxy_set_header X-Forwarded-Proto $nostalgex_client_scheme;
     proxy_set_header Forwarded "";
     proxy_set_header X-Forwarded-Host "";
     proxy_set_header X-Forwarded-Port "";

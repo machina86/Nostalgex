@@ -13,7 +13,9 @@ const messages = {
   provider_access_denied: 'Plex access changed. Start setup again and review the available libraries.',
   provider_auth_failed: 'Plex could not verify this sign-in. Start setup again.',
   invalid_provider_selection: 'That selection is no longer available. Choose a connection and load its libraries again.',
-  lan_http_confirmation_required: 'Acknowledge private HTTP access before loading this connection.',
+  lan_http_confirmation_required: 'Choose an HTTPS Plex connection or enable NOSTALGEX_ALLOW_HTTP_PLEX on the server.',
+  admin_https_required: 'Open the administrator page over HTTPS or on the server’s localhost address.',
+  lan_http_subnet_denied: 'Open the HTTPS address or check NOSTALGEX_LAN_HTTP_SUBNETS for this network.',
   provider_retry_later: 'The connection check is waiting before retrying. Check status for the remaining time.',
   provider_verifying: 'A connection check is already running.', provider_not_configured: 'No Plex access has been saved yet.',
   provider_authorization_changed: 'Access changed while saving. Check the saved connection before trying again.',
@@ -29,11 +31,11 @@ function resetSetup() {
   state.epoch++; stopTimers(); state.requestId = null; state.phase = 'idle'; state.connection = null;
   state.connections = []; state.libraries = []; state.selected.clear(); state.busy = false;
   $('connections').replaceChildren(); $('libraries').replaceChildren(); $('review-libraries').replaceChildren();
-  $('confirm').checked = false; $('media-http-ack').checked = false;
+  $('confirm').checked = false;
 }
 function forgetSession() {
   resetSetup(); state.csrf = null; state.status = null; state.retryAt = 0;
-  $('admin-secret').value = ''; $('http-ack').checked = false; render();
+  $('admin-secret').value = ''; render();
 }
 async function api(path, { body, auth = true, method = 'POST', keepalive = false } = {}) {
   if (auth && !state.csrf) throw Object.assign(new Error(), { status: 401 });
@@ -74,7 +76,7 @@ function render() {
   const signedIn = Boolean(state.csrf), active = Boolean(state.requestId);
   $('login-panel').hidden = signedIn || state.blocked;
   $('workspace').hidden = !signedIn; $('logout').hidden = !signedIn;
-  $('login').disabled = state.busy || (location.protocol === 'http:' && !$('http-ack').checked);
+  $('login').disabled = state.busy;
   $('admin-secret').disabled = state.busy;
   $('status-refresh').disabled = state.busy;
   $('begin').disabled = state.busy || active || !state.canSetup;
@@ -82,11 +84,10 @@ function render() {
   $('cancel').hidden = !active; $('cancel').disabled = state.phase === 'saving';
   $('signin-panel').hidden = state.phase !== 'signin';
   $('connections-panel').hidden = !active || !state.connections.length;
-  $('media-http').hidden = !state.connection?.requiresLanHttp;
-  $('libraries-load').disabled = state.busy || !state.connection || (state.connection.requiresLanHttp && !$('media-http-ack').checked);
+  $('libraries-load').disabled = state.busy || !state.connection;
   $('libraries-panel').hidden = !state.libraries.length;
   $('save').disabled = state.busy || !state.selected.size || !$('confirm').checked;
-  $('confirm').disabled = state.busy; $('media-http-ack').disabled = state.busy;
+  $('confirm').disabled = state.busy;
   for (const input of [...$('connections').querySelectorAll('input'), ...$('libraries').querySelectorAll('input')]) input.disabled = state.busy;
   $('review-empty').hidden = state.selected.size > 0;
   $('review-server').textContent = state.connection ? `${state.connection.name} · ${state.connection.origin}` : '';
@@ -137,7 +138,7 @@ function choices(rows) {
     const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'connection'; radio.value = choice.id;
     const text = document.createElement('span'), name = document.createElement('strong'), address = document.createElement('small');
     name.textContent = choice.name; address.textContent = choice.origin; text.append(name, address); label.append(radio, text);
-    radio.addEventListener('change', () => { state.connection = choice; state.libraries = []; state.selected.clear(); $('libraries').replaceChildren(); $('confirm').checked = false; $('media-http-ack').checked = false; render(); });
+    radio.addEventListener('change', () => { state.connection = choice; state.libraries = []; state.selected.clear(); $('libraries').replaceChildren(); $('confirm').checked = false; render(); });
     return label;
   }));
 }
@@ -168,7 +169,7 @@ $('login-form').addEventListener('submit', (event) => {
   void run(async (epoch) => { let view; try { view = await api('session', { auth: false, body }); } finally { delete body.administratorSecret; }
     if (epoch === state.epoch) { activate(view); await loadStatus(epoch); } });
 });
-$('http-ack').addEventListener('change', render); $('media-http-ack').addEventListener('change', render); $('confirm').addEventListener('change', render);
+$('confirm').addEventListener('change', render);
 $('status-refresh').addEventListener('click', () => { void run(loadStatus); });
 $('revalidate').addEventListener('click', () => { void run(async (epoch) => { await api('provider/revalidate'); await loadStatus(epoch); }); });
 $('begin').addEventListener('click', () => {
@@ -191,7 +192,7 @@ $('begin').addEventListener('click', () => {
 });
 $('libraries-load').addEventListener('click', () => { void run(async (epoch) => {
   state.libraries = []; state.selected.clear(); $('libraries').replaceChildren(); $('confirm').checked = false; render();
-  const result = await api('provider/setup/libraries', { body: { requestId: state.requestId, connectionId: state.connection.id, allowLanHttp: $('media-http-ack').checked } });
+  const result = await api('provider/setup/libraries', { body: { requestId: state.requestId, connectionId: state.connection.id, allowLanHttp: state.connection.requiresLanHttp } });
   if (epoch !== state.epoch) return;
   if (!Array.isArray(result.libraries) || result.libraries.length > 128 || result.libraries.some((l) => !l || typeof l.id !== 'string' || typeof l.name !== 'string')) throw new Error('Invalid libraries');
   state.libraries = result.libraries; state.selected.clear(); $('confirm').checked = false;
@@ -247,6 +248,5 @@ window.addEventListener('pagehide', () => {
   forgetSession();
 });
 window.addEventListener('pageshow', (event) => { if (event.persisted) void restore(); });
-$('http-login').hidden = location.protocol !== 'http:';
 $('transport').textContent = location.protocol === 'http:' ? 'LAN HTTP · unencrypted transport' : 'HTTPS transport';
 void restore();

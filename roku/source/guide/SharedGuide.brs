@@ -98,6 +98,20 @@ function NxNormalizeSyncOrigin(value as String) as String
     return scheme + address
 end function
 
+function NxSyncAddressCandidates(value as String) as Object
+    address = LCase(value.Trim())
+    origin = NxNormalizeSyncOrigin(address)
+    candidates = []
+    if origin = "" then return candidates
+    candidates.Push(origin)
+    if Left(address, 8) = "https://" or Left(address, 7) = "http://" then return candidates
+    if Right(address, 1) = "/" then address = Left(address, Len(address) - 1)
+    if address.Instr(":") < 0 then address = address + ":8080"
+    lan = NxNormalizeSyncOrigin("http://" + address)
+    if lan <> "" then candidates.Push(lan)
+    return candidates
+end function
+
 function NxSyncServerId(status as Dynamic, protectedHttp = false as Boolean) as String
     if type(status) <> "roAssociativeArray" then return ""
     if status.service <> "nostalgex" or status.apiVersion <> 1 then return ""

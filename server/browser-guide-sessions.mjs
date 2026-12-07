@@ -13,9 +13,8 @@ export function createBrowserGuideSessions({ canonical, clientId, fetch, localOr
   const sessions = new Map();
   let verifying = 0;
   function requireTransport(context) {
-    // Proxied HTTP is allowed only for the exact origin an operator has
-    // bound to host loopback. Ordinary LAN HTTP never carries Plex proof.
-    if (!context.encrypted && !(loopbackOrigin.test(context.origin) &&
+    // LAN permission comes from ingress and is checked for each viewer request.
+    if (!context.encrypted && !context.lanBrowserAllowed && !(loopbackOrigin.test(context.origin) &&
         (loopback(context.remoteAddress) || context.origin === localOrigin))) fail(403, 'browser_guide_requires_secure_origin');
   }
   function prune() {
@@ -52,7 +51,9 @@ export function createBrowserGuideSessions({ canonical, clientId, fetch, localOr
         const shared = { expiresAt, origin: context.origin, scopeEpoch: current.scopeEpoch, principal };
         sessions.set(hash(token), { ...shared, role: 'viewer' });
         sessions.set(hash(editorToken), { ...shared, role: 'editor' });
-        return { token, editorToken, expiresAt, view: { state: 'published', configRevision: current.configRevision, scopeEpoch: current.scopeEpoch } };
+        const providerServerIds = current.consent.sources.map(({ grant }) => grant.providerServerId);
+        return { token, editorToken, expiresAt, view: { state: 'published', configRevision: current.configRevision,
+          scopeEpoch: current.scopeEpoch, providerServerIds } };
       } finally { verifying--; }
     },
     lookup(context, token, role = 'viewer') {

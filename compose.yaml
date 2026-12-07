@@ -1,5 +1,9 @@
-# Fork build with Plex Server Mode. See docs/SERVER-MODE.md for first-time setup.
+# Fork build with Plex Server Mode. The setup service provisions fresh credentials.
 x-nostalgex-source: &nostalgex-source "${NOSTALGEX_BUILD_CONTEXT:-https://github.com/machina86/Nostalgex.git#feature/server-sync}"
+x-nostalgex-server-image: &nostalgex-server-image "${COMPOSE_PROJECT_NAME}-nostalgex-server"
+# Keep the individual overrides for existing deployments with custom paths.
+x-nostalgex-provider-key-dir: &nostalgex-provider-key-dir "${NOSTALGEX_PROVIDER_KEY_DIR:-${NOSTALGEX_KEY_DIR:-/var/lib/nostalgex}/provider-key}"
+x-nostalgex-admin-output-dir: &nostalgex-admin-output-dir "${NOSTALGEX_ADMIN_OUTPUT_DIR:-${NOSTALGEX_KEY_DIR:-/var/lib/nostalgex}/admin-output}"
 
 services:
   nostalgex:
@@ -7,7 +11,7 @@ services:
       context: *nostalgex-source
       dockerfile: Dockerfile
     ports:
-      - "127.0.0.1:${NOSTALGEX_WEB_PORT:-8080}:8080"
+      - "127.0.0.1:${NOSTALGEX_WEB_PORT:-8080}:8081"
       # Serves the web tuner and proxies Roku sync requests to the backend.
       - "${NOSTALGEX_LAN_IP:?Set the Docker host's private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}:8080"
     networks:
@@ -17,6 +21,8 @@ services:
       NOSTALGEX_SERVER_MODE: "on"
       NOSTALGEX_ENRICHMENT: "${NOSTALGEX_ENRICHMENT:-on}"
       NOSTALGEX_SHARED_SETTINGS: "${NOSTALGEX_SHARED_SETTINGS:-on}"
+      NOSTALGEX_TLS_PROXY_IP: "${NOSTALGEX_TLS_PROXY_IP:-}"
+      NOSTALGEX_WEB_LOOPBACK: "on"
     read_only: true
     tmpfs:
       - /tmp
@@ -29,7 +35,42 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
+  nostalgex-init:
+    image: *nostalgex-server-image
+    pull_policy: never
+    user: "0:0"
+    command: ["node", "server/compose-init.mjs"]
+    environment:
+      NOSTALGEX_PROVIDER_KEY_DIR: *nostalgex-provider-key-dir
+      NOSTALGEX_ADMIN_OUTPUT_DIR: *nostalgex-admin-output-dir
+    network_mode: none
+    read_only: true
+    healthcheck:
+      disable: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    volumes:
+      - nostalgex-server-data:/data
+      - type: bind
+        source: *nostalgex-provider-key-dir
+        target: /run/nostalgex-provider
+        bind:
+          create_host_path: true
+      - type: bind
+        source: *nostalgex-admin-output-dir
+        target: /run/nostalgex-admin
+        bind:
+          create_host_path: true
+
   nostalgex-server:
+    image: *nostalgex-server-image
     build:
       context: *nostalgex-source
       dockerfile: docker/server.Dockerfile
@@ -41,22 +82,29 @@ services:
       NOSTALGEX_ADMIN_MODE: "on"
       NOSTALGEX_PROVIDER_MODE: "on"
       NOSTALGEX_PROVIDER_KIND: plex
+      NOSTALGEX_PLEX_OWNER: "on"
       NOSTALGEX_PROVIDER_KEY_FILE: /run/nostalgex-provider/provider.key
       NOSTALGEX_SERVER_ORIGINS: '["http://localhost:${NOSTALGEX_WEB_PORT:-8080}","http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"]'
       NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["${NOSTALGEX_WEB_PROXY_IP:-172.30.248.10}"]'
       NOSTALGEX_BROWSER_LOOPBACK_ORIGIN: "http://localhost:${NOSTALGEX_WEB_PORT:-8080}"
       NOSTALGEX_ALLOW_LAN_HTTP: "on"
+      NOSTALGEX_LAN_HTTP_SUBNETS: "${NOSTALGEX_LAN_HTTP_SUBNETS:-auto}"
+      NOSTALGEX_ALLOW_HTTP_PLEX: "${NOSTALGEX_ALLOW_HTTP_PLEX:-off}"
+      NOSTALGEX_PUBLIC_HTTPS_ORIGIN: "${NOSTALGEX_PUBLIC_HTTPS_ORIGIN:-}"
+      NOSTALGEX_TLS_PROXY_IP: "${NOSTALGEX_TLS_PROXY_IP:-}"
       NOSTALGEX_ROKU_HTTP_ORIGIN: "http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"
+      NOSTALGEX_ROKU_DISCOVERY_ORIGIN: "http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"
       NOSTALGEX_ROKU_DISCOVERY: "${NOSTALGEX_ROKU_DISCOVERY:-on}"
     read_only: true
     volumes:
       - nostalgex-server-data:/data
       - type: bind
-        source: "${NOSTALGEX_PROVIDER_KEY_DIR:?Set the absolute path to the private provider key directory}"
+        source: *nostalgex-provider-key-dir
         target: /run/nostalgex-provider
         read_only: true
-        bind:
-          create_host_path: false
+    depends_on:
+      nostalgex-init:
+        condition: service_completed_successfully
     security_opt:
       - no-new-privileges:true
     cap_drop:

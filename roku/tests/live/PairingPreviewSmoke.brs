@@ -15,6 +15,26 @@ sub Main()
             return
         end if
     end for
+    for each probe in [
+        { address: "192.168.1.10:8080", code: -7, failure: "", expected: "http://192.168.1.10:8080", attempts: 2 }
+        { address: "192.168.1.10", code: -7, failure: "", expected: "http://192.168.1.10:8080", attempts: 2 }
+        { address: "192.168.1.10:8080", code: -35, failure: "wrong version number", expected: "http://192.168.1.10:8080", attempts: 2 }
+        { address: "192.168.1.10:8080", code: -60, failure: "", expected: "certificate", attempts: 1 }
+        { address: "192.168.1.10:8080", code: -35, failure: "certificate verify failed", expected: "certificate", attempts: 1 }
+        { address: "https://192.168.1.10:8080", code: -7, failure: "", expected: "unavailable", attempts: 1 }
+        { address: "192.0.2.10:8080", code: -7, failure: "", expected: "unavailable", attempts: 1 }
+        { address: "192.168.1.10", code: 200, failure: "", expected: "https://192.168.1.10", attempts: 1 }
+    ]
+        g.addressProbe = probe
+        probe.requests = 0
+        result = NxProbeSyncAddress(probe.address)
+        received = NxToStr(result.origin) + NxToStr(result.error)
+        if received <> probe.expected or probe.requests <> probe.attempts then
+            print "PREVIEW FAILED address probe"; probe.address; " "; received
+            return
+        end if
+    end for
+    g.addressProbe = invalid
     nonce = "123456781234432183211234567890ab"
     advert = { service: "nostalgex", apiVersion: 1, nonce: nonce, name: "Fixture Sync",
         origin: "https://preview.example.test", id: "12345678-1234-4123-8123-123456789abc", ready: true }
@@ -183,6 +203,17 @@ function NxPlexResolveSaved(servers as Object, enabled as Object) as Dynamic
 end function
 
 function NxServerRequest(method as String, url as String, headers as Object, body as String, timeout as Integer, plex as Boolean, certificates as String) as Object
+    probe = GetGlobalAA().addressProbe
+    if probe <> invalid then
+        probe.requests = probe.requests + 1
+        if method <> "GET" or headers.Count() <> 1 or body <> "" then return { code: 400 }
+        protectedHttp = Left(url, 7) = "http://"
+        if not protectedHttp and probe.code <> 200 then return { code: probe.code, failure: probe.failure }
+        capability = "roku_pairing"
+        if protectedHttp then capability = "roku_http_pairing"
+        return { code: 200, json: { service: "nostalgex", apiVersion: 1, capabilities: [capability],
+            server: { id: "12345678-1234-4123-8123-123456789abc" } } }
+    end if
     test = GetGlobalAA().previewTest
     test.requests = test.requests + 1
     code = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

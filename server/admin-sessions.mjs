@@ -55,21 +55,25 @@ export function createAdminSessions({ credentials, now = Date.now, monotonicNow 
     if (typeof supplied !== 'string' || !/^nx_csrf_[A-Za-z0-9_-]{43}$/.test(supplied)
         || !timingSafeEqual(Buffer.from(supplied), Buffer.from(expected))) fail(403, 'csrf_required');
   }
+  function startForAdministrator({ administratorId, origin, encrypted }, time = ready()) {
+    if (!validContext({ origin, encrypted })) fail(403, 'admin_context_required');
+    if (!credentials.isAdministratorId(administratorId)) fail(401, 'admin_authentication_required');
+    if (records.size >= 32) fail(503, 'admin_session_capacity');
+    const sessionToken = 'nx_session_' + randomBytes(32).toString('base64url'), key = digest(sessionToken);
+    const record = { administratorId, origin, encrypted,
+      authorization: Object.freeze({}),
+      expiresUtc: time.utc + ABSOLUTE_MS, expiresMono: time.mono + ABSOLUTE_MS,
+      idleUtc: time.utc + IDLE_MS, idleMono: time.mono + IDLE_MS };
+    records.set(key, record);
+    authorizations.set(record.authorization, { key, record });
+    return Object.freeze({ sessionToken, ...view(key, record) });
+  }
   return Object.freeze({
+    startForAdministrator,
     start({ administratorSecret, origin, encrypted } = {}) {
       const time = ready();
-      if (!validContext({ origin, encrypted })) fail(403, 'admin_context_required');
       const actor = credentials.authenticate(administratorSecret);
-      if (actor?.role !== 'admin' || !credentials.isAdministratorId(actor.id)) fail(401, 'admin_authentication_required');
-      if (records.size >= 32) fail(503, 'admin_session_capacity');
-      const sessionToken = 'nx_session_' + randomBytes(32).toString('base64url'), key = digest(sessionToken);
-      const record = { administratorId: actor.id, origin, encrypted,
-        authorization: Object.freeze({}),
-        expiresUtc: time.utc + ABSOLUTE_MS, expiresMono: time.mono + ABSOLUTE_MS,
-        idleUtc: time.utc + IDLE_MS, idleMono: time.mono + IDLE_MS };
-      records.set(key, record);
-      authorizations.set(record.authorization, { key, record });
-      return Object.freeze({ sessionToken, ...view(key, record) });
+      return startForAdministrator({ administratorId: actor?.role === 'admin' ? actor.id : undefined, origin, encrypted }, time);
     },
     authorize(input = {}, { mutation = false } = {}) {
       const { time, key, record } = lookup(input);

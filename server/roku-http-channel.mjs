@@ -43,7 +43,8 @@ export function openRokuMessage(key, message) {
   return JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8'));
 }
 
-export function createRokuHttpHandler({ ingress, deviceIngress, sessions, origin, serverId, localOrigin, ticketKey, pairing, approve, renew, guide, ready, now = Date.now }) {
+export function createRokuHttpHandler({ ingress, deviceIngress, sessions, origin, serverId, localOrigin, allowHttpAdmin = false,
+  ticketKey, pairing, approve, renew, guide, ready, now = Date.now }) {
   const invitations = new Map(), challenges = new Map();
   const authorizeAdmin = createAdminRequestAuthorizer({ ingress, sessions });
   const isLoopback = value => value === '::1' || /^127\./.test(value);
@@ -96,7 +97,8 @@ export function createRokuHttpHandler({ ingress, deviceIngress, sessions, origin
         const { context, authorization } = authorizeAdmin(request);
         if (request.method !== 'POST') fail(405, 'method_not_allowed');
         const loopbackOrigin = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(context.origin);
-        if (!context.encrypted && !(loopbackOrigin && (isLoopback(context.remoteAddress) || context.origin === localOrigin))) {
+        if (!context.encrypted && !context.lanBrowserAllowed && !allowHttpAdmin &&
+            !(loopbackOrigin && (isLoopback(context.remoteAddress) || context.origin === localOrigin))) {
           fail(403, 'roku_invite_requires_secure_admin');
         }
         if (!ready()) fail(409, 'roku_guide_not_ready');

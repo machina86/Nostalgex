@@ -61,8 +61,8 @@ try {
   await page.goto(base + '/admin/');
   await page.locator('#admin-secret').waitFor({ state: 'visible' });
   await page.waitForFunction(() => !document.getElementById('admin-secret').disabled);
-  equal(await page.locator('#login').isDisabled(), true);
-  await page.locator('#admin-secret').fill(secret); await page.locator('#http-ack').check(); await page.locator('#login').click();
+  equal(await page.locator('#login').isEnabled(), true);
+  await page.locator('#admin-secret').fill(secret); await page.locator('#login').click();
   await page.getByRole('heading', { name: 'No saved connection' }).waitFor(); checks++;
   equal(await page.locator('#admin-secret').inputValue(), '');
   equal(await page.evaluate(() => document.cookie), '');
@@ -84,10 +84,9 @@ try {
   equal(await page.locator('#connections').textContent().then((text) => text.includes(fixtureName)), true);
   equal(await page.locator('#connections img').count(), 0);
   const httpChoice = page.locator('.choice').filter({ hasText: 'http://10.20.30.40' }).getByRole('radio');
-  await httpChoice.check(); equal(await page.locator('#libraries-load').isDisabled(), true);
-  await page.locator('#media-http-ack').check(); equal(await page.locator('#libraries-load').isEnabled(), true);
+  await httpChoice.check(); equal(await page.locator('#libraries-load').isEnabled(), true);
   await page.locator('.choice').filter({ hasText: media }).getByRole('radio').check();
-  equal(await page.locator('#media-http').isHidden(), true);
+  equal(await page.locator('#media-http-ack').count(), 0);
   await page.locator('#libraries-load').click(); await page.locator('#libraries input').first().waitFor();
   equal(await page.locator('#libraries img').count(), 0);
   await page.locator('#libraries input').first().check(); equal(await page.locator('#save').isDisabled(), true);
@@ -111,7 +110,7 @@ try {
   await page.locator('#logout').click(); releaseStart();
   await page.locator('#login-panel').waitFor(); await page.waitForTimeout(100);
   equal(await page.locator('#workspace').isHidden(), true); equal(await page.locator('#connections').textContent(), '');
-  equal(await page.locator('#admin-secret').inputValue(), ''); equal(await page.locator('#http-ack').isChecked(), false);
+  equal(await page.locator('#admin-secret').inputValue(), ''); equal(await page.locator('#http-ack').count(), 0);
   equal(failures, []);
   await browser.close(); browser = undefined; await runtime.close(); runtime = undefined;
   const vault = await openProviderVault({ dataDirectory, keyFile }); equal(vault.getVerifiedProfile(), null); equal(vault.readForRevalidation().grant.libraryIds, ['1']); await vault.close();

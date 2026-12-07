@@ -12,7 +12,7 @@ import { bootstrapAdministrator, openCredentialStore } from '../server/credentia
 import { initializeProviderVault, openProviderVault } from '../server/provider-vault.mjs';
 import { createPlexCanonicalRevalidator, createPlexProfileRevalidator } from '../server/plex-profile.mjs';
 import { createProviderMaintenance } from '../server/provider-maintenance.mjs';
-import { createServerRuntime, readRuntimeConfiguration } from '../server/runtime.mjs';
+import { createServerRuntime, ProvisioningRequiredError, readRuntimeConfiguration } from '../server/runtime.mjs';
 import { createLineupDraftValidator, LineupDraftError } from '../server/lineup-draft.mjs';
 import { openCanonicalLineup } from '../server/canonical-lineup.mjs';
 import { createLineupDraftHandler } from '../server/lineup-draft-http.mjs';
@@ -44,11 +44,11 @@ const draft = {
   },
 };
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-async function fixture(seed = true) {
+async function fixture(seed = true, allowPlexClaim = false) {
   let time = 1800000000, mono = 0;
   const directory = join(temporary, 'data-' + serial++), keyFile = directory + '.key', tokenFile = directory + '.admin';
   const now = () => time, monotonicNow = () => mono;
-  await bootstrapAdministrator({ dataDirectory: directory, tokenFile, now });
+  await bootstrapAdministrator({ dataDirectory: directory, tokenFile, allowPlexClaim, now });
   const secret = (await readFile(tokenFile, 'utf8')).trim(), credentials = await openCredentialStore({ dataDirectory: directory, now });
   await initializeProviderVault({ dataDirectory: directory, keyFile });
   let vault = await openProviderVault({ dataDirectory: directory, keyFile, now });
@@ -447,8 +447,14 @@ try {
     assert.throws(() => readRuntimeConfiguration({ ...f.env, ...extra })); checks++;
   }
   const missing = await fixture(false); await missing.vault.close(); await missing.credentials.close();
+  const vaultFile = join(missing.directory, 'provider-vault.json');
+  await rename(vaultFile, vaultFile + '.saved');
+  await assert.rejects(() => createServerRuntime({ env: missing.env, fetch: missing.fetch }),
+    (error) => error instanceof ProvisioningRequiredError && /Provider vault file is missing or invalid/.test(error.message)); checks++;
+  await rename(vaultFile + '.saved', vaultFile);
   await rename(missing.keyFile, missing.keyFile + '.saved');
-  await rejects(() => createServerRuntime({ env: missing.env, fetch: missing.fetch }));
+  await assert.rejects(() => createServerRuntime({ env: missing.env, fetch: missing.fetch }),
+    (error) => error instanceof ProvisioningRequiredError && /restore the original key/.test(error.message)); checks++;
   const checkStore = await openCredentialStore({ dataDirectory: missing.directory }); await checkStore.close(); checks++;
   await rename(missing.keyFile + '.saved', missing.keyFile);
 
@@ -558,6 +564,83 @@ try {
   const recovery = await ask(path, { headers: recoveryHeaders });
   equal(recovery.status, 200); equal(recovery.body.state, 'authorization_required'); equal(recovery.body.verificationRequired, true);
   equal((await ask('/api/v1/status')).body.readiness.ready, false);
+  await runtime.close(); runtime = undefined;
+
+  const plexSession = '/api/v1/admin/session/plex';
+  const plexOwnerEnv = { NOSTALGEX_PLEX_OWNER: 'on', NOSTALGEX_LAN_HTTP_SUBNETS: '192.168.1.0/24',
+    NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.1"]' };
+  const lan = { 'X-Forwarded-For': '192.168.1.5', 'X-Forwarded-Proto': 'http' };
+  const ownerProof = 'fixture-owner-token';
+  const otherProof = 'fixture-other-token';
+  function ownerFixture(f) {
+    Object.assign(f.env, plexOwnerEnv);
+    f.env.NOSTALGEX_SERVER_ORIGINS = JSON.stringify([origin, 'https://nostalgex.example.test']);
+    f.fetch = async (url, { headers }) => {
+      assert.equal(url, 'https://plex.tv/api/v2/user');
+      const proof = headers['X-Plex-Token'];
+      if (proof === ownerProof) return response({ uuid: 'fixture-owner-principal' });
+      if (proof === otherProof) return response({ uuid: 'fixture-other-principal' });
+      return response({}, 401);
+    };
+    return f;
+  }
+  function postOwner(suffix = '', token, headers = {}) {
+    return ask(plexSession + suffix, { method: 'POST', headers: { ...lan, ...headers,
+      ...(token && { Authorization: 'Bearer ' + token }) } });
+  }
+  function sessionHeaders(result) {
+    return { ...lan, Cookie: result.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': result.body.csrfToken };
+  }
+  const freshOwner = ownerFixture(await fixture(false, true));
+  await runtimeFor(freshOwner);
+  equal((await postOwner()).body, { state: 'claimable' });
+  equal((await postOwner('/claim', otherProof, { 'X-Forwarded-For': '192.168.50.4' })).status, 403);
+  const outsideTls = { Host: 'nostalgex.example.test', Origin: 'https://nostalgex.example.test',
+    'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.2' };
+  equal((await postOwner('', undefined, outsideTls)).body, { state: 'lan_required' });
+  equal((await postOwner('/claim', otherProof, outsideTls)).body, { error: { code: 'plex_owner_claim_lan_required' } });
+  equal((await postOwner('/claim', 'invalid-fixture-token')).status, 403);
+  equal((await postOwner('', ownerProof)).status, 409);
+  const claims = await Promise.all([postOwner('/claim', ownerProof), postOwner('/claim', otherProof)]);
+  equal(claims.map(result => result.status).sort(), [201, 409]);
+  const winningIndex = claims.findIndex(result => result.status === 201);
+  const winningProof = [ownerProof, otherProof][winningIndex], losingProof = [otherProof, ownerProof][winningIndex];
+  const claimHeaders = sessionHeaders(claims[winningIndex]);
+  equal((await ask('/api/v1/admin/lineup/current', { method: 'POST', headers: claimHeaders })).status, 200);
+  equal((await postOwner('', losingProof)).status, 403);
+  await runtime.close(); runtime = undefined;
+  const storedOwner = await readFile(join(freshOwner.directory, 'credentials.json'), 'utf8');
+  for (const hidden of [ownerProof, otherProof, 'fixture-owner-principal', 'fixture-other-principal']) equal(storedOwner.includes(hidden), false);
+  await runtimeFor(freshOwner);
+  equal((await postOwner()).body, { state: 'linked' });
+  const remoteOwner = await postOwner('', winningProof, outsideTls);
+  equal(remoteOwner.status, 201);
+  equal(remoteOwner.headers['set-cookie'][0].includes('; Secure'), true);
+  const phone = await postOwner('', winningProof, { 'X-Forwarded-For': '192.168.1.30' });
+  equal(phone.status, 201);
+  const resumedOwner = await postOwner('', winningProof, sessionHeaders(phone));
+  equal(resumedOwner.status, 200);
+  equal(resumedOwner.body.csrfToken, phone.body.csrfToken);
+  equal(resumedOwner.headers['set-cookie'], undefined);
+  equal((await postOwner('', losingProof, sessionHeaders(phone))).status, 403);
+  equal((await ask('/api/v1/admin/lineup/current', { method: 'POST', headers: sessionHeaders(phone) })).status, 200);
+  equal((await postOwner('/claim', losingProof)).status, 409);
+  equal((await ask('/api/v1/admin/session', { method: 'DELETE', headers: sessionHeaders(phone) })).status, 200);
+  equal((await ask('/api/v1/admin/lineup/current', { method: 'POST', headers: sessionHeaders(phone) })).status, 401);
+  await runtime.close(); runtime = undefined;
+
+  const upgradedOwner = ownerFixture(await fixture(false));
+  await runtimeFor(upgradedOwner);
+  equal((await postOwner()).body, { state: 'unlinked' });
+  equal((await postOwner('/claim', ownerProof)).status, 409);
+  equal((await postOwner('/link', ownerProof)).status, 401);
+  const keyLogin = await ask('/api/v1/admin/session', { method: 'POST', headers: { ...lan, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ administratorSecret: upgradedOwner.secret }) });
+  equal(keyLogin.status, 201);
+  equal((await postOwner('/link', ownerProof, { Cookie: sessionHeaders(keyLogin).Cookie })).status, 403);
+  equal((await postOwner('/link', ownerProof, sessionHeaders(keyLogin))).body, { state: 'linked' });
+  equal((await postOwner('', ownerProof)).status, 201);
+  equal((await postOwner('', otherProof)).status, 403);
   await runtime.close(); runtime = undefined;
   console.log(`server-provider-runtime smoke: ${checks} checks passed (refresh/backoff, real vault/runtime, fixture provider, protected status)`);
 } finally {

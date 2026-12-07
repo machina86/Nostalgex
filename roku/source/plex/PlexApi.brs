@@ -233,7 +233,7 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
     end if
     text = msg.GetString()
     if plex then text = NxPlexRepaired(text, url)
-    return { code: msg.GetResponseCode(), json: NxParseJsonBody(text) }
+    return { code: msg.GetResponseCode(), json: NxParseJsonBody(text), failure: msg.GetFailureReason() }
 end function
 
 ' Several GETs to one server, up to `width` in flight at once, under the

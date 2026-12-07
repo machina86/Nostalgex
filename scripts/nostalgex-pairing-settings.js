@@ -2,11 +2,12 @@
 (function (global) {
   'use strict';
 
-  async function request(path, signal, body, csrf) {
-    const response = await global.fetch('/api/v1/admin/' + path, { method: 'POST', mode: 'same-origin', credentials: 'same-origin',
+  async function request(path, signal, body, csrf, { accountToken, method = 'POST' } = {}) {
+    const response = await global.fetch('/api/v1/admin/' + path, { method, mode: 'same-origin', credentials: 'same-origin',
       cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
       signal: AbortSignal.any([signal, AbortSignal.timeout(path === 'lineup/consent/verify' ? 35000 : 8000)]),
-      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-Nostalgex-CSRF': csrf } : {}) },
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-Nostalgex-CSRF': csrf } : {}),
+        ...(accountToken ? { Authorization: 'Bearer ' + accountToken } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     let result;
@@ -22,13 +23,15 @@
 
   function viewerGuide(accountToken) {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
-    if (!accountToken || !(global.location.protocol === 'https:' || (global.location.protocol === 'http:' && local)) ||
+    if (!accountToken || !['https:', 'http:'].includes(global.location.protocol) ||
         global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return null;
+    const checkLan = global.location.protocol === 'http:' && !local;
     let session, expiresAt;
     async function viewerRequest(path, credential, body, signal) {
       const response = await global.fetch('/api/v1/browser/' + path, { method: 'POST', mode: 'same-origin', credentials: 'omit',
         cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
-        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), Authorization: 'Bearer ' + credential },
+        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(credential ? { Authorization: 'Bearer ' + credential } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       });
       const result = await response.json().catch(() => null);
@@ -40,6 +43,13 @@
       const editing = path === 'lineup/editor' || path === 'lineup/update';
       for (let attempt = 0; attempt < 2; attempt++) {
         if (!session || (!body?.cursor && performance.now() >= expiresAt)) {
+          if (checkLan) {
+            // The same endpoint checks ingress before it asks for Plex proof.
+            const missing = await viewerRequest('guide-session', undefined, undefined, signal).catch(error => error);
+            if (missing.status !== 401 || missing.code !== 'browser_plex_access_required') {
+              throw Object.assign(new Error('LAN HTTP guide access is unavailable'), { status: missing.status || 403 });
+            }
+          }
           session = await viewerRequest('guide-session', accountToken, {}, signal);
           expiresAt = performance.now() + 240000;
           if (!session.view || (session.view.state === 'published' && !/^nx_viewer_[A-Za-z0-9_-]{43}$/.test(session.token))) {
@@ -68,27 +78,33 @@
     if (!panel || !['https:', 'http:'].includes(global.location.protocol) ||
         global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return null;
 
-    const encrypted = global.location.protocol === 'https:';
     const $ = name => panel.querySelector(`[data-pair-${name}]`);
     const login = $('login'), approval = $('approval'), message = $('message');
-    const secureInvite = encrypted || ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
+    const owner = $('owner'), ownerAction = $('owner-action'), ownerHint = $('owner-hint');
+    const transportMessage = $('transport-message');
     const secret = login.querySelector('input'), code = approval.querySelector('input'), approve = approval.querySelector('button');
     const approvalStatus = $('approval-status'), approvalSpinner = $('approval-spinner'), approvalMessage = $('approval-message');
-    const lineupPanel = $('lineup'), lineupState = $('lineup-state'), mediaHttp = $('media-http'), consentHint = $('consent-hint');
+    const lineupPanel = $('lineup'), lineupState = $('lineup-state'), consentHint = $('consent-hint');
     const start = $('start'), retry = $('retry'), cancel = $('cancel'), disable = $('disable');
     const progress = $('progress'), progressText = $('progress-text'), spinner = $('spinner');
-    const localHttp = $('http'), allowHttp = localHttp.querySelector('input');
-    let visit, available = false, restoring = false, busy = false, csrf, lineup, pending, captureDraft, approvingDevice = false;
+    let visit, available = false, transportBlocked = '', restoring = false, busy = false, csrf, lineup, pending, captureDraft, approvingDevice = false;
     let timer, httpOrigin, monitoring = false, paused = false, phase = '';
-    let onLineup;
+    let onLineup, ownerState, accountToken;
 
     const api = (path, signal, body) => request(path, signal, body, csrf);
     function notify(view, published = false) { onLineup?.(view, authorizedGuide(csrf), published); }
 
     function render() {
-      panel.hidden = !visit || !available;
-      login.hidden = restoring || Boolean(csrf);
-      localHttp.hidden = encrypted;
+      panel.hidden = !visit || (!available && !transportBlocked);
+      transportMessage.hidden = !transportBlocked;
+      transportMessage.textContent = transportBlocked;
+      login.hidden = !available || restoring || Boolean(csrf) || ownerState === 'claimable' || ownerState === 'linked';
+      owner.hidden = !available || restoring || !ownerState || (csrf ? ownerState === 'linked' : ownerState === 'unlinked');
+      ownerAction.hidden = ownerState === 'lan_required';
+      ownerAction.textContent = ownerState === 'linked' ? 'SIGN IN WITH PLEX' : 'MAKE THIS PLEX ACCOUNT THE OWNER';
+      ownerHint.textContent = ownerState === 'linked' ? 'Sign in with the Plex account that owns this server to manage Server Sync.' :
+        ownerState === 'lan_required' ? 'Open Server Sync from your local network to choose the Plex owner.' :
+        'Your signed-in Plex account will be able to manage Server Sync and approve TVs from any allowed browser.';
       approval.hidden = restoring || !csrf;
       approvalStatus.hidden = !approvalMessage.textContent;
       approvalSpinner.hidden = !approvingDevice;
@@ -96,7 +112,7 @@
       const saved = lineup?.state === 'published';
       lineupState.textContent = pending ? 'Plex approval for the selected libraries' : saved ? 'Sync lineup saved' : 'Share this Plex lineup';
       start.textContent = saved ? 'UPDATE SYNC LINEUP' : 'ALLOW SYNC';
-      start.hidden = mediaHttp.hidden = Boolean(pending);
+      start.hidden = Boolean(pending);
       consentHint.hidden = Boolean(pending);
       progress.hidden = !phase;
       if (progressText.textContent !== phase) progressText.textContent = phase;
@@ -104,10 +120,9 @@
       retry.hidden = !paused || (!pending && !monitoring);
       cancel.hidden = !pending;
       disable.hidden = !saved || Boolean(pending);
-      for (const element of [secret, allowHttp, code, login.querySelector('button'), approve, start, retry, cancel, disable]) {
+      for (const element of [secret, code, login.querySelector('button'), ownerAction, approve, start, retry, cancel, disable]) {
         element.disabled = busy;
       }
-      login.querySelector('button').disabled ||= !encrypted && !allowHttp.checked;
     }
 
     function session(view) {
@@ -148,8 +163,19 @@
           csrf = lineup = pending = undefined;
           monitoring = false;
           approvalMessage.textContent = '';
-          message.textContent = 'Sign in with the server administrator key.';
-          focus = secret;
+          message.textContent = ownerState === 'linked' ? 'Sign in again with the Plex owner account.' : 'Sign in with the server administrator key.';
+          focus = ownerState === 'linked' ? ownerAction : secret;
+        } else if (error.code === 'plex_owner_required') {
+          feedback.textContent = 'This Plex sign-in could not be verified as the server owner.';
+          focus = ownerAction;
+        } else if (error.code === 'plex_owner_unavailable') {
+          feedback.textContent = 'Could not verify your account with Plex. Try again.';
+          focus = ownerAction;
+        } else if (error.code === 'plex_owner_state_changed') {
+          await loadOwnerState(current.signal);
+          if (current !== visit) return false;
+          feedback.textContent = 'Server ownership changed. Sign in again to continue.';
+          focus = ownerAction;
         } else if (error.code === 'provider_access_unverified' || error.code === 'approval_in_progress') {
           feedback.textContent = 'Finish connecting the TV, then try approval again.';
           focus = code;
@@ -167,12 +193,14 @@
           focus = code;
         } else if (error.code === 'slow_down') {
           message.textContent = 'Wait a few seconds before checking Plex approval again.';
+        } else if (error.status === 429) {
+          feedback.textContent = 'Server Sync is busy. Wait a minute, then try again.';
         } else if (error.status === 410) {
           pending = undefined;
           phase = '';
           message.textContent = 'The Plex approval expired. Start again from Settings.';
         } else if (error.code === 'lan_http_confirmation_required') {
-          message.textContent = 'This Plex source requires LAN HTTP permission. Cancel this request and enable that option to retry.';
+          message.textContent = 'This Plex source requires LAN HTTP. Use a Plex HTTPS connection or enable NOSTALGEX_ALLOW_HTTP_PLEX on the server.';
         } else if (error.code === 'provider_dns_unavailable') {
           message.textContent = 'The Nostalgex server could not resolve any address Plex provided. Retry to check again.';
         } else if (error.code === 'provider_tls_hostname_mismatch') {
@@ -213,7 +241,7 @@
               phase = 'The shared guide is ready on this server.';
               monitoring = false;
             } else if (['schedule_failed', 'storage_unavailable'].includes(guide.state) ||
-                       ['index_failed', 'storage_unavailable'].includes(index.state)) {
+                       index.state === 'storage_unavailable') {
               phase = '';
               throw new Error('guide_preparation_failed');
             } else {
@@ -227,6 +255,7 @@
                 }
               }
               phase = guide.state === 'building' ? 'Preparing the shared guide…' :
+                index.state === 'index_failed' ? 'Library indexing was interrupted. The server will retry automatically.' :
                 index.state === 'indexing' ? 'Indexing the selected Plex libraries…' : 'Waiting for the server to verify Plex access…';
             }
             return;
@@ -267,9 +296,32 @@
       }, delay);
     }
 
+    async function loadOwnerState(signal) {
+      if (!accountToken) return;
+      const result = await api('session/plex', signal).catch(() => null);
+      if (!signal.aborted && ['unlinked', 'claimable', 'linked', 'lan_required'].includes(result?.state)) ownerState = result.state;
+    }
+
+    async function openPlexSession(path, signal) {
+      const view = await request(path, signal, undefined, csrf, { accountToken });
+      if (signal.aborted) return;
+      ownerState = 'linked';
+      if (path === 'session/plex/link') return;
+      session(view);
+      await loadLineup(signal);
+      schedule();
+      return pending ? cancel : start;
+    }
+
+    ownerAction.addEventListener('click', () => {
+      const path = ownerState === 'linked' ? 'session/plex' :
+        ownerState === 'claimable' ? 'session/plex/claim' : 'session/plex/link';
+      void run(signal => openPlexSession(path, signal));
+    });
+
     login.addEventListener('submit', event => {
       event.preventDefault();
-      if (!encrypted && !allowHttp.checked) return;
+      if (!available) return;
       const administratorSecret = secret.value;
       secret.value = '';
       void run(async signal => {
@@ -282,15 +334,12 @@
         }
       });
     });
-    allowHttp.addEventListener('change', render);
-
     start.addEventListener('click', () => void run(async signal => {
-      const allowLanHttp = mediaHttp.querySelector('input').checked;
       const draft = await captureDraft();
       if (signal.aborted) return;
       const staged = await api('lineup/stage', signal, { expectedRevision: lineup.configRevision, draft });
       if (signal.aborted) return;
-      const consent = await api('lineup/consent/start', signal, { draftId: staged.draftId, allowLanHttp });
+      const consent = await api('lineup/consent/start', signal, { draftId: staged.draftId, allowLanHttp: false });
       if (signal.aborted) return;
       const target = new URL(consent.authorizationUrl);
       if (target.origin !== 'https://app.plex.tv' || target.pathname !== '/auth' || target.username || target.password ||
@@ -344,10 +393,8 @@
         render();
         return;
       }
-      if (httpCode && (!secureInvite || !httpOrigin || lineup?.state !== 'published')) {
-        approvalMessage.textContent = secureInvite
-          ? 'Long setup codes are available when this server has a published lineup and HTTP pairing is enabled.'
-          : 'Open Server Sync at the server’s localhost address or over trusted HTTPS to use a long setup code.';
+      if (httpCode && (!httpOrigin || lineup?.state !== 'published')) {
+        approvalMessage.textContent = 'Long setup codes are available when this server has a published lineup and HTTP pairing is enabled.';
         render();
         return;
       }
@@ -382,10 +429,11 @@
           render();
         }
       },
-      async show(capture, update) {
+      async show(capture, update, plexAccountToken) {
         captureDraft = capture;
         onLineup = update;
         if (visit) return;
+        accountToken = plexAccountToken;
         visit = new AbortController();
         const current = visit;
         // The authenticated route rejects an empty probe before parsing a body.
@@ -393,12 +441,23 @@
         if (!available) {
           try { await api('lineup/current', current.signal); }
           catch (error) {
-            if (current === visit && ['admin_authentication_required', 'csrf_required'].includes(error.code)) available = true;
+            if (current === visit) {
+              available = ['admin_authentication_required', 'csrf_required'].includes(error.code);
+              if (error.code === 'lan_http_subnet_denied') {
+                transportBlocked = 'Server Sync over HTTP is unavailable from this network. Open the HTTPS address, or use the localhost web address on the Docker host. For LAN access, check NOSTALGEX_LAN_HTTP_SUBNETS.';
+              } else if (error.code === 'admin_https_required') {
+                transportBlocked = 'Open Server Sync over HTTPS or on the server’s localhost address. LAN HTTP administration is disabled on this deployment.';
+              } else transportBlocked = '';
+              render();
+            }
           }
         }
         if (current !== visit || !available) return;
         restoring = true;
         await run(async signal => {
+          await loadOwnerState(signal);
+          if (signal.aborted) return;
+          if (ownerState === 'linked') return openPlexSession('session/plex', signal);
           const view = await api('session/restore', signal);
           if (signal.aborted) return;
           session(view);
@@ -415,21 +474,24 @@
         clearTimeout(timer);
         httpOrigin = undefined;
         visit = csrf = lineup = pending = undefined;
+        ownerState = accountToken = undefined;
         restoring = busy = approvingDevice = false;
         monitoring = paused = false;
         phase = '';
-        allowHttp.checked = mediaHttp.querySelector('input').checked = false;
         secret.value = code.value = message.textContent = approvalMessage.textContent = '';
         render();
       },
     };
   }
 
-  let settings;
+  let settings, signingOut, visibility = 0;
   global.NostalgexPairingSettings = Object.freeze({
-    show(capture, update) {
+    async show(capture, update, accountToken) {
+      const requested = ++visibility;
+      if (signingOut) await signingOut;
+      if (requested !== visibility) return;
       if (settings === undefined) settings = mount(global.document.getElementById('cfg-device-pairing'));
-      return settings?.show(capture, update);
+      return settings?.show(capture, update, accountToken);
     },
     viewerGuide,
     updated(view) { settings?.updated(view); },
@@ -439,6 +501,14 @@
       global.history.replaceState(global.history.state, '', global.location.pathname + global.location.search);
       return true;
     },
-    hide() { settings?.hide(); },
+    hide() { visibility++; settings?.hide(); },
+    signOut() {
+      visibility++;
+      settings?.hide();
+      if (signingOut || global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return;
+      const { signal } = new AbortController();
+      signingOut = request('session/restore', signal).then(({ csrfToken }) =>
+        request('session', signal, undefined, csrfToken, { method: 'DELETE' })).catch(() => {}).finally(() => { signingOut = undefined; });
+    },
   });
 })(globalThis);

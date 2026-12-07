@@ -165,6 +165,12 @@ try {
     env: { ...process.env, ...env, NOSTALGEX_SERVER_DATA_DIR: badPath, NOSTALGEX_SERVER_ORIGINS: 'private-fixture-invalid' } });
   equal(run.status, 1); equal(run.stderr.includes('private-fixture-invalid'), false);
   await rejects(() => readdir(badPath));
+  const fresh = spawnSync(process.execPath, ['server/index.mjs'], { cwd: root, encoding: 'utf8', timeout: 5000,
+    env: { ...process.env, ...env, NOSTALGEX_SERVER_DATA_DIR: badPath } });
+  equal(fresh.status, 1);
+  equal(fresh.stderr.includes('Administrator files are missing or invalid. Check the Compose setup service'), true);
+  equal(fresh.stderr.includes(badPath), false);
+  await rejects(() => readdir(badPath));
   console.log(`server-runtime smoke: ${checks} checks passed (opt-in, real login/status/store lifecycle, shutdown; no providers)`);
 } finally {
   await close(); await store?.close(); await rm(temporary, { recursive: true, force: true });

@@ -96,6 +96,7 @@ end function
 
 sub cancelSyncServerPicker(restore = true as Boolean)
     stopSyncDiscovery()
+    stopSyncAddressProbe()
     closePairingPreviewDialog()
     recovery = m.pairingRecoveryBrowse = true
     m.pairingRecoveryBrowse = false
@@ -116,7 +117,7 @@ sub cancelSyncServerPicker(restore = true as Boolean)
     end if
 end sub
 
-sub showSyncAddressKeyboard(message as String)
+sub showSyncAddressKeyboard(message as String, attempted = "" as String)
     m.pairingAdvertisedId = ""
     closePairingPreviewDialog()
     kb = CreateObject("roSGNode", "StandardKeyboardDialog")
@@ -124,6 +125,7 @@ sub showSyncAddressKeyboard(message as String)
     kb.message = [message]
     kb.text = m.pairingPreviewOrigin
     if m.pairingSwitchBrowsing = true and m.pairingSwitchOrigin <> "" then kb.text = m.pairingSwitchOrigin
+    if attempted <> "" then kb.text = attempted
     kb.buttons = ["CONTINUE", "CANCEL"]
     kb.ObserveField("buttonSelected", "onSyncAddress")
     kb.ObserveField("wasClosed", "onPairingPreviewClosed")
@@ -142,18 +144,46 @@ sub onSyncAddress()
         end if
         return
     end if
-    origin = NxNormalizeSyncOrigin(kb.text)
-    if origin = "" then
-        showSyncAddressKeyboard("Use the address of Nostalgex Server. For private LAN HTTP, enter the full address starting with http://.")
+    if NxNormalizeSyncOrigin(kb.text) = "" then
+        showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.", kb.text)
         return
     end if
-    showSyncConfirmation(origin)
+    m.syncAddressInput = kb.text
+    task = CreateObject("roSGNode", "PairingPreviewTask")
+    task.probeAddress = m.syncAddressInput
+    task.ObserveField("addressResult", "onSyncAddressResult")
+    m.syncAddressTask = task
+    showPairingPreviewDialog(["Checking the server address…"], ["CANCEL"])
+    task.control = "run"
+end sub
+
+sub stopSyncAddressProbe()
+    task = m.syncAddressTask
+    if task = invalid then return
+    task.UnobserveField("addressResult")
+    task.control = "stop"
+    m.syncAddressTask = invalid
+end sub
+
+sub onSyncAddressResult()
+    task = m.syncAddressTask
+    if task = invalid then return
+    result = task.addressResult
+    stopSyncAddressProbe()
+    if NxToStr(result.origin) <> "" then
+        m.pairingAdvertisedId = result.id
+        showSyncConfirmation(result.origin)
+    else
+        message = "Could not connect to Nostalgex Server at this address. Check the address and port."
+        if result.error = "certificate" then message = "This Roku could not verify the server’s HTTPS certificate. Check the hostname and certificate."
+        showSyncAddressKeyboard(message, m.syncAddressInput)
+    end if
 end sub
 
 sub showSyncConfirmation(origin as String)
     m.pairingAddressEdit = true
     detail = "Only continue if you trust this Nostalgex server with your Plex sign-in."
-    if Left(origin, 7) = "http://" then detail = "This TV shows a one-time setup code to enter in trusted web Settings."
+    if Left(origin, 7) = "http://" then detail = "This TV will use LAN HTTP and show a setup code to approve in web Settings."
     if m.pairingSwitchBrowsing = true then
         m.pairingSwitchOrigin = origin
         change = "Switching disconnects the current sync server."
@@ -171,7 +201,10 @@ sub onPairingPreviewButton()
     selected = dialog.buttonSelected
     if selected < 0 or selected >= dialog.buttons.Count() then return
     label = dialog.buttons[selected]
-    if m.pairingPreviewMenu = true then
+    if m.syncAddressTask <> invalid then
+        stopSyncAddressProbe()
+        showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.", m.syncAddressInput)
+    else if m.pairingPreviewMenu = true then
         disconnect = dialog.buttonSelected = 1
         closePairingPreviewMenu()
         if disconnect then finishPairingPreview()
@@ -192,14 +225,14 @@ sub onPairingPreviewButton()
             m.pairingAdvertisedId = candidate.id
             showSyncConfirmation(candidate.origin)
         else if choice = m.syncDiscoveryChoices.Count() then
-            showSyncAddressKeyboard("Enter the address of your Nostalgex Server, including its port if needed. For LAN HTTP, include http://.")
+            showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.")
         else if m.pairingSwitchBrowsing = true then
             cancelSyncServerPicker()
         else
             finishPairingPreview()
         end if
     else if m.pairingAddressEdit = true and dialog.buttonSelected = 1 then
-        showSyncAddressKeyboard("Enter the address of your Nostalgex Server, including its port if needed. For LAN HTTP, include http://.")
+        showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.")
     else if m.pairingSwitchBrowsing = true then
         if dialog.buttonSelected = 0 then
             confirmSyncServerSwitch()
@@ -383,6 +416,7 @@ sub onPairingPreviewStatus()
     end if
     if m.pairingSwitchBrowsing = true and m.pairingRecoveryBrowse <> true then
         stopSyncDiscovery()
+        stopSyncAddressProbe()
         m.pairingSwitchBrowsing = false
         m.pairingAddressChoice = false
     end if
@@ -447,6 +481,11 @@ sub showSyncGuideWaiting()
 end sub
 
 sub onPairingPreviewClosed()
+    if m.syncAddressTask <> invalid then
+        stopSyncAddressProbe()
+        showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.", m.syncAddressInput)
+        return
+    end if
     if m.pairingSwitchTarget <> invalid then return
     if m.pairingSwitchBrowsing = true then
         cancelSyncServerPicker()
@@ -511,6 +550,7 @@ end sub
 
 sub closePairingPreview()
     stopSyncDiscovery()
+    stopSyncAddressProbe()
     if m.pairingPreviewTask <> invalid then m.pairingPreviewTask.cancel = true
     if m.pairingPreviewGuide <> invalid then
         m.pairingPreviewGuide.callFunc("closeServerPreview")

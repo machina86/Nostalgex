@@ -10,15 +10,14 @@ build. The separate [`docker/compose.yaml`](../docker/compose.yaml) example is
 for the standalone web tuner.
 
 This Compose file enables private LAN HTTP pairing and publishes UDP 8328 for
-Roku discovery by default. HTTPS requires a separate TLS configuration. Both the
+Roku discovery by default. For phones and other browsers, HTTPS can terminate
+at an existing reverse proxy. Both the
 LAN tuner and loopback administration use port 8080 by default. Copy
 [`.env.example`](../.env.example) to `.env` next to `compose.yaml` and set the
-two required variables. Use the Docker host's private LAN IPv4 address and the
-absolute path to the chosen key directory.
+Docker host's private LAN IPv4 address.
 
 ```dotenv
 NOSTALGEX_LAN_IP=192.168.1.20
-NOSTALGEX_PROVIDER_KEY_DIR=/var/lib/nostalgex/provider-key
 ```
 
 The other Compose variables in the template are optional. Set `NOSTALGEX_LAN_PORT`
@@ -28,36 +27,54 @@ container forwards API requests on both ports to `nostalgex-server:8090` on the
 Docker network. The backend publishes UDP 8328 for Roku discovery.
 
 If `172.30.248.0/24` is already in use, set `NOSTALGEX_SERVER_SUBNET` and an unused
-`NOSTALGEX_WEB_PROXY_IP` within it. Keep the private key directory outside the
-source tree and separate from the backend data volume.
+`NOSTALGEX_WEB_PROXY_IP` within it.
 
-On a fresh deployment, create the credentials once. Run these commands from the
-deployment directory, substituting the provider key path from `.env` if needed:
+### First start
+
+Run this from the deployment directory:
 
 ```sh
-sudo install -d -o 1000 -g 1000 -m 0700 /var/lib/nostalgex/provider-key /var/lib/nostalgex/admin-output
-docker compose build
-docker compose run --rm --no-deps \
-  --volume /var/lib/nostalgex/admin-output:/bootstrap \
-  nostalgex-server node server/admin.mjs bootstrap \
-  --data-dir /data --token-file /bootstrap/administrator.secret
-docker compose run --rm --no-deps \
-  --volume /var/lib/nostalgex/provider-key:/key-output \
-  nostalgex-server node server/provider-admin.mjs init \
-  --data-dir /data --key-file /key-output/provider.key
-docker compose up -d
+docker compose up -d --build
 ```
 
-Open `http://localhost:8080` on the Docker host, or use an SSH tunnel to that
-loopback port from your computer. Sign in to the web tuner with Plex, then open
-**Settings → Servers & Accounts → Server Sync**. The bootstrap command above
-saves the key at `/var/lib/nostalgex/admin-output/administrator.secret` on the
-Docker host. If you used a different output mount, look in that directory.
-Paste the file contents into **Server administrator key** and select **Sign In**.
+To build from your local checkout, prefix the command with
+`NOSTALGEX_BUILD_CONTEXT=.`. Compose provisions the administrator key and
+provider vault on first start. The setup service exits after provisioning, then
+Compose starts the backend and web tuner.
+
+Open the web tuner from an allowed LAN browser or use `http://localhost:8080`
+on the Docker host with your configured `NOSTALGEX_WEB_PORT`. Sign in with the
+Plex account you want to own this server, then open
+**Settings → Servers & Accounts → Server Sync** and select
+**Make This Plex Account the Owner**. On a fresh deployment, the first verified
+Plex account that completes this step becomes the owner. Until you claim it,
+any browser on the configured LAN subnets or the Docker host's localhost web
+address can claim it.
+
+On an existing installation, sign in with the current administrator key once
+before choosing **Make This Plex Account the Owner**. The owner can then sign
+in with Plex to manage Server Sync and approve TVs from any allowed browser.
+The original key remains available for recovery through the administrator
+page. The keys are stored on the Docker host under `NOSTALGEX_KEY_DIR`, which
+defaults to `/var/lib/nostalgex`:
+
+```text
+/var/lib/nostalgex/
+├── admin-output/administrator.secret
+└── provider-key/provider.key
+```
+
+`docker compose logs nostalgex-init` shows the path after successful setup.
+The files are private to UID 1000. If your host account uses another UID, use
+an account with permission to read the administrator file on the Docker host.
 Enable **Allow Sync** and finish Plex consent. Once the shared guide is
 ready, choose the discovered server on Roku and use **Approve TV** in the same
-web Settings pane. Enter the server address manually if the Roku is on a network
-that cannot receive the local discovery broadcast.
+web Settings pane. Enter the hostname or private IP and port manually if the
+Roku cannot receive discovery. For example, enter `192.168.1.20:8080`. The Roku
+checks HTTPS first, then checks HTTP on a private IPv4 address when the HTTPS
+port refuses the connection or responds in plaintext. Confirm the resulting
+address before pairing. Entering an explicit scheme uses only that transport.
+An HTTPS certificate error requires correcting the hostname or certificate.
 
 If the Roku is waiting for the shared guide or cannot reconnect, choose
 **Change Sync Server**. Select a server from discovery or enter its address,
@@ -66,9 +83,95 @@ new pairing, or cancel to keep the saved link. **Connect Again** retries the
 saved address. **Continue Standalone** on the recovery screen clears the saved
 sync link and continues with the existing Plex sign-in.
 
+### Use Server Sync from another device
+
+Open the LAN tuner URL on your phone or computer and sign in with the Plex
+account that published the lineup. On an allowed network, the browser loads
+the published lineup automatically, without selecting libraries again. Use
+the linked Plex owner account for TV approval and Server Sync administration.
+
+By default, `NOSTALGEX_LAN_HTTP_SUBNETS=auto` allows browser Server Sync from
+the IPv4 `/24` containing `NOSTALGEX_LAN_IP`. Set a comma-separated list of
+private CIDRs for different network sizes or routed VLANs. For example,
+`auto,192.168.50.0/24` adds a second network. Set `off` to keep browser Server
+Sync on localhost and HTTPS. Plain browser HTTP sends Plex account proof,
+administrator credentials and approval codes without TLS.
+
+The subnet check uses the browser's source address as seen by nginx. Docker
+Desktop can replace that address with its bridge gateway, even when a browser
+on the Docker host opens its own LAN URL. On the Docker host, use
+`http://localhost:8080` (or your `NOSTALGEX_WEB_PORT`) for immediate access.
+
+To enable LAN HTTP in this case, restrict inbound TCP on `NOSTALGEX_LAN_PORT`
+to the intended source networks at the host firewall. Check for existing broad
+Docker Desktop or port rules that also allow that traffic. Then include the
+gateway as an exact `/32` entry. For the default Compose project, find it with
+`docker network inspect nostalgex_default --format '{{(index .IPAM.Config 0).Gateway}}'`.
+For example, a firewall-filtered gateway of `172.30.248.1` uses
+`NOSTALGEX_LAN_HTTP_SUBNETS=auto,172.30.248.1/32`. After saving `.env`, apply the
+setting with `docker compose up -d --no-build`. Verify access from an approved
+client and verify the firewall blocks an out-of-scope client. The Roku's
+encrypted LAN pairing works independently.
+
+### Use an HTTPS reverse proxy
+
+For Caddy or HAProxy, set `NOSTALGEX_PUBLIC_HTTPS_ORIGIN` to the browser’s full
+HTTPS origin and `NOSTALGEX_TLS_PROXY_IP` to the proxy’s exact IPv4 address as
+seen by the web container. Route the hostname to the LAN web tuner port. For
+example, with a Caddy host that can reach the Docker host directly:
+
+```caddyfile
+nostalgex.example.com {
+    reverse_proxy 192.168.1.20:8080
+}
+```
+
+The proxy must preserve the public `Host` and overwrite `X-Forwarded-Proto`
+and `X-Forwarded-For` with `https` and the client’s single IP address. Keep its
+HTTP connection to Nostalgex on a trusted private network. If Docker rewrites
+several clients to one shared address, give the proxy a dedicated route or use
+a shared Docker network so it has a distinct source address. Open the HTTPS
+hostname on your phone to approve TVs. The Roku can use its existing LAN HTTP
+address or connect to the HTTPS hostname manually.
+
+If Plex setup needs to save a private HTTP connection, set
+`NOSTALGEX_ALLOW_HTTP_PLEX=on` separately. Plex HTTPS remains the default.
+
+### Restarts and updates
+
 Use `docker compose up -d` for regular starts. To update to a newer revision of
-the branch, use `docker compose up -d --build`. Keep the volumes and key
-directory for restarts. Set `NOSTALGEX_ROKU_DISCOVERY=off` to silence discovery.
+the branch, use `docker compose up -d --build`. Keep the original Compose project,
+backend volume and key directory together across updates. Use a distinct
+absolute `NOSTALGEX_KEY_DIR` outside the source tree for each deployment.
+Existing `NOSTALGEX_PROVIDER_KEY_DIR` and `NOSTALGEX_ADMIN_OUTPUT_DIR` values
+still override their respective subdirectories, so deployments with keys in
+custom locations can keep those settings. Set `NOSTALGEX_ROKU_DISCOVERY=off`
+to silence discovery.
+
+If the setup service fails, run `docker compose logs --tail=20 nostalgex-init`.
+Deleting containers in Docker Desktop leaves the named volumes and keys on disk.
+Deleting the named volumes also leaves the host key files in place. If you
+deleted the volumes for a fresh install, point `NOSTALGEX_KEY_DIR` at a new empty
+directory before starting again. Update any individual key directory overrides
+too. To recover a previous install, restore the volume that matches its keys.
+
+**Changing `NOSTALGEX_KEY_DIR` to a new empty directory resets Server Mode.**
+Compose replaces the saved vault and administrator credential, clears the shared
+lineup, guide cache and device pairings, and creates fresh keys. Complete Plex
+setup and pair your devices again. Previously generated host key files stay at
+their original location. Copy both key folders to the new location before
+starting Compose if you want to move your existing setup.
+
+If a key disappears from the same directory, restore it from the deployment's
+backup. On an older install, start Compose once with the original provider key so
+it can record the current directory before you switch to an empty one. To keep
+the original data while testing a fresh setup, run `docker compose down`, then
+start with `docker compose -p NAME` and a separate, empty `NOSTALGEX_KEY_DIR`.
+If the backend is unhealthy after setup succeeds, check
+`docker compose logs --tail=20 nostalgex-server`.
+
+If Docker cannot bind `127.0.0.1:8080`, set `NOSTALGEX_WEB_PORT` to a free port
+in `.env` and run Compose again. Roku continues to use `NOSTALGEX_LAN_PORT`.
 
 ## Status-only foundation
 
@@ -86,9 +189,9 @@ and trusted HTTPS policy, implementation boundaries and remaining adapters.
 The [protected ingress](SERVER-INGRESS.md) and
 [administrator session](SERVER-ADMIN-SESSIONS.md) adapters now support an
 [explicit optional administration runtime](SERVER-RUNTIME-ADMIN.md), requiring
-local bootstrap, configured origins and exact proxy trust. Ordinary Compose and
-Server Mode startup keep the existing behavior; no provider setup or pairing UI
-is enabled. nginx overwrites API forwarding metadata and disables API request logs.
+local bootstrap, configured origins and exact proxy trust. These lower-level
+profiles provide separate development entry points. nginx overwrites API
+forwarding metadata and disables API request logs.
 The separately opted-in [provider runtime](SERVER-PROVIDER-RUNTIME.md) owns the
 encrypted vault/key lifecycle, revalidation and protected maintenance status/retry.
 The [protected setup API](SERVER-PROVIDER-SETUP.md) now supports independent
