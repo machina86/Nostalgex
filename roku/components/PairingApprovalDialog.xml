@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="PairingApprovalDialog" extends="StandardDialog">
+  <children>
+    <StdDlgTitleArea primaryTitle="Approve this Roku" />
+    <StdDlgContentArea>
+      <StdDlgTextItem text="Scan with your phone, then select Approve TV. You can also enter the code in web Server Sync." />
+      <StdDlgCustomItem fixedWidthField="280">
+        <Group id="approvalQr" />
+      </StdDlgCustomItem>
+      <StdDlgTextItem id="approvalCode" />
+    </StdDlgContentArea>
+    <StdDlgButtonArea>
+      <StdDlgButton text="Cancel" />
+    </StdDlgButtonArea>
+  </children>
+</component>

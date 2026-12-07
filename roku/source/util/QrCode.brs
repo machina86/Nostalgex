@@ -12,10 +12,10 @@
 ' encoder and decoder in tests/QrTests.brs (tests/gen-qr.mjs).
 
 ' Draws `modules` (NxQrMatrix's, or invalid for a white square only) into the
-' Group `g`: a white square `side` px across, two light modules of quiet zone
-' each side inside it, and one dark rectangle per run. For the sign-in's QR
+' Group `g`: a white square `side` px across, a configurable quiet zone
+' on each side inside it, and one dark rectangle per run. For the sign-in's QR
 ' code and Settings' SUPPORT NOSTALGEX row; a component calls it.
-sub NxQrDraw(g as Object, modules as Dynamic, side as Integer)
+sub NxQrDraw(g as Object, modules as Dynamic, side as Integer, quietZone = 2 as Integer)
     bg = CreateObject("roSGNode", "Rectangle")
     bg.width = side
     bg.height = side
@@ -23,7 +23,7 @@ sub NxQrDraw(g as Object, modules as Dynamic, side as Integer)
     g.AppendChild(bg)
     if modules = invalid then return
     size = modules.Count()
-    cell = side \ (size + 4)
+    cell = side \ (size + quietZone * 2)
     origin = (side - cell * size) \ 2
     for row = 0 to size - 1
         line = modules[row]

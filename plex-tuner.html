@@ -6329,6 +6329,10 @@
       checkStoredAuth();
     }
     updateConfigPlexStatus();
+    window.addEventListener('hashchange', () => {
+      globalThis.NostalgexPairingSettings?.captureApprovalLink();
+      updateConfigPlexStatus();
+    });
 
     // Wire up connect buttons
     document.getElementById('plex-connect-btn').addEventListener('click', startPlexAuth);
@@ -11791,6 +11795,7 @@
             clearInterval(pollInterval);
             plexToken = checkData.authToken;
             ssSet('plex90_token', plexToken);
+            ssSet('plex90_user_token', plexToken);
             // Hide the PIN/QR while we discover servers and (for 2+) show the picker.
             if (pinBlock) pinBlock.style.display = 'none';
             await discoverServers();
@@ -12439,9 +12444,12 @@
   }
 
   function updateConfigPlexStatus() {
-    if (plexConnected && mediaBackend === 'plex' && !isDemoMode && globalThis.NostalgexPairingSettings?.returned()) {
-      showConfig();
-      switchConfigTab('server');
+    if (plexConnected && mediaBackend === 'plex' && !isDemoMode) {
+      const syncSettings = globalThis.NostalgexPairingSettings;
+      if (syncSettings?.openApprovalLink() || syncSettings?.returned()) {
+        if (!configVisible) showConfig();
+        switchConfigTab('server');
+      }
     }
     const nameEl = document.getElementById('cfg-server-name');
     const btn = document.getElementById('cfg-plex-btn');

@@ -15,6 +15,12 @@ for name in StandardMessageDialog StandardKeyboardDialog; do
 </interface></component>
 EOF
 done
+cat >"$fixture/components/PairingApprovalDialog.xml" <<'EOF'
+<component name="PairingApprovalDialog" extends="Group">
+  <interface><field id="buttonSelected" type="integer"/><field id="wasClosed" type="boolean"/><field id="close" type="boolean"/></interface>
+  <children><Group id="approvalQr"/><Label id="approvalCode"/></children>
+</component>
+EOF
 sed 's/extends="Task"/extends="Node"/; /<script /d; /<interface>/a\
   <field id="control" type="string"/>
 ' \
@@ -72,6 +78,43 @@ sub Main()
     onPairingPreviewStatus()
     chooseRecoveryButton(2)
     checkRecovery(NxSavedSyncOrigin() = "" and GetGlobalAA().continuedStandalone = true, "standalone clears offline pairing and resumes signed-in setup")
+
+    m.pairingPreviewOrigin = "https://sync.example.test"
+    startPairingPreview()
+    m.pairingPreviewTask.userCode = "ABCD-2345"
+    m.pairingPreviewTask.status = "approval"
+    onPairingPreviewStatus()
+    dialog = m.pairingPreviewDialog
+    checkRecovery(m.pairingApprovalQr and dialog.FindNode("approvalQr").GetChildCount() > 1, "approval shows a rendered QR")
+    checkRecovery(dialog.FindNode("approvalCode").text = "ABCD-2345", "approval keeps the manual code")
+    m.pairingPreviewTask.status = "guide"
+    onPairingPreviewStatus()
+    checkRecovery(not m.pairingApprovalQr and m.pairingPreviewDialog.message[0] = "Reading the shared guide…", "progress removes the QR")
+
+    m.pairingPreviewOrigin = "http://192.168.1.20:8081"
+    startPairingPreview()
+    m.pairingPreviewTask.httpCode = "0123-4567-89AB-CDEF-0123-4567-89AB-CDEF"
+    m.pairingPreviewTask.status = "http_setup"
+    onPairingPreviewStatus()
+    checkRecovery(m.pairingApprovalQr, "LAN HTTP setup shows a QR for the long code")
+    onPairingApprovalCancel()
+    checkRecovery(not m.pairingApprovalQr and m.pairingPreviewTask.cancel, "cancel removes the QR and cancels pairing")
+
+    startPairingPreview()
+    m.pairingPreviewTask.httpCode = "0123-4567-89AB-CDEF-0123-4567-89AB-CDEF"
+    m.pairingPreviewTask.status = "http_setup"
+    onPairingPreviewStatus()
+    m.pairingPreviewTask.status = "expired"
+    onPairingPreviewStatus()
+    checkRecovery(not m.pairingApprovalQr and m.pairingPreviewDialog.message[0] = "The pairing request expired.", "expiry removes the QR")
+
+    hostLabel = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefgh"
+    m.pairingPreviewOrigin = "https://" + hostLabel + "." + hostLabel + "." + hostLabel + "." + hostLabel
+    startPairingPreview()
+    m.pairingPreviewTask.userCode = "ABCD-2345"
+    m.pairingPreviewTask.status = "approval"
+    onPairingPreviewStatus()
+    checkRecovery(not m.pairingApprovalQr and m.pairingPreviewDialog.message[1] = "ABCD-2345", "oversized QR link keeps manual approval available")
     print "PAIRING RECOVERY SMOKE PASSED"
 end sub
 
@@ -111,7 +154,7 @@ end function
 EOF
 
 # The interpreter reports missing observer hosts when calling handlers directly.
-"$brs" --root "$fixture" source/util/Values.brs source/guide/SharedGuide.brs \
+"$brs" --root "$fixture" source/util/Values.brs source/util/QrCode.brs source/guide/SharedGuide.brs \
     components/PairingPreviewScene.brs "$fixture/main.brs" >"$fixture/result" 2>&1 || {
     grep -v 'no active host node' "$fixture/result"
     exit 1

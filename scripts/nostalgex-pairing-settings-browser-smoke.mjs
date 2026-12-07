@@ -18,7 +18,7 @@ let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
 async function fixture({ selfhost = true, origin = base, available = true, adminHttpBlocked = false, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof,
-  lanViewer = false, guideChannelId = 70012, httpOrigin, ownerState, plexProof, indexFailed = false } = {}) {
+  lanViewer = false, guideChannelId = 70012, httpOrigin, ownerState, plexProof, indexFailed = false, approvalFragment, signInOnPage = false } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered, approvalFailure;
@@ -44,6 +44,17 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
   };
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
+    if (signInOnPage && url.hostname === 'plex.tv') {
+      const headers = { 'Access-Control-Allow-Origin': '*' };
+      if (url.pathname === '/api/v2/pins') return route.fulfill({ headers, json: { id: 123, code: 'TEST' } });
+      if (url.pathname === '/api/v2/pins/123') return route.fulfill({ headers, json: { authToken: 'fixture-plex-owner' } });
+      if (url.pathname === '/api/v2/resources') return route.fulfill({ headers, json: [{ provides: 'server', name: 'Fixture Plex',
+        clientIdentifier: 'fixture-plex', owned: true, accessToken: 'fixture-plex-owner',
+        connections: [{ uri: 'https://plex-fixture.example', protocol: 'https' }] }] });
+    }
+    if (signInOnPage && url.origin === 'https://plex-fixture.example' && url.pathname === '/identity') {
+      return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { MediaContainer: { machineIdentifier: 'fixture-plex' } } });
+    }
     if (url.origin === 'https://app.plex.tv' && url.pathname === '/auth') {
       return route.fulfill({ contentType: 'text/html', body: '<title>Plex fixture approval</title>' });
     }
@@ -169,8 +180,8 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(origin + '/plex-tuner.html');
-  await page.evaluate(({ kind, snapshot, proof, accountProof }) => {
+  await page.goto(origin + '/plex-tuner.html' + (approvalFragment || ''));
+  if (!signInOnPage) await page.evaluate(({ kind, snapshot, proof, accountProof, link }) => {
     // Only the page's existing signed-in state is simulated. The Settings
     // route, markup, keyboard handling and networking run from the real tuner.
     mediaBackend = kind;
@@ -180,9 +191,11 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     if (proof) {
       sessionStorage.setItem('plex90_user_token', proof);
       localStorage.setItem('nostalgex_published_lineup', '1');
-    } else showConfig();
-  }, { kind: backend, snapshot: draft, proof: viewerProof, accountProof: plexProof });
-  if (!viewerProof) await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
+    }
+    if (link) updateConfigPlexStatus();
+    else if (!proof) showConfig();
+  }, { kind: backend, snapshot: draft, proof: viewerProof, accountProof: plexProof, link: Boolean(approvalFragment) });
+  if (!viewerProof && !approvalFragment && !signInOnPage) await page.getByRole('tab', { name: /servers & accounts/i }).last().click();
   return { context, page, paths, errors, providerReady: value => { providerVerified = value; },
     ids,
     indexReady: () => { indexFailed = false; },
@@ -418,6 +431,49 @@ try {
       stock: false, enabled: true, category: 'general', rules: {} }],
   } };
   const httpOrigin = 'http://192.168.40.2:8080';
+  const httpApproval = '0123456789ABCDEF0123456789ABCDEF';
+  const scanned = await fixture({ origin: httpOrigin, httpOrigin, publishedDraft, ownerState: 'linked', plexProof: 'fixture-plex-owner',
+    approvalFragment: '#approve-tv=' + httpApproval });
+  const approvalPaths = ({ path }) => ['pairing/approve', 'roku/invite'].includes(path);
+  const scannedCode = scanned.page.getByLabel('TV approval code');
+  await scannedCode.waitFor();
+  equal(await scannedCode.inputValue(), '0123-4567-89AB-CDEF-0123-4567-89AB-CDEF');
+  equal(new URL(scanned.page.url()).hash, '');
+  equal(scanned.paths.filter(approvalPaths), []);
+  await scanned.page.getByRole('button', { name: 'APPROVE TV', exact: true }).click();
+  await scanned.page.getByText('Setup code accepted.', { exact: false }).waitFor();
+  equal(scanned.paths.filter(approvalPaths).map(row => row.body), [{ code: httpApproval.toLowerCase() }]);
+  await scanned.page.evaluate(() => { location.hash = '#approve-tv=WXYZ6789'; });
+  await scanned.page.waitForFunction(() => document.querySelector('#cfg-pair-code').value === 'WXYZ-6789');
+  equal(scanned.paths.filter(approvalPaths).length, 1);
+  await scanned.context.close();
+
+  const afterSignIn = await fixture({ publishedDraft, ownerState: 'linked', viewerProof: 'fixture-plex-owner', signInOnPage: true,
+    approvalFragment: '#approve-tv=ABCD2345' });
+  equal(new URL(afterSignIn.page.url()).hash, '');
+  equal(afterSignIn.paths.filter(approvalPaths), []);
+  await afterSignIn.page.getByRole('button', { name: 'CONNECT WITH PLEX', exact: true }).first().click();
+  const afterSignInCode = afterSignIn.page.getByLabel('TV approval code');
+  await afterSignInCode.waitFor();
+  equal(await afterSignInCode.inputValue(), 'ABCD-2345');
+  equal(afterSignIn.paths.filter(approvalPaths), []);
+  await afterSignIn.page.getByRole('button', { name: 'APPROVE TV', exact: true }).click();
+  await afterSignIn.page.getByText('Device approved. Continue on the TV.').waitFor();
+  equal(afterSignIn.paths.filter(approvalPaths).map(row => row.body), [{ userCode: 'ABCD-2345' }]);
+  await afterSignIn.context.close();
+
+  const malformed = await fixture({ ownerState: 'linked', plexProof: 'fixture-plex-owner', approvalFragment: '#approve-tv=ABCD2345&extra=1' });
+  equal(new URL(malformed.page.url()).hash, '');
+  equal(await malformed.page.getByLabel('TV approval code').isHidden(), true);
+  equal(malformed.paths.filter(approvalPaths), []);
+  await malformed.context.close();
+
+  const wrongAccount = await fixture({ ownerState: 'linked', plexProof: 'fixture-other-account', approvalFragment: '#approve-tv=ABCD2345' });
+  await wrongAccount.page.getByText('This Plex sign-in could not be verified as the server owner.').waitFor();
+  equal(await wrongAccount.page.getByLabel('TV approval code').isHidden(), true);
+  equal(wrongAccount.paths.filter(approvalPaths), []);
+  await wrongAccount.context.close();
+
   const deniedHttp = await fixture({ origin: 'http://tuner-fixture.example', adminHttpBlocked: true });
   await deniedHttp.page.getByText(/Server Sync over HTTP is unavailable from this network.*localhost web address on the Docker host/).waitFor();
   equal(await deniedHttp.page.locator('#cfg-pair-secret').isHidden(), true);

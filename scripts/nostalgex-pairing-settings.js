@@ -21,6 +21,12 @@
     return (path, signal, body) => request(path, signal, body, csrf);
   }
 
+  function normalizeApprovalCode(value) {
+    const code = value.replace(/[\s-]/g, '').toUpperCase();
+    if (/^[0-9A-F]{32}$/.test(code) || /^[2-9A-HJ-NP-Z]{8}$/.test(code)) return code;
+    return '';
+  }
+
   function viewerGuide(accountToken) {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(global.location.hostname);
     if (!accountToken || !['https:', 'http:'].includes(global.location.protocol) ||
@@ -106,6 +112,12 @@
         ownerState === 'lan_required' ? 'Open Server Sync from your local network to choose the Plex owner.' :
         'Your signed-in Plex account will be able to manage Server Sync and approve TVs from any allowed browser.';
       approval.hidden = restoring || !csrf;
+      const prefillApproval = !approval.hidden && lineup && scannedCode;
+      if (prefillApproval) {
+        code.value = scannedCode.match(/.{4}/g).join('-');
+        scannedCode = '';
+        approvalMessage.textContent = '';
+      }
       approvalStatus.hidden = !approvalMessage.textContent;
       approvalSpinner.hidden = !approvingDevice;
       lineupPanel.hidden = restoring || !csrf || !lineup;
@@ -123,6 +135,7 @@
       for (const element of [secret, code, login.querySelector('button'), ownerAction, approve, start, retry, cancel, disable]) {
         element.disabled = busy;
       }
+      if (prefillApproval) approval.scrollIntoView({ block: 'nearest' });
     }
 
     function session(view) {
@@ -386,9 +399,9 @@
     });
     approval.addEventListener('submit', event => {
       event.preventDefault();
-      const enteredCode = code.value.replace(/[\s-]/g, '').toUpperCase();
-      const httpCode = /^[0-9A-F]{32}$/.test(enteredCode);
-      if (!httpCode && !/^[2-9A-HJ-NP-Z]{8}$/.test(enteredCode)) {
+      const enteredCode = normalizeApprovalCode(code.value);
+      const httpCode = enteredCode.length === 32;
+      if (!enteredCode) {
         approvalMessage.textContent = 'Enter the complete 8- or 32-character code shown on the TV.';
         render();
         return;
@@ -432,7 +445,7 @@
       async show(capture, update, plexAccountToken) {
         captureDraft = capture;
         onLineup = update;
-        if (visit) return;
+        if (visit) { render(); return; }
         accountToken = plexAccountToken;
         visit = new AbortController();
         const current = visit;
@@ -484,7 +497,17 @@
     };
   }
 
-  let settings, signingOut, visibility = 0;
+  let settings, signingOut, visibility = 0, scannedCode = '', openApproval = false;
+  function captureApprovalLink() {
+    const prefix = '#approve-tv=';
+    if (!global.location.hash.startsWith(prefix) ||
+        global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return;
+    const value = global.location.hash.slice(prefix.length);
+    scannedCode = /^(?:[A-Za-z0-9]{8}|[A-Za-z0-9]{32})$/.test(value) ? normalizeApprovalCode(value) : '';
+    openApproval = Boolean(scannedCode);
+    global.history.replaceState(global.history.state, '', global.location.pathname + global.location.search);
+  }
+  captureApprovalLink();
   global.NostalgexPairingSettings = Object.freeze({
     async show(capture, update, accountToken) {
       const requested = ++visibility;
@@ -495,6 +518,12 @@
     },
     viewerGuide,
     updated(view) { settings?.updated(view); },
+    captureApprovalLink,
+    openApprovalLink() {
+      const open = openApproval;
+      openApproval = false;
+      return open;
+    },
     returned() {
       if (global.location.hash !== '#sync-plex-return' ||
           global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return false;
@@ -504,6 +533,8 @@
     hide() { visibility++; settings?.hide(); },
     signOut() {
       visibility++;
+      scannedCode = '';
+      openApproval = false;
       settings?.hide();
       if (signingOut || global.document.querySelector('meta[name="nostalgex-build"]')?.content !== 'selfhost') return;
       const { signal } = new AbortController();

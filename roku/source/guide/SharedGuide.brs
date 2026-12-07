@@ -98,6 +98,13 @@ function NxNormalizeSyncOrigin(value as String) as String
     return scheme + address
 end function
 
+function NxPairingApprovalUrl(origin as String, code as String) as String
+    if NxNormalizeSyncOrigin(origin) <> origin or origin = "" then return ""
+    code = UCase(code.Replace("-", ""))
+    if not CreateObject("roRegex", "^([0-9A-F]{32}|[2-9A-HJ-NP-Z]{8})$", "").IsMatch(code) then return ""
+    return origin + "/plex-tuner.html#approve-tv=" + code
+end function
+
 function NxSyncAddressCandidates(value as String) as Object
     address = LCase(value.Trim())
     origin = NxNormalizeSyncOrigin(address)

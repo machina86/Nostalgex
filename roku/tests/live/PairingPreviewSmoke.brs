@@ -2,6 +2,17 @@
 ' Load Values.brs, SharedGuide.brs, GuideNav.brs and PairingPreviewTask.brs with the brs interpreter.
 sub Main()
     g = GetGlobalAA()
+    for each link in [
+        { origin: "http://192.168.1.20:8081", code: "0123-4567-89AB-CDEF-0123-4567-89AB-CDEF", expected: "http://192.168.1.20:8081/plex-tuner.html#approve-tv=0123456789ABCDEF0123456789ABCDEF" }
+        { origin: "https://sync.example.test", code: "ABCD-2345", expected: "https://sync.example.test/plex-tuner.html#approve-tv=ABCD2345" }
+        { origin: "https://sync.example.test/other", code: "ABCD-2345", expected: "" }
+        { origin: "https://sync.example.test", code: "bad?code", expected: "" }
+    ]
+        if NxPairingApprovalUrl(link.origin, link.code) <> link.expected then
+            print "PREVIEW FAILED approval URL"
+            return
+        end if
+    end for
     for each address in [
         { input: " HTTPS://Nostalgex.Example:443/ ", expected: "https://nostalgex.example" }
         { input: "192.168.1.10:8443", expected: "https://192.168.1.10:8443" }

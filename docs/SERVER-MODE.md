@@ -69,7 +69,12 @@ The files are private to UID 1000. If your host account uses another UID, use
 an account with permission to read the administrator file on the Docker host.
 Enable **Allow Sync** and finish Plex consent. Once the shared guide is
 ready, choose the discovered server on Roku and use **Approve TV** in the same
-web Settings pane. Enter the hostname or private IP and port manually if the
+web Settings pane. You can scan the QR code on the Roku with your phone to open
+that pane with the TV code filled in. Sign in with the Plex owner account if
+prompted, then select **Approve TV**. The phone must be able to reach the selected
+server address. You can also type the TV code shown on the Roku.
+
+Enter the hostname or private IP and port manually if the
 Roku cannot receive discovery. For example, enter `192.168.1.20:8080`. The Roku
 checks HTTPS first, then checks HTTP on a private IPv4 address when the HTTPS
 port refuses the connection or responds in plaintext. Confirm the resulting

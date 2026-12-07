@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-06 (Scan to approve a Roku)
+
+**Changed.** Roku pairing displays a QR alongside the manual TV code. The link opens the self-hosted Server Sync settings on the phone and fills the approval field after Plex sign-in. The owner still selects **Approve TV**. The same pairing endpoints handle HTTP and HTTPS as before.
+
+**Validation.** The full npm suite passed, and the Chromium and Firefox Settings tests passed 138 checks each. The Roku pairing and recovery fixtures passed in the BrightScript interpreter, and the test-data sideload ZIP passed archive verification. The operator confirmed the QR worked on a physical Roku.
+
+## 2026-12-06 (Verify first Plex owner claim after a full reset)
+
+After a full Compose reset, the operator signed in again, claimed ownership with Plex, and enabled Server Sync. Settings reported a temporary rate limit and showed the shared guide ready after a retry. The live status endpoints confirmed linked ownership, guide readiness, and pairing availability.
+
 ## 2026-12-06 (Verify the Server Sync checkpoint)
 
 Updated the Server Mode smoke test to check nginx's mapped forwarding headers and its direct-connection defaults. The guide reader smoke test now expects the published Plex source IDs used for browser startup. The Roku pairing and recovery smoke tests passed in the BrightScript interpreter. Physical Roku verification of scheme-free address entry remains open.

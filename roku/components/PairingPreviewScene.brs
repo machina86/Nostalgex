@@ -374,13 +374,17 @@ sub onPairingPreviewStatus()
     dialog = m.pairingPreviewDialog
     task = m.pairingPreviewTask
     if task = invalid then return
+    if m.pairingApprovalQr = true and task.status <> "http_setup" and task.status <> "approval" then
+        showPairingPreviewDialog(["Pairing your Roku…"], ["CANCEL"])
+        dialog = m.pairingPreviewDialog
+    end if
     if task.status = "checking_server" then
         if dialog <> invalid and not task.cancel then dialog.message = ["Checking your Nostalgex server…"]
         return
     end if
     if task.status = "resolving" then return
     if task.status = "http_setup" then
-        if dialog <> invalid and not task.cancel then dialog.message = ["Enter this HTTP setup code in web Server Sync and select APPROVE TV:", task.httpCode]
+        if dialog <> invalid and not task.cancel then showPairingApproval(task.origin, task.httpCode)
         return
     end if
     if task.status = "verifying" then
@@ -388,7 +392,7 @@ sub onPairingPreviewStatus()
         return
     end if
     if task.status = "approval" then
-        if dialog <> invalid and not task.cancel then dialog.message = ["Open Server Sync in web Settings and approve the TV code " + task.userCode + "."]
+        if dialog <> invalid and not task.cancel then showPairingApproval(task.origin, task.userCode)
         return
     end if
     if task.status = "guide" then
@@ -570,8 +574,40 @@ sub showPairingPreviewDialog(messages as Object, buttons as Object)
     m.top.dialog = dialog
 end sub
 
+sub showPairingApproval(origin as String, code as String)
+    url = NxPairingApprovalUrl(origin, code)
+    modules = invalid
+    if url <> "" then modules = NxQrMatrix(url)
+    if modules <> invalid then
+        dialog = CreateObject("roSGNode", "PairingApprovalDialog")
+        if dialog <> invalid then
+            qr = dialog.FindNode("approvalQr")
+            caption = dialog.FindNode("approvalCode")
+            if qr <> invalid and caption <> invalid then
+                NxQrDraw(qr, modules, 280, 4)
+                caption.text = code
+                closePairingPreviewDialog()
+                dialog.ObserveField("buttonSelected", "onPairingApprovalCancel")
+                dialog.ObserveField("wasClosed", "onPairingPreviewClosed")
+                m.pairingApprovalQr = true
+                m.pairingPreviewDialog = dialog
+                m.top.dialog = dialog
+                return
+            end if
+        end if
+    end if
+    showPairingPreviewDialog(["Enter this TV code in web Server Sync and select APPROVE TV:", code], ["CANCEL"])
+end sub
+
+sub onPairingApprovalCancel()
+    if m.pairingPreviewTask = invalid then return
+    m.pairingPreviewTask.cancel = true
+    showPairingPreviewDialog(["Closing Server Sync…"], [])
+end sub
+
 sub closePairingPreviewDialog()
     dialog = m.pairingPreviewDialog
+    m.pairingApprovalQr = false
     if dialog = invalid then return
     m.pairingPreviewDialog = invalid
     dialog.UnobserveField("buttonSelected")
