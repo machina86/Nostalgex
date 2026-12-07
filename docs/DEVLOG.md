@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-06 (Let Roku choose a server during sync recovery)
+
+**Changed.** The Roku can open server discovery and manual address entry while waiting for the shared guide or after a connection failure. Cancelling keeps the saved link. Confirming starts a new pairing, including at the same address after a server reset. Choosing standalone clears the old link locally and continues with the existing Plex sign-in.
+
+**Validation.** The BrightScript recovery and pairing smoke tests passed. The updated ZIP was packaged and checked. The new recovery flow still needs a physical Roku check.
+
 ## 2026-12-06 (Show where to find the administrator key)
 
 **Changed.** Server Sync sign-in shows the Docker setup guide's administrator key path next to the input. The setup guide explains where the bootstrap command writes the file and how to use it. The pairing Settings smoke passed 113 checks each in Chromium and Firefox. The server Settings smoke passed 84 checks.

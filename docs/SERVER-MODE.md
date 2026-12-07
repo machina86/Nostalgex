@@ -59,6 +59,13 @@ ready, choose the discovered server on Roku and use **Approve TV** in the same
 web Settings pane. Enter the server address manually if the Roku is on a network
 that cannot receive the local discovery broadcast.
 
+If the Roku is waiting for the shared guide or cannot reconnect, choose
+**Change Sync Server**. Select a server from discovery or enter its address,
+including the same address if Server Mode was reset there. Confirm to start a
+new pairing, or cancel to keep the saved link. **Connect Again** retries the
+saved address. **Continue Standalone** on the recovery screen clears the saved
+sync link and continues with the existing Plex sign-in.
+
 Use `docker compose up -d` for regular starts. To update to a newer revision of
 the branch, use `docker compose up -d --build`. Keep the volumes and key
 directory for restarts. Set `NOSTALGEX_ROKU_DISCOVERY=off` to silence discovery.

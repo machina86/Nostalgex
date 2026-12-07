@@ -94,19 +94,25 @@ function syncPickerExitLabel() as String
     return "CONTINUE STANDALONE"
 end function
 
-sub cancelSyncServerPicker()
+sub cancelSyncServerPicker(restore = true as Boolean)
     stopSyncDiscovery()
     closePairingPreviewDialog()
+    recovery = m.pairingRecoveryBrowse = true
+    m.pairingRecoveryBrowse = false
     m.pairingSwitchBrowsing = false
     m.pairingSwitchOrigin = ""
     m.pairingAdvertisedId = ""
     m.pairingAddressEdit = false
     m.pairingAddressChoice = false
+    if not restore then return
     if m.pairingPreviewGuide <> invalid then
         m.pairingPreviewGuide.SetFocus(true)
     else if m.pairingSwitchTarget = invalid and m.pairingPreviewTask <> invalid then
-        showPairingPreviewDialog(["Waiting for the shared guide…"], ["CANCEL"])
+        showSyncGuideWaiting()
         onPairingPreviewGuide()
+    else if recovery then
+        m.pairingPreviewMessage = m.pairingRecoveryMessage
+        showPairingPreviewResult()
     end if
 end sub
 
@@ -150,7 +156,9 @@ sub showSyncConfirmation(origin as String)
     if Left(origin, 7) = "http://" then detail = "This TV shows a one-time setup code to enter in trusted web Settings."
     if m.pairingSwitchBrowsing = true then
         m.pairingSwitchOrigin = origin
-        showPairingPreviewDialog(["Connect to " + origin + "?", "Switching disconnects the current sync server.", detail], ["SWITCH SERVER", "EDIT ADDRESS", "CANCEL"])
+        change = "Switching disconnects the current sync server."
+        if m.pairingRecoveryBrowse = true then change = "This starts Server Sync setup again and clears the saved pairing on this Roku."
+        showPairingPreviewDialog(["Connect to " + origin + "?", change, detail], ["SWITCH SERVER", "EDIT ADDRESS", "CANCEL"])
     else
         m.pairingPreviewOrigin = origin
         showPairingPreviewDialog(["Connect to " + origin + "?", detail], ["CONNECT", "EDIT ADDRESS", "CONTINUE STANDALONE"])
@@ -160,10 +168,16 @@ end sub
 sub onPairingPreviewButton()
     dialog = m.pairingPreviewDialog
     if dialog = invalid then return
+    selected = dialog.buttonSelected
+    if selected < 0 or selected >= dialog.buttons.Count() then return
+    label = dialog.buttons[selected]
     if m.pairingPreviewMenu = true then
         disconnect = dialog.buttonSelected = 1
         closePairingPreviewMenu()
         if disconnect then finishPairingPreview()
+    else if label = "CHANGE SYNC SERVER" then
+        m.pairingRecoveryMessage = dialog.message[0]
+        beginSyncServerSwitch(true)
     else if m.pairingPreviewTask <> invalid and m.pairingSwitchBrowsing <> true then
         m.pairingPreviewTask.cancel = true
         dialog.message = ["Closing Server Sync…"]
@@ -192,6 +206,9 @@ sub onPairingPreviewButton()
         else
             cancelSyncServerPicker()
         end if
+    else if label = "CONTINUE STANDALONE" and dialog.buttons[0] = "CONNECT AGAIN" and m.pairingManual then
+        NxPreviewForgetToken()
+        continueAfterServerSync()
     else if dialog.buttonSelected <> 0 then
         finishPairingPreview()
     else
@@ -199,22 +216,39 @@ sub onPairingPreviewButton()
     end if
 end sub
 
+sub beginSyncServerSwitch(recovery as Boolean)
+    m.pairingRecoveryBrowse = recovery
+    m.pairingSwitchBrowsing = true
+    m.pairingSwitchOrigin = ""
+    m.pairingAdvertisedId = ""
+    startSyncDiscovery()
+end sub
+
 sub confirmSyncServerSwitch()
+    recovery = m.pairingRecoveryBrowse = true
     saved = NxSavedSyncLink()
-    if saved <> invalid and m.pairingSwitchOrigin = NxSavedSyncOrigin() then
+    if not recovery and saved <> invalid and m.pairingSwitchOrigin = NxSavedSyncOrigin() then
         if m.pairingAdvertisedId = "" or m.pairingAdvertisedId = saved.serverId then
             cancelSyncServerPicker()
             return
         end if
     end if
-    m.pairingSwitchTarget = { origin: m.pairingSwitchOrigin, id: m.pairingAdvertisedId }
-    cancelSyncServerPicker()
-    finishPairingPreview()
+    m.pairingSwitchTarget = { origin: m.pairingSwitchOrigin, id: m.pairingAdvertisedId, forget: recovery }
+    cancelSyncServerPicker(false)
+    if not recovery then
+        finishPairingPreview()
+    else if m.pairingPreviewTask <> invalid then
+        m.pairingPreviewTask.cancel = true
+        showPairingPreviewDialog(["Closing the previous connection…"], [])
+    else
+        connectSwitchedSyncServer()
+    end if
 end sub
 
 sub connectSwitchedSyncServer()
     target = m.pairingSwitchTarget
     m.pairingSwitchTarget = invalid
+    if target.forget then NxPreviewForgetToken()
     m.pairingPreviewOrigin = target.origin
     m.pairingAdvertisedId = target.id
     m.pairingManual = true
@@ -270,10 +304,7 @@ sub onPairingPreviewGuideAction()
     view = m.pairingPreviewGuide
     if view = invalid then return
     if view.action = "serverSyncChange" then
-        m.pairingSwitchBrowsing = true
-        m.pairingSwitchOrigin = ""
-        m.pairingAdvertisedId = ""
-        startSyncDiscovery()
+        beginSyncServerSwitch(false)
         return
     end if
     if view.action = "serverSyncOptions" or view.action = "serverSyncStandalone" then
@@ -290,7 +321,7 @@ sub onPairingPreviewGuideAction()
     if m.pairingPreviewTask <> invalid then
         if expired and not m.pairingPreviewTask.cancel then
             if m.pairingSwitchBrowsing <> true then
-                showPairingPreviewDialog(["Waiting for the shared guide…"], ["CANCEL"])
+                showSyncGuideWaiting()
                 onPairingPreviewGuide()
             end if
         else if not m.pairingPreviewTask.cancel then
@@ -335,7 +366,7 @@ sub onPairingPreviewStatus()
         if task.status = "guide_locked" and m.pairingPreviewGuide <> invalid then
             m.pairingPreviewGuide.callFunc("closeExpiredSharedGuide")
         else if dialog <> invalid and not task.cancel and m.pairingSwitchBrowsing <> true then
-            dialog.message = ["Waiting for the shared guide…"]
+            showSyncGuideWaiting()
         end if
         return
     end if
@@ -350,7 +381,7 @@ sub onPairingPreviewStatus()
         end if
         return
     end if
-    if m.pairingSwitchBrowsing = true then
+    if m.pairingSwitchBrowsing = true and m.pairingRecoveryBrowse <> true then
         stopSyncDiscovery()
         m.pairingSwitchBrowsing = false
         m.pairingAddressChoice = false
@@ -385,10 +416,15 @@ sub onPairingPreviewStatus()
         cleanup_failed: "The Roku cleared its pairing locally. The server could not confirm removal."
         unavailable: "Could not connect to Nostalgex Server. Check the address, certificate or LAN HTTP setup code."
         server_not_ready: "The server is reachable. Enable Server Sync in the web app and wait for its guide to be ready."
-        server_changed: "This address belongs to a different Nostalgex server. Continue standalone to clear the old pairing before connecting again."
+        server_changed: "This address belongs to a different Nostalgex server. Choose Change Sync Server to pair again."
         discovery_mismatch: "The server at this address differs from the discovery reply. Check the address and choose again."
     }
     m.pairingPreviewMessage = messages[task.status]
+    if m.pairingSwitchBrowsing = true and m.pairingRecoveryBrowse = true then
+        m.pairingRecoveryMessage = m.pairingPreviewMessage
+        m.pairingPreviewMessage = invalid
+        return
+    end if
     if m.pairingPreviewGuide <> invalid then
         m.pairingPreviewGuide.callFunc("closeServerPreview")
     else
@@ -398,10 +434,16 @@ end sub
 
 sub showPairingPreviewResult()
     buttons = ["CONNECT AGAIN", "CONTINUE STANDALONE"]
-    m.pairingAddressEdit = m.pairingManual and NxPreviewSavedToken(m.pairingPreviewOrigin, m.pairingPreviewSource) = ""
-    if m.pairingAddressEdit then buttons = ["CONNECT AGAIN", "EDIT ADDRESS", "CONTINUE STANDALONE"]
+    m.pairingAddressEdit = false
+    if m.pairingManual then buttons = ["CONNECT AGAIN", "CHANGE SYNC SERVER", "CONTINUE STANDALONE"]
     showPairingPreviewDialog([m.pairingPreviewMessage], buttons)
     m.pairingPreviewMessage = invalid
+end sub
+
+sub showSyncGuideWaiting()
+    buttons = ["CANCEL"]
+    if m.pairingManual then buttons.Push("CHANGE SYNC SERVER")
+    showPairingPreviewDialog(["Waiting for the shared guide…"], buttons)
 end sub
 
 sub onPairingPreviewClosed()
