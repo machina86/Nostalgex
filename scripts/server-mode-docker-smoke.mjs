@@ -285,7 +285,16 @@ try {
   equal(sync.depends_on['nostalgex-init'].condition, 'service_completed_successfully');
   equal(sync.environment.NOSTALGEX_PLEX_OWNER, 'on');
   equal(sync.environment.NOSTALGEX_TRUSTED_PROXY_ADDRESSES, undefined);
-  equal(sync.ports.map(({ target, protocol }) => ({ target, protocol })), [{ target: 8328, protocol: 'udp' }]);
+  equal(sync.ports, undefined);
+  equal(sync.environment.NOSTALGEX_ROKU_DISCOVERY, undefined);
+  const discoveryService = rootCompose.services['nostalgex-discovery'];
+  equal(discoveryService.image, sync.image);
+  equal(discoveryService.network_mode, 'host');
+  equal(discoveryService.ports, undefined);
+  equal(discoveryService.volumes, undefined);
+  equal(discoveryService.depends_on.nostalgex.condition, 'service_started');
+  equal(discoveryService.environment.NOSTALGEX_ROKU_DISCOVERY_ORIGIN, sync.environment.NOSTALGEX_ROKU_HTTP_ORIGIN);
+  equal(readRootCompose({ NOSTALGEX_ROKU_DISCOVERY: 'off' }).services['nostalgex-discovery'].environment.NOSTALGEX_ROKU_DISCOVERY, 'off');
   const proxyMount = rootCompose.services.nostalgex.volumes.find(mount => mount.target === '/run/nostalgex-proxy');
   equal(proxyMount.read_only, true);
   equal(proxyMount.volume.nocopy, true);
@@ -370,6 +379,7 @@ try {
     '-p', '127.0.0.1::8328/udp', '-v', `${socketVolume}:${socketPath}`,
     '-v', `${resetVolumes[0]}:/data`, '-v', `${resetVolumes[2]}:/run/nostalgex-provider:ro`,
     ...Object.entries({ ...sync.environment, NOSTALGEX_LAN_HTTP_SUBNETS: 'off',
+      NOSTALGEX_ROKU_DISCOVERY: 'on', NOSTALGEX_ROKU_DISCOVERY_ORIGIN: lanOrigin,
       NOSTALGEX_PUBLIC_HTTPS_ORIGIN: httpsOrigin, NOSTALGEX_TLS_PROXY_IP: '192.0.2.1',
     }).flatMap(([name, value]) => ['-e', `${name}=${value}`]), serverImage]);
   run(socketWeb, ['--tmpfs', '/tmp', '--group-add', rootCompose.services.nostalgex.group_add[0],
@@ -420,6 +430,49 @@ try {
   await waitFor(lanUrl + '/api/v1/status', 200);
   equal((await viaSocket(lanUrl, host, '/api/v1/status')).body.server.id, status.body.server.id);
   equal((await viaSocket(loopbackUrl, local, '/api/v1/admin/session')).status, 401);
+
+  // Native Linux host networking receives a broadcast from an adjacent
+  // namespace. Use ephemeral listener ports and a credential-free status fixture.
+  const hostDiscovery = prefix + '-host-discovery';
+  const gateway = JSON.parse(docker('network', 'inspect', network))[0].IPAM.Config[0].Gateway;
+  docker('run', '-d', '--name', hostDiscovery, '--network', 'host', '--read-only', '--cap-drop', 'ALL',
+    serverImage, 'node', '--input-type=module', '-e', `
+      import { createServer } from 'node:http';
+      import { once } from 'node:events';
+      import { readDiscoveryStatus } from './server/discovery-relay.mjs';
+      import { listenForRokuDiscovery } from './server/roku-discovery.mjs';
+      const status = createServer((_request, response) => response.end(${JSON.stringify(JSON.stringify(status.body))}));
+      status.listen(0, ${JSON.stringify(gateway)});
+      await once(status, 'listening');
+      const origin = 'http://' + status.address().address + ':' + status.address().port;
+      const listener = await listenForRokuDiscovery({ port: 0, describe: readDiscoveryStatus(origin) });
+      console.log(JSON.stringify({ port: listener.port, origin }));
+    `);
+  containers.push(hostDiscovery);
+  let hostListener;
+  for (let i = 0; i < 20 && !hostListener; i++) {
+    const result = docker('logs', hostDiscovery);
+    if (result) hostListener = JSON.parse(result);
+    else await delay(250);
+  }
+  assert.ok(hostListener);
+  const hostReply = JSON.parse(docker('run', '--rm', '--network', network, '--cap-drop', 'ALL', serverImage,
+    'node', '--input-type=module', '-e', `
+      import { createSocket } from 'node:dgram';
+      const socket = createSocket('udp4');
+      const deadline = setTimeout(() => socket.close(), 3000);
+      socket.on('message', packet => {
+        console.log(packet.toString());
+        clearTimeout(deadline);
+        socket.close();
+      });
+      socket.bind(() => {
+        socket.setBroadcast(true);
+        socket.send('NOSTALGEX-DISCOVER/1 ' + ${JSON.stringify(nonce)}, ${hostListener.port}, '255.255.255.255');
+      });
+    `));
+  equal(hostReply, { service: 'nostalgex', apiVersion: 1, nonce, origin: hostListener.origin,
+    ...status.body.server, ready: false });
   console.log(`server-mode Docker smoke: ${checks} checks passed`);
 } finally {
   for (const name of new Set(containers)) { try { docker('rm', '-f', name); } catch { /* already gone */ } }

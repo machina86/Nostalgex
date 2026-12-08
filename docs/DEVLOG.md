@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Receive Roku discovery broadcasts on Linux)
+
+**Found.** In a Linux Docker fixture, a published UDP port answered unicast discovery but missed directed and limited broadcast. The same responder answered all three in host-network mode.
+
+**Changed.** Root Compose runs a host-network discovery listener on UDP 8328. It reads the public status endpoint, coalesces concurrent lookups and advertises the configured LAN origin. The web tuner and synchronization backend stay on the Compose bridge.
+
+**Validation.** A disposable root Compose deployment answered both broadcasts and unicast with the same server metadata as its HTTP status. Physical Roku discovery on the media server remains unverified.
+
 ## 2026-12-07 (Offer LAN HTTP when the Roku cannot classify an HTTPS failure)
 
 **Found.** A bare private IPv4 address with a custom port stopped at the connection error. Entering the same address with an explicit HTTP scheme reached the QR approval screen. The Roku's original TLS error text was unavailable.

@@ -80,9 +80,7 @@ services:
     build:
       context: *nostalgex-source
       dockerfile: docker/server.Dockerfile
-    # nginx serves the sync API through a shared Unix socket. UDP 8328 is Roku discovery.
-    ports:
-      - "8328:8328/udp"
+    # nginx serves the sync API through a shared Unix socket.
     environment:
       NOSTALGEX_SERVER_MODE: "on"
       NOSTALGEX_PROXY_SOCKET: "on"
@@ -99,8 +97,6 @@ services:
       NOSTALGEX_PUBLIC_HTTPS_ORIGIN: "${NOSTALGEX_PUBLIC_HTTPS_ORIGIN:-}"
       NOSTALGEX_TLS_PROXY_IP: "${NOSTALGEX_TLS_PROXY_IP:-}"
       NOSTALGEX_ROKU_HTTP_ORIGIN: "http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"
-      NOSTALGEX_ROKU_DISCOVERY_ORIGIN: "http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"
-      NOSTALGEX_ROKU_DISCOVERY: "${NOSTALGEX_ROKU_DISCOVERY:-on}"
     read_only: true
     volumes:
       - nostalgex-server-data:/data
@@ -112,6 +108,28 @@ services:
     depends_on:
       nostalgex-init:
         condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+  nostalgex-discovery:
+    image: *nostalgex-server-image
+    pull_policy: never
+    # Receive LAN broadcasts directly on UDP 8328. No backend volumes or ports.
+    network_mode: host
+    command: ["sh", "-c", "if [ \"$$NOSTALGEX_ROKU_DISCOVERY\" = off ]; then exec sleep 2147483647; fi; exec node server/discovery-relay.mjs"]
+    environment:
+      NOSTALGEX_ROKU_DISCOVERY: "${NOSTALGEX_ROKU_DISCOVERY:-on}"
+      NOSTALGEX_ROKU_DISCOVERY_ORIGIN: "http://${NOSTALGEX_LAN_IP:?Set the Docker host private LAN IPv4 address}:${NOSTALGEX_LAN_PORT:-8080}"
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$NOSTALGEX_ROKU_DISCOVERY\" = off || grep -aq '^node' /proc/1/cmdline"]
+      interval: 5s
+    read_only: true
+    depends_on:
+      nostalgex:
+        condition: service_started
     security_opt:
       - no-new-privileges:true
     cap_drop:

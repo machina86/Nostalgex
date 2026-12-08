@@ -12,6 +12,7 @@ import { once } from 'node:events';
 import { loadIdentity } from '../server/identity.mjs';
 import { createStatusServer } from '../server/server.mjs';
 import { openRokuDiscovery } from '../server/roku-discovery.mjs';
+import { readDiscoveryStatus } from '../server/discovery-relay.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temporary = await mkdtemp(join(tmpdir(), 'nx-server-mode-'));
@@ -126,6 +127,32 @@ try {
   } finally {
     client.close();
     await discovery.close();
+  }
+
+  const lanOrigin = 'http://192.168.1.20:8111';
+  let tick = 0, reads = 0, advertise = true, available = false;
+  const describe = readDiscoveryStatus(lanOrigin, { now: () => tick, async fetchStatus(url, options) {
+    reads++;
+    equal(url.href, lanOrigin + '/api/v1/status');
+    equal(options.redirect, 'error');
+    equal(options.headers, undefined);
+    return Response.json({ service: 'nostalgex', apiVersion: 1, server: { id: ids[0], name: 'Nostalgex Server' },
+      capabilities: advertise ? ['roku_http_pairing'] : [], pairing: { available }, extra: 'ignored' });
+  } });
+  const hint = { origin: lanOrigin, id: ids[0], name: 'Nostalgex Server', ready: false };
+  equal(reads, 0);
+  equal(await Promise.all([describe(), describe()]), [hint, hint]);
+  equal(reads, 1);
+  available = true;
+  equal(await describe(), hint);
+  equal(reads, 1);
+  tick = 5001;
+  equal(await describe(), { ...hint, ready: true });
+  advertise = false;
+  tick += 5000;
+  equal(await describe(), undefined);
+  for (const invalid of ['https://192.168.1.20', 'http://127.0.0.1', 'http://192.0.2.1', lanOrigin + '/api']) {
+    assert.throws(() => readDiscoveryStatus(invalid)); checks++;
   }
 
   // A disabled/invalid opt-in must not create state or start a listener.

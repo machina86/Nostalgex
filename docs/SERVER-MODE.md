@@ -9,7 +9,7 @@ the repository root. The configured branch must exist on the fork for a remote
 build. The separate [`docker/compose.yaml`](../docker/compose.yaml) example is
 for the standalone web tuner.
 
-This Compose file enables private LAN HTTP pairing and publishes UDP 8328 for
+This Compose file enables private LAN HTTP pairing and listens on UDP 8328 for
 Roku discovery by default. For phones and other browsers, HTTPS can terminate
 at an existing reverse proxy. Both the
 LAN tuner and loopback administration use port 8080 by default. Copy
@@ -25,8 +25,9 @@ to change the port used by the LAN web tuner and Roku sync. Set
 `NOSTALGEX_WEB_PORT` to change the localhost web and administration port. Docker
 allocates the Compose bridge subnet and assigns both containers addresses. The
 web container forwards API requests over a private Unix socket shared with the
-backend. The backend publishes UDP 8328 for Roku discovery and advertises the
-configured LAN address and port.
+backend. A separate discovery service uses the Linux host network to receive
+LAN broadcasts on UDP 8328. It advertises the configured LAN address and port
+using the public status endpoint.
 
 ### First start
 
@@ -75,8 +76,11 @@ that pane with the TV code filled in. Sign in with the Plex owner account if
 prompted, then select **Approve TV**. The phone must be able to reach the selected
 server address. You can also type the TV code shown on the Roku.
 
-Enter the hostname or private IP and port manually if the
-Roku cannot receive discovery. For example, enter `192.168.1.20:8080`. The Roku
+Discovery needs UDP 8328 allowed on the Docker host's LAN interface. A
+broadcast may stay on the Roku's own VLAN. Docker Desktop requires opting
+into [host networking](https://docs.docker.com/engine/network/drivers/host/)
+for the discovery listener. Enter the hostname or private IP and port manually
+when broadcast discovery is unavailable. For example, enter `192.168.1.20:8080`. The Roku
 checks HTTPS first, then checks HTTP on a private IPv4 address when the HTTPS
 port refuses the connection or responds in plaintext. Confirm the resulting
 address before pairing. If the Roku cannot determine why HTTPS failed, a private
