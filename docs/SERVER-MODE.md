@@ -105,15 +105,18 @@ the linked Plex owner account for TV approval and Server Sync administration.
 Open browsers and paired Rokus check for guide updates about every 25 seconds
 when the guide is healthy. After a lineup edit, the server verifies Plex access
 and builds a new guide before clients can download it. Clients with a complete
-guide use a single request to check whether it has changed. They keep using the
-previous guide during a temporary busy response or access check until its
-authorized validity expires.
+guide use a single request to check whether it has changed. Renewing an
+unchanged device grant extends access without forcing a fresh guide download.
+Clients keep using the previous guide during a temporary busy response or
+access check until its authorized validity expires.
 
 On Roku, a program already playing through Plex can finish while the app
 refreshes an expired guide in the background. Pressing Back opens the guide
 and keeps the program playing in the preview. The **Shared TV guide** bar
-above the listings shows update progress and retryable sync errors.
-Changing channels or starting the next program requires a fresh
+above the listings shows update progress and retryable sync errors. If a
+temporary failure lasts past the guide's authorized validity, Roku keeps
+the guide screen open and hides the expired listings until it can verify
+them again. Changing channels or starting the next program requires a fresh
 guide. If the server denies access, the Roku returns to Server Sync.
 
 By default, `NOSTALGEX_LAN_HTTP_SUBNETS=auto` allows browser Server Sync from

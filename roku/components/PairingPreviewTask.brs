@@ -340,7 +340,8 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
         else
             if snapshot.code = 422 then return "guide_failed"
             if snapshot.resetWindow = true then lastGuide = invalid
-            notice = "Waiting for the updated shared guide…"
+            notice = "Shared guide unavailable. Retrying…"
+            if snapshot.code = 409 or snapshot.resetWindow = true then notice = "Waiting for the updated shared guide…"
             if not verified or snapshot.problem = "guide_verification_pending" then notice = "Checking Plex access…"
             if snapshot.code = 429 or snapshot.problem = "guide_busy" then notice = "Server Sync is busy. Retrying…"
             if snapshot.code = 429 then refreshSec = 11 + Rnd(5)

@@ -1249,7 +1249,7 @@ sub onTick()
         ' The guide lease controls new tunes. The stream already playing
         ' uses this Roku's own Plex access and can finish in the foreground.
         state = m.video.state
-        if m.sawPlaying and (state = "playing" or state = "buffering" or state = "paused") then
+        if not m.fullscreen or (m.sawPlaying and (state = "playing" or state = "buffering" or state = "paused")) then
             closeStrip()
             closeNowPlaying()
             if m.sidebarOpen = true then closeSidebar()
@@ -1842,7 +1842,11 @@ sub onVideoState()
     if m.top.serverPreview and m.leaving = true then return
     state = m.video.state
     if (state = "finished" or state = "error") and sharedGuideExpired() then
-        closeExpiredSharedGuide()
+        if m.fullscreen then
+            closeExpiredSharedGuide()
+        else
+            setSharedGuideWaiting(true)
+        end if
         return
     end if
     if state = "buffering" or state = "playing" then stopKeepAlive()

@@ -43,8 +43,9 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
       const device = credentials.getScopedDevice(secret);
       const libraries = authorizedLibraries(verified, device);
       if (!libraries.length) return null;
-      return { id: device.id, scope: device, validUntil: device.grantValidUntil,
-        sources: [[device.grant.providerServerId, { kind: device.grant.providerKind, libraries }]] };
+      const { id, scopeEpoch, grant, grantValidUntil } = device;
+      return { id, scope: { scopeEpoch, grant }, validUntil: grantValidUntil,
+        sources: [[grant.providerServerId, { kind: grant.providerKind, libraries }]] };
     }, scopeEpoch => credentials.getScopedDevice(secret)?.scopeEpoch === scopeEpoch);
   }
   readGuide.forAdministrator = (actor, query) => {
@@ -93,7 +94,9 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
       if (!access) fail('guide_access_required');
       return { current, access };
     }
-    const { access } = currentAccess();
+    // A renewed grant keeps the same scope and guide content. Its expiry
+    // bounds the response lease but does not identify a snapshot or page.
+    const { access: { validUntil: _validUntil, ...access } } = currentAccess();
     const sources = new Map(access.sources);
     const window = channelSchedule.openWindow(fromSec, toSec);
     if (!window) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
@@ -103,11 +106,11 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
     const signature = position => createHmac('sha256', cursorKey).update(cursorContext).update('.' + position).digest('base64url');
     const cacheTag = signature('snapshot');
     function metadata() {
-      const { current, access: verifiedAccess } = currentAccess();
+      const { current, access: { validUntil: accessValidUntil, ...verifiedAccess } } = currentAccess();
       if (!isDeepStrictEqual(verifiedAccess, access)) fail('guide_access_required');
       if (!window.isCurrent()) fail(cursor ? 'guide_cursor_stale' : 'guide_unavailable');
       const serverTimeSec = Math.floor(now() / 1000);
-      const validUntil = Math.min(serverTimeSec + 60, current.verifiedUntil, access.validUntil, window.validUntil);
+      const validUntil = Math.min(serverTimeSec + 60, current.verifiedUntil, accessValidUntil, window.validUntil);
       if (!(validUntil > serverTimeSec)) fail('guide_unavailable');
       return { configRevision: window.scope.configRevision, generation: window.generation,
         fromSec, toSec, serverTimeSec, validUntil, cacheTag };

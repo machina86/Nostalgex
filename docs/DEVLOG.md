@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Keep the shared guide stable during Roku access renewal)
+
+**Found.** Renewing a Roku device grant changed the guide cache tag even when its permissions and schedule stayed the same. A regression fixture reproduced a full guide read after renewal.
+
+**Changed.** The cache tag and continuation cursor now follow the guide window and access scope. The guide lease still uses the current grant expiry. The Roku guide screen stays open through a temporary expiry and reports connection and refresh failures in the status bar.
+
+**Half-done.** The changes are on `feature/server-sync`. The guide and pairing HTTP fixtures passed 144 and 149 checks, respectively. Verify the refresh cycle with the rebuilt server and a paired Roku.
+
 ## 2026-12-07 (Publish mobile lineup edits through the shared server)
 
 **Found.** A mobile browser fixture could open the shared guide but reproduced the save failure when its direct Plex library request was unavailable. The desktop operator confirmed the save later appeared on the phone while the Roku displayed the shared-guide waiting screen.

@@ -116,7 +116,23 @@ try {
   equal(unchanged, { configRevision: page.configRevision, generation: page.generation, fromSec: page.fromSec,
     toSec: page.toSec, serverTimeSec: page.serverTimeSec, validUntil: page.validUntil, cacheTag: page.cacheTag, unchanged: true });
   equal(scans, initialScans);
+  now += 5000;
+  const expectedGrant = store.getScopedDevice(first.token);
+  const extendedGrant = time() + 240;
+  await store.renewScopedGrant(first.token, expectedGrant, expectedGrant.grant, extendedGrant, () => true);
+  equal(store.getScopedDevice(first.token).grantValidUntil, extendedGrant);
+  const renewed = await guide(first.token, { ...dense, ifCacheTag: page.cacheTag });
+  equal(renewed.unchanged, true);
+  equal(renewed.validUntil, time() + 60);
+  equal(scans, initialScans);
   equal((await guide(second.token, { ...dense, ifCacheTag: page.cacheTag })).unchanged, undefined);
+  const narrowed = await issue(grant('source-one', ['1', '2']));
+  const broadPage = await guide(narrowed.token, dense);
+  equal(broadPage.airings.some(airing => airing.title === 'Restricted Short'), true);
+  await store.updateVerifiedGrant(narrowed.deviceId, grant(), time() + 240);
+  const narrowPage = await guide(narrowed.token, { ...dense, ifCacheTag: broadPage.cacheTag });
+  equal(narrowPage.unchanged, undefined);
+  equal(narrowPage.airings.every(airing => airing.title === 'Authorized Short'), true);
   equal((await guide(first.token, { ...dense, toSec: dense.toSec + 1, ifCacheTag: page.cacheTag })).unchanged, undefined);
   await rejects(() => guide(first.token, { ...dense, cursor: page.nextCursor, ifCacheTag: page.cacheTag }), 'invalid_guide_window');
   equal(JSON.stringify(page).match(/secret|https:|Restricted Short|Other Server Short|fixture-principal/), null);

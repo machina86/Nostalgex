@@ -35,6 +35,12 @@ sub Main()
     renderSharedSyncStatus()
     checkPlayback(not GetGlobalAA().guideNodes.sharedSyncBar.visible, "standalone guide has no sync bar")
 
+    preparePlayback("stopped")
+    m.fullscreen = false
+    m.sawPlaying = false
+    onTick()
+    checkPlayback(not m.leaving and m.top.action = "", "an idle guide stays open across a temporary expiry")
+    checkPlayback(GetGlobalAA().guideNodes.sharedGuideWait.visible, "the idle guide covers expired listings")
     preparePlayback("buffering")
     onTick()
     checkPlayback(not m.leaving, "an established stream can recover from buffering")

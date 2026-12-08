@@ -104,7 +104,7 @@ function NxRokuHttpRequest(origin as String, serverId as String, channel as Obje
     nonce = NxToStr(channel.next)
     if not NxRokuHttpHex(nonce, 32) or channel.clock = invalid or channel.clock.TotalMilliseconds() >= 24000 then
         challenge = NxServerRequest("POST", origin + "/api/v1/roku/http-challenge", headers, "{}", 5000)
-        if challenge.code = 429 then return { code: 429, json: invalid }
+        if challenge.code = 429 or challenge.code < 0 then return { code: challenge.code, json: invalid }
         if challenge.code <> 200 or type(challenge.json) <> "roAssociativeArray" then return failed
         nonce = NxToStr(challenge.json.nonce)
         if not NxRokuHttpHex(nonce, 32) then return failed
@@ -125,7 +125,7 @@ function NxRokuHttpRequest(origin as String, serverId as String, channel as Obje
     if sealed = "" then return failed
     packet = FormatJson({ handle: channel.handle, nonce: nonce, sealed: sealed })
     result = NxServerRequest("POST", origin + "/api/v1/roku/http-exchange", headers, packet, timeoutMs)
-    if result.code = 429 or (starting and result.code = 401) then return { code: result.code, json: invalid }
+    if result.code = 429 or result.code < 0 or (starting and result.code = 401) then return { code: result.code, json: invalid }
     if result.code <> 200 or type(result.json) <> "roAssociativeArray" then return failed
     response = NxRokuHttpOpen(channel.key, NxToStr(result.json.sealed))
     if type(response) <> "roAssociativeArray" then return failed
