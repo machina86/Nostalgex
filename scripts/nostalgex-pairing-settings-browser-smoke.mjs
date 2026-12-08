@@ -18,7 +18,7 @@ let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
 async function fixture({ selfhost = true, origin = base, available = true, adminHttpBlocked = false, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof,
-  lanViewer = false, guideChannelId = 70012, httpOrigin, ownerState, plexProof, indexFailed = false, approvalFragment, signInOnPage = false } = {}) {
+  lanViewer = false, guideChannelId = 70012, guideFranchises = false, httpOrigin, ownerState, plexProof, indexFailed = false, approvalFragment, signInOnPage = false } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered, approvalFailure;
@@ -41,10 +41,15 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     const metadata = { fromSec: body.fromSec, toSec: body.toSec, configRevision: saved.configRevision,
       generation: saved.configRevision, cacheTag, serverTimeSec: now, validUntil: now + 60 };
     if (body.ifCacheTag === cacheTag) return { ...metadata, unchanged: true };
-    return { ...metadata, nextCursor: body.cursor ? null : 'fixture-cursor',
-      airings: [{ title: revised && !body.cursor ? 'Updated program' : title,
+    const airings = [{ title: revised && !body.cursor ? 'Updated program' : title,
         channel: { id: guideChannelId, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
-        type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }] };
+        type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }];
+    if (guideFranchises && !body.cursor) {
+      airings.push({ ...airings[0], channel: { id: 100, number: 300, name: 'STAR WARS' } });
+      airings.push({ ...airings[0], channel: { id: 71110, number: 310, name: 'Found Franchise',
+        bundle: { id: 'franchises', name: 'FRANCHISES' } } });
+    }
+    return { ...metadata, nextCursor: body.cursor ? null : 'fixture-cursor', airings };
   };
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -476,6 +481,36 @@ try {
   equal(phoneUpdate.body.draft.lineup.schedule.watershed, true);
   equal(phoneEditor.errors, []);
   await phoneEditor.context.close();
+  const franchises = await fixture({ origin: httpOrigin, lanViewer: true, guideFranchises: true, viewerProof: 'fixture-franchise-owner',
+    publishedDraft: { ...publishedDraft, lineup: { ...publishedDraft.lineup, enabledBundleIds: ['nostalgex', 'franchises'],
+      collections: [{ providerServerId: 'fixture-plex', collectionId: '52' }] } } });
+  equal(await franchises.page.evaluate(async () => {
+    plexToken = 'fixture-franchise-owner';
+    selectedServers = [{ machineIdentifier: 'fixture-plex' }];
+    setLibraryPickOwed(false);
+    switchChannel = () => {};
+    return restoreSharedGuide();
+  }), true);
+  await franchises.page.waitForFunction(revision => sharedTuner.snapshot && sharedTuner.editRevision === revision, franchises.ids.configRevision);
+  await franchises.page.evaluate(() => showChannelsPage('list'));
+  equal(await franchises.page.locator('#channels-list-rows .chan-link-value').allTextContents(),
+    ['1 ON', '2 ON AIR', '1 ON', 'NOT SET']);
+  await franchises.page.evaluate(() => showChannelsPage('franchises'));
+  const franchiseRows = franchises.page.locator('#franchise-list .bundle-row');
+  equal((await franchiseRows.first().textContent()).includes('CHANNELS ON AIR'), true);
+  const classic = franchiseRows.filter({ hasText: 'STAR WARS' });
+  const discovered = franchiseRows.filter({ hasText: 'Found Franchise' });
+  equal(await classic.locator('.toggle-switch.on').count(), 1);
+  equal((await classic.textContent()).includes('CH 300'), true);
+  equal((await discovered.textContent()).includes('CH 310'), true);
+  await classic.evaluate(row => row.click());
+  equal(await classic.locator('.toggle-switch.on').count(), 0);
+  await franchises.page.waitForFunction(() => sharedTuner.publishedEditVersion === 1);
+  equal(franchises.paths.find(row => row.path === 'lineup/update').body.draft.lineup.disabledFranchiseIds, ['dict:STAR WARS']);
+  await franchises.page.evaluate(() => showChannelsPage('collections'));
+  equal(await franchises.page.locator('#collections-status').textContent(), 'Collection selection is available in standalone mode.');
+  equal(franchises.errors, []);
+  await franchises.context.close();
   const httpApproval = '0123456789ABCDEF0123456789ABCDEF';
   const scanned = await fixture({ origin: httpOrigin, httpOrigin, publishedDraft, ownerState: 'linked', plexProof: 'fixture-plex-owner',
     approvalFragment: '#approve-tv=' + httpApproval });

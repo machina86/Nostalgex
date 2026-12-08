@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Show on-air franchises in the shared web guide settings)
+
+**Found.** The Franchises page looked for a local Plex library even when the web tuner was displaying the server's guide. The package appeared empty despite airing channels.
+
+**Changed.** Shared franchise counts and channel numbers come from the published guide. The classic franchise switches use the published lineup settings. My Collections explains that browsing collections uses the standalone tuner, and its overview reflects any saved shared selections.
+
+**Half-done.** The fix is on `feature/server-sync`. Shared and standalone Chromium fixtures passed 164 and 51 checks, respectively. Verify the updated settings against a real shared Plex lineup. Collection discovery still uses the standalone tuner.
+
 ## 2026-12-07 (Keep browser guide pages through temporary contention)
 
 **Found.** After a phone lineup edit, Roku displayed the new guide first. Both browsers temporarily cleared expired listings before they recovered. A fixture reproduced a browser discarding its progress when the server returned `guide_busy` on a later page.

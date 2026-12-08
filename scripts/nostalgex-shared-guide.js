@@ -55,7 +55,7 @@
           throw new Error('Invalid shared guide airing');
         }
         if (!channels.has(channel.id)) channels.set(channel.id, { id: channel.id, number: channel.number,
-          name: channel.name, enabled: true, shared: true, schedule: [], _manifestBlocks: [] });
+          name: channel.name, bundleId: channel.bundle?.id, enabled: true, shared: true, schedule: [], _manifestBlocks: [] });
         const item = { title, shared: true, episodeTitle: typeof episodeTitle === 'string' ? episodeTitle : '',
           type: airing.type, seasonNumber: airing.season, episodeNumber: airing.episode, contentRating: airing.contentRating,
           ratingKey: playback.ratingKey, serverID: playback.providerServerId, startSec, endSec, duration: (endSec - startSec) / 60 };

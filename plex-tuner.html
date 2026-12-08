@@ -6868,7 +6868,8 @@
         buildChannelSchedule(channel, snapshot.nowSec());
       });
       if (configVisible && configTab === 'bundles' &&
-          (previous?.length !== snapshot.channels.length || previous.some((channel, i) => channel.id !== snapshot.channels[i].id))) {
+          (channelsPage === 'franchises' || previous?.length !== snapshot.channels.length ||
+            previous.some((channel, i) => channel.id !== snapshot.channels[i].id || channel.bundleId !== snapshot.channels[i].bundleId))) {
         renderBundleList();
       }
       guideFocusIndex = Math.max(0, snapshot.channels.findIndex(ch => ch.id === focused));
@@ -10490,11 +10491,13 @@
   }
   function channelsListRowsModel() {
     const on = channelsBundleRows().filter(b => enabledBundleIDs.has(b.id)).length;
-    const fOn = franchisePackageOn() ? franchiseSectionRows().filter(r => (r.kind === 'row' && r.row.enabled) || (r.kind === 'collection' && r.c.enabled)).length : 0;
-    const cOn = visibleCollections().filter(c => c.enabled).length;
+    const fOn = sharedTuner
+      ? (sharedTuner.snapshot ? `${sharedFranchiseChannels().length} ON AIR` : 'ON')
+      : `${franchiseSectionRows().filter(r => (r.kind === 'row' && r.row.enabled) || (r.kind === 'collection' && r.c.enabled)).length} ON`;
+    const cOn = sharedTuner ? enabledCollectionKeys.size : visibleCollections().filter(c => c.enabled).length;
     return [
       { page: 'bundles', title: 'CHANNEL BUNDLES', value: `${on} ON` },
-      { page: 'franchises', title: 'FRANCHISES', value: franchisePackageOn() ? `${fOn} ON` : 'OFF' },
+      { page: 'franchises', title: 'FRANCHISES', value: franchisePackageOn() ? fOn : 'OFF' },
       { page: 'collections', title: 'MY COLLECTIONS', value: `${cOn} ON` },
       { page: 'weather', title: 'LOCAL WEATHER', value: wxStatusText() },
     ];
@@ -10622,6 +10625,11 @@
     return { packages, franchises, collections, total };
   }
 
+  function sharedFranchiseChannels() {
+    const stockIds = franchiseBundleChannelIDs();
+    return (sharedTuner?.snapshot?.channels || []).filter(ch => stockIds.includes(ch.id) || ch.bundleId === FRANCHISES_BUNDLE_ID);
+  }
+
   /** The rows of the FRANCHISES section: the package switch, then, while it is on, ADD ALL
    *  and REMOVE ALL and one alphabetical list of the classics, the franchises found in the
    *  library and the server's movie-series collections, each with its own switch. */
@@ -10630,6 +10638,17 @@
     const master = bundles.find(b => b.id === FRANCHISES_BUNDLE_ID);
     if (master) rows.push({ kind: 'master', bundle: master });
     if (!franchisePackageOn()) return rows;
+    if (sharedTuner) {
+      const channels = sharedFranchiseChannels();
+      const classics = globalThis.NostalgexFranchiseLineup.listRows({
+        definitions: franchiseDefinitions, bundleChannelIDs: franchiseBundleChannelIDs(),
+        stockChannels: channels, found: [], enabledIDs: enabledFranchiseIDs, disabledIDs: disabledFranchiseIDs,
+      });
+      return rows.concat(
+        classics.map(row => ({ kind: 'row', row })),
+        channels.filter(ch => !classics.some(row => row.stockChannelID === ch.id)).map(channel => ({ kind: 'airing', channel })),
+      );
+    }
     const entries = [
       ...franchiseRows.map(row => ({ kind: 'row', row, name: row.name })),
       ...franchiseCollections().map(c => ({ kind: 'collection', c, name: c.title })),
@@ -10745,17 +10764,17 @@
       padding: 14px 16px; margin-bottom: 8px;
       background: ${bgColor};
       border: 2px solid ${borderColor};
-      border-radius: 6px; cursor: pointer;
+      border-radius: 6px; cursor: ${onClick ? 'pointer' : 'default'};
       transition: all 0.2s;
       opacity: ${dim ? 0.7 : 1};
       ${isFocused ? 'box-shadow: 0 0 12px rgba(0,255,255,0.2);' : ''}
     `;
-    row.addEventListener('click', () => {
+    if (onClick) row.addEventListener('click', () => {
       bundleFocusIndex = idx;
       onClick();
     });
     row.innerHTML = `
-      <div class="toggle-switch ${on ? 'on' : ''}" style="flex-shrink: 0;"></div>
+      ${onClick ? `<div class="toggle-switch ${on ? 'on' : ''}" style="flex-shrink: 0;"></div>` : ''}
       <div style="flex: 1; min-width: 0;">
         <div style="font-size: var(--fs-body); font-weight: 500; letter-spacing: 0.08em; color: ${on ? '#fff' : 'rgba(255,255,255,0.55)'};">
           ${escapeHtml(title)}
@@ -10815,9 +10834,12 @@
     const entries = model.franchises.filter(r => r.kind === 'row' || r.kind === 'collection');
     const isOn = (r) => (r.kind === 'row' ? r.row.enabled : r.c.enabled);
     const onCount = entries.filter(isOn).length;
+    const sharedChannels = sharedTuner ? sharedFranchiseChannels() : null;
     let status = '';
     if (!on) {
       status = 'SWITCH FRANCHISES ON TO PICK WHICH FRANCHISES AIR';
+    } else if (sharedChannels) {
+      status = sharedTuner.snapshot ? '' : 'WAITING FOR THE SHARED GUIDE';
     } else if (!allItemsCache.length) {
       status = 'WAITING FOR YOUR LIBRARY';
     } else if (entries.length) {
@@ -10825,7 +10847,7 @@
     } else {
       status = 'FRANCHISES YOU OWN SHOW UP HERE ONCE YOUR LIBRARY HAS BEEN ENRICHED';
     }
-    if (on && franchiseOverCap > 0) {
+    if (on && !sharedTuner && franchiseOverCap > 0) {
       status += ` · UP TO 90 FIT IN THE GUIDE, ${franchiseOverCap} MORE ARE ON BUT NOT SHOWN`;
     }
     statusEl.textContent = status;
@@ -10844,11 +10866,12 @@
       const idx = offset + i;
       if (r.kind === 'master') {
         const bundle = r.bundle;
-        const populated = allChannelsUnfiltered.filter(ch =>
+        const populated = sharedChannels ? sharedChannels.length : allChannelsUnfiltered.filter(ch =>
           bundle.channelIDs.includes(ch.id) && ch.itemPool && ch.itemPool.length >= (ch.minItems || 50)).length;
         container.appendChild(franchiseRowElement({
           idx, on, title: 'FRANCHISES', subtitle: bundle.description || 'The classics and the series in your library',
-          rightTop: { text: `${populated}/${bundle.channelIDs.length}`, cyan: on }, rightBottom: 'CHANNELS',
+          rightTop: { text: sharedChannels ? (sharedTuner.snapshot ? String(populated) : '') : `${populated}/${bundle.channelIDs.length}`, cyan: on },
+          rightBottom: sharedChannels ? (sharedTuner.snapshot ? 'CHANNELS ON AIR' : '') : 'CHANNELS',
           onClick: () => toggleBundle(bundle.id),
         }));
       } else if (r.kind === 'all') {
@@ -10863,15 +10886,23 @@
         // A classic shows its own number (CH 300-306) even when its pool is too small to air.
         // The list's `channelNumber` falls back to the channel's id for one that is not in the
         // lineup, as the Apple TV's does, so the number comes from channels.json here.
-        const ch = row.stockChannelID != null
+        const ch = sharedChannels ? sharedChannels.find(c => c.id === row.stockChannelID) : row.stockChannelID != null
           ? allChannelsUnfiltered.find(c => c.id === row.stockChannelID)
           : channelByFranchise.get(row.id);
-        const number = ch ? ch.number : (row.stockChannelID != null ? row.channelNumber : null);
+        const number = ch ? ch.number : (row.stockChannelID != null
+          ? (sharedChannels ? STOCK_CHANNELS.find(c => c.id === row.stockChannelID)?.number : row.channelNumber)
+          : null);
         container.appendChild(franchiseRowElement({
-          idx, on: row.enabled, title: row.name, subtitle: row.countLabel,
+          idx, on: row.enabled, title: row.name,
+          subtitle: sharedChannels ? (ch ? 'On air' : sharedTuner.snapshot ? 'Off air' : '') : row.countLabel,
           rightTop: number != null ? { text: `CH ${number}`, cyan: row.enabled } : { text: '', cyan: false },
           rightBottom: number != null ? 'CHANNEL' : '',
           onClick: () => toggleFranchiseRow(row),
+        }));
+      } else if (r.kind === 'airing') {
+        container.appendChild(franchiseRowElement({
+          idx, on: true, title: r.channel.name, subtitle: 'On air',
+          rightTop: { text: `CH ${r.channel.number}`, cyan: true }, rightBottom: 'CHANNEL',
         }));
       } else if (r.kind === 'collection') {
         const c = r.c;
@@ -10911,6 +10942,8 @@
       status = 'NO COLLECTIONS WITH 3 OR MORE MOVIES OR EPISODES';
     } else if (rows.length) {
       status = `${onAir}/${rows.length} ON AIR`;
+    } else if (sharedTuner) {
+      status = 'Collection selection is available in standalone mode.';
     }
     if (underFranchises) status += `${status ? ' · ' : ''}${underFranchises} UNDER FRANCHISES`;
     if (collectionsOverCap > 0) {
@@ -13299,7 +13332,8 @@
   function toggleFranchiseRow(row) {
     recordFranchiseChoice(row.id, !row.enabled);
     saveFranchiseChoices();
-    refreshDynamicChannels();
+    if (sharedTuner) renderBundleList();
+    else refreshDynamicChannels();
   }
 
   /** ADD ALL / REMOVE ALL over the whole franchise list: the classics, the found
