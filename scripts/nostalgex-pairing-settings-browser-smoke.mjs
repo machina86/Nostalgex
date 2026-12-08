@@ -25,7 +25,7 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
   let saved = { state: 'not_configured', configRevision: null, scopeEpoch: null }, staged = false, consentState = 'idle';
   let approvalPolls = 0, verificationAttempts = 0;
   let viewerToken, editorToken;
-  let guideFailure, rateLimitEdit = false;
+  let guideFailure, busyContinuation = false, rateLimitEdit = false;
   const ids = { draftId: '11111111-1111-4111-8111-111111111111', requestId: '22222222-2222-4222-8222-222222222222',
     configRevision: '33333333-3333-4333-8333-333333333333', scopeEpoch: '44444444-4444-4444-8444-444444444444',
     updatedRevision: '55555555-5555-4555-8555-555555555555' };
@@ -84,6 +84,10 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
       }
       if (path === 'guide' && viewerToken && headers.authorization === 'Bearer ' + viewerToken) {
         if (guideFailure) return reply(503, fail(guideFailure));
+        if (body.cursor && busyContinuation) {
+          busyContinuation = false;
+          return reply(503, fail('guide_busy'));
+        }
         return reply(200, guidePage(body));
       }
       if (editorToken && headers.authorization === 'Bearer ' + editorToken) {
@@ -210,6 +214,7 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     indexReady: () => { indexFailed = false; },
     failApproval: (status, code) => { approvalFailure = { status, code }; },
     failGuide: code => { guideFailure = code; },
+    busyNextContinuation: () => { busyContinuation = true; },
     limitNextEdit: () => { rateLimitEdit = true; },
     expireViewer: () => { viewerToken = editorToken = undefined; },
     expireSession: () => { authenticated = false; }, holdApproval(wait, entered) { pauseApproval = wait; approvalEntered = entered; } };
@@ -650,7 +655,11 @@ try {
   });
   await viewer.page.locator('#guide-source').getByText('Lineup saved. Waiting for the updated shared guide…').waitFor();
   viewer.failGuide(undefined);
+  viewer.busyNextContinuation();
+  const beforeUpdatedGuide = viewer.paths.length;
   await viewer.page.evaluate(() => refreshSharedGuide(sharedTuner));
+  equal(viewer.paths.slice(beforeUpdatedGuide).filter(row => row.path === 'guide').map(row => row.body.cursor),
+    [undefined, 'fixture-cursor', 'fixture-cursor']);
   await viewer.page.locator('#grid-body').getByText('Updated program', { exact: true }).waitFor({ state: 'attached' });
   const editorRequests = viewer.paths.filter(row => ['lineup/editor', 'lineup/update'].includes(row.path));
   equal(editorRequests.every(row => row.headers.authorization?.startsWith('Bearer nx_editor_') &&

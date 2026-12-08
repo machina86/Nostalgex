@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Keep browser guide pages through temporary contention)
+
+**Found.** After a phone lineup edit, Roku displayed the new guide first. Both browsers temporarily cleared expired listings before they recovered. A fixture reproduced a browser discarding its progress when the server returned `guide_busy` on a later page.
+
+**Changed.** Browsers retry that page briefly with the same cursor. They keep the original guide expiry and existing handling for access denial and rate limits.
+
+**Half-done.** The fix is on `feature/server-sync` and passed all 154 Chromium checks. Verify an edit with desktop, phone, and Roku open against the same media server.
+
 ## 2026-12-07 (Preserve Roku guide request keys during refresh)
 
 **Found.** The first Roku guide request used the correct JSON keys. Reusing its window through BrightScript dot assignment lowercased two keys, which made the follow-up request fail with HTTP 400. The guide then reached its authorization deadline without a successful refresh.

@@ -9,8 +9,22 @@
     const ifCacheTag = previous?.fromSec === window.fromSec ? previous.cacheTag : undefined;
     let cursor, generation, revision, cacheTag, serverSec, receivedAt, expiresAt = Infinity;
     for (let index = 0; index < 64; index++) {
-      const started = elapsed();
-      const page = await read('guide', signal, cursor ? { ...window, cursor } : { ...window, ifCacheTag });
+      const query = cursor ? { ...window, cursor } : { ...window, ifCacheTag };
+      let started, page;
+      // Keep pages already downloaded when another device is reading the index.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        signal?.throwIfAborted();
+        started = elapsed();
+        try {
+          page = await read('guide', signal, query);
+          break;
+        } catch (error) {
+          const wait = 1000 + Math.random() * 500;
+          if (!cursor || error.code !== 'guide_busy' || attempt === 2 || elapsed() + wait >= expiresAt) throw error;
+          await new Promise(resolve => setTimeout(resolve, wait));
+          if (elapsed() >= expiresAt) throw error;
+        }
+      }
       const ttl = page.validUntil - page.serverTimeSec;
       if (page.fromSec !== window.fromSec || page.toSec !== window.toSec || !Number.isSafeInteger(ttl) ||
           ttl < 1 || ttl > 60 || !Number.isSafeInteger(page.serverTimeSec) || typeof page.generation !== 'string' ||
