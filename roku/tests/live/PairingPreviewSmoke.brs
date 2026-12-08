@@ -271,6 +271,12 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
         if test.name = "revoked-device" then return { code: 401, json: invalid }
         query = ParseJson(body)
         if auth <> "Bearer " + token or type(query) <> "roAssociativeArray" then return { code: 400, json: invalid }
+        ' The server matches the JSON field names exactly.
+        query.SetModeCaseSensitive()
+        if not query.DoesExist("fromSec") or not query.DoesExist("toSec") or not query.DoesExist("allChannels") then
+            print "PREVIEW FAILED case-sensitive guide request fields"
+            return { code: 422, json: invalid }
+        end if
         if query.allChannels <> true or query.fromSec <= 0 or query.toSec <> query.fromSec + 9000 then return { code: 422, json: invalid }
         if test.name = "malformed-guide" then return { code: 200, json: {} }
         sourceId = "fixture-plex"
@@ -301,18 +307,18 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
             laterAiring.channel.bundle = { id: "later", name: "Later Bundle" }
             page.airings.Push(laterAiring)
         else if test.name = "cached-guide" and test.guideReads = 3 then
-            if query.ifCacheTag <> cacheTag then return { code: 422, json: invalid }
+            if query["ifCacheTag"] <> cacheTag then return { code: 422, json: invalid }
             return { code: 503, json: { error: { code: "guide_verification_pending" } } }
         else if test.name = "cached-guide" and test.guideReads = 4 then
             if test.top.status <> "guide" then return { code: 422, json: invalid }
             if test.top.guideNotice <> "Checking Plex access…" then return { code: 422, json: invalid }
-            if query.ifCacheTag <> cacheTag or query.fromSec <> test.fromSec or query.cursor <> invalid then return { code: 422, json: invalid }
+            if query["ifCacheTag"] <> cacheTag or query.fromSec <> test.fromSec or query.cursor <> invalid then return { code: 422, json: invalid }
             page.unchanged = true
             page.Delete("airings")
             page.Delete("nextCursor")
             test.renewedGuideUntil = page.validUntil
         else if rolled and test.guideReads = 3 then
-            if query.ifCacheTag <> cacheTag then return { code: 422, json: invalid }
+            if query["ifCacheTag"] <> cacheTag then return { code: 422, json: invalid }
             return { code: 503, json: { error: { code: "guide_unavailable" } } }
         else
             test.top.cancel = true

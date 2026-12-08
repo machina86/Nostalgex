@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Preserve Roku guide request keys during refresh)
+
+**Found.** The first Roku guide request used the correct JSON keys. Reusing its window through BrightScript dot assignment lowercased two keys, which made the follow-up request fail with HTTP 400. The guide then reached its authorization deadline without a successful refresh.
+
+**Changed.** Use case-preserving bracket assignment for the conditional request window. The Roku fixture now checks the serialized field names, and the HTTP fixture verifies that the correctly cased request receives the unchanged reply.
+
+**Half-done.** The fix is on `feature/server-sync`. The Roku preview fixture and all 148 guide reader checks passed. The paired Roku still needs a hardware test through multiple refreshes.
+
 ## 2026-12-07 (Keep the shared guide stable during Roku access renewal)
 
 **Found.** Renewing a Roku device grant changed the guide cache tag even when its permissions and schedule stayed the same. A regression fixture reproduced a full guide read after renewal.

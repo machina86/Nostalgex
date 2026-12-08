@@ -253,6 +253,12 @@ try {
   equal(response.status, 200);
   equal(response.headers.get('cache-control'), 'no-store');
   equal(await response.json(), replacement);
+  const wrongCase = await ask(first.token, { fromsec: dense.fromSec, tosec: dense.toSec, ifCacheTag: replacement.cacheTag });
+  equal(wrongCase.status, 400);
+  equal(await wrongCase.json(), { error: { code: 'invalid_guide_window' } });
+  const cachedReply = await ask(first.token, { ...dense, ifCacheTag: replacement.cacheTag });
+  equal(cachedReply.status, 200);
+  equal((await cachedReply.json()).unchanged, true);
   const automaticResponse = await ask(first.token, automatic);
   equal(automaticResponse.status, 200);
   equal((await automaticResponse.json()).airings, replacement.airings);

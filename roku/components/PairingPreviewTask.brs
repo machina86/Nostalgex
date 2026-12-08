@@ -372,8 +372,9 @@ function NxPreviewReadWindow(origin as String, token as String, clock as Object,
     ' the guide. An older backend omits a cache tag and gets the original query.
     if previous <> invalid and previous.cacheTag <> invalid then
         if fromSec >= previous.fromSec and fromSec < previous.fromSec + 1800 then
-            query.fromSec = previous.fromSec
-            query.toSec = previous.fromSec + 9000
+            ' Dot assignment lowercases JSON keys. The guide API matches case.
+            query["fromSec"] = previous.fromSec
+            query["toSec"] = previous.fromSec + 9000
             query["ifCacheTag"] = previous.cacheTag
         end if
     end if
