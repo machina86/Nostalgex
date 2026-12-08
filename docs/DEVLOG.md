@@ -3,6 +3,18 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Open the shared guide after Roku approval)
+
+**Found.** A Roku reported waiting for the guide after successful discovery and QR approval while browser guides were available. In Docker, the encrypted Roku exchange returned 503 for a fixture response delayed by 5.2 seconds.
+
+**Changed.** nginx gives the encrypted exchange the same 30-second read timeout as the HTTPS Plex proof and renewal endpoints. Roku reads the initial guide with its current device grant. For a busy reader, it retries the same page cursor before discarding a partially loaded guide.
+
+**Playback.** An expired shared guide can refresh behind a full-screen Plex program already playing. The Roku waits for current guide data before starting another program and still stops on a confirmed access denial.
+
+**Validation.** All 175 Docker smoke checks passed with the new timeout. Roku interpreter checks covered the initial guide, a busy page, and full-screen playback through guide expiry.
+
+**Half-done.** The precise failed request on the reported Roku was unavailable. Physical pairing and guide refresh on the media server still need verification.
+
 ## 2026-12-07 (Receive Roku discovery broadcasts on Linux)
 
 **Found.** In a Linux Docker fixture, a published UDP port answered unicast discovery but missed directed and limited broadcast. The same responder answered all three in host-network mode.

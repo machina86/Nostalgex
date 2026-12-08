@@ -69,6 +69,7 @@ sub Main()
     end if
     for each test in [
         { name: "ok", expected: "closed", cleanup: "", saved: true }
+        { name: "busy-page", expected: "closed", cleanup: "", saved: true }
         { name: "cached-guide", expected: "closed", cleanup: "", saved: true }
         { name: "rolled-window", expected: "closed", cleanup: "", saved: true }
         { name: "cached-server", expected: "closed", cleanup: "", saved: true }
@@ -89,7 +90,7 @@ sub Main()
         { name: "discovery-mismatch", expected: "discovery_mismatch", cleanup: "", saved: false, manual: true }
     ]
         NxPreviewForgetToken()
-        g.previewTest = { name: test.name, cleanup: "", requests: 0, guideReads: 0, resolved: false, begins: 0 }
+        g.previewTest = { name: test.name, cleanup: "", requests: 0, guideReads: 0, renewals: 0, resolved: false, begins: 0 }
         servers = [
             { machineIdentifier: "other" }
             { machineIdentifier: "another" }
@@ -148,10 +149,15 @@ sub Main()
                 return
             end if
             expectedReads = 3
+            if test.name = "busy-page" then expectedReads = 4
             if test.name = "cached-guide" then expectedReads = 5
             if test.name = "rolled-window" then expectedReads = 6
             if m.top.airingCount <> 19 or g.previewTest.guideReads <> expectedReads or m.top.sharedGuide = invalid then
                 print "PREVIEW FAILED guide missing or skipped a page"
+                return
+            end if
+            if g.previewTest.renewals <> 0 then
+                print "PREVIEW FAILED a current grant was renewed during the initial guide read"
                 return
             end if
             if test.name = "cached-guide" and m.top.sharedGuide.validUntil <> g.previewTest.renewedGuideUntil then
@@ -262,6 +268,7 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
     end if
     if Instr(1, url, "/api/v1/guide") > 0 then
         test.guideReads = test.guideReads + 1
+        if test.name = "revoked-device" then return { code: 401, json: invalid }
         query = ParseJson(body)
         if auth <> "Bearer " + token or type(query) <> "roAssociativeArray" then return { code: 400, json: invalid }
         if query.allChannels <> true or query.fromSec <= 0 or query.toSec <> query.fromSec + 9000 then return { code: 422, json: invalid }
@@ -274,6 +281,7 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
             configRevision: "revision", generation: "generation", nextCursor: invalid }
         cacheTag = "ddddddddddddddddddddddddddddddddddddddddddd"
         rolled = test.name = "rolled-window"
+        busy = test.name = "busy-page"
         if test.name = "cached-guide" or rolled then page.cacheTag = cacheTag
         if test.guideReads = 1 or (rolled and test.guideReads = 4) then
             if query.cursor <> invalid or query.ifCacheTag <> invalid then return { code: 422, json: invalid }
@@ -283,7 +291,10 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
             for id = 51 to 67
                 page.airings.Push(fixtureAiring(id, query.fromSec - 30, query.fromSec + 600, sourceId))
             end for
-        else if test.guideReads = 2 or (rolled and test.guideReads = 5) then
+        else if busy and test.guideReads = 2 then
+            if query.cursor <> cursor or query.fromSec <> test.fromSec then return { code: 422, json: invalid }
+            return { code: 503, json: { error: { code: "guide_busy" } } }
+        else if test.guideReads = 2 or (busy and test.guideReads = 3) or (rolled and test.guideReads = 5) then
             if query.cursor <> cursor or query.fromSec <> test.fromSec then return { code: 422, json: invalid }
             page.airings.Push(fixtureAiring(51, query.fromSec + 600, query.fromSec + 1200, sourceId))
             laterAiring = fixtureAiring(68, query.fromSec, query.fromSec + 600, sourceId)
@@ -318,6 +329,7 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
         return { code: 200, json: { state: "provider_verified" } }
     end if
     if Instr(1, url, "/renew-authorization") > 0 then
+        test.renewals = test.renewals + 1
         if auth <> "Bearer " + token + ".fixture-account-proof" then return { code: 401, json: invalid }
         if test.name = "revoked-device" then return { code: 401, json: invalid }
         return { code: 200, json: { "validUntil": CreateObject("roDateTime").AsSeconds() + 300 } }

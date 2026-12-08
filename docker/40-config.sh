@@ -175,6 +175,13 @@ location = /api/v1/device/renew-authorization {
     include /tmp/nostalgex/server-proxy.inc;
     proxy_read_timeout 30s;
 }
+location = /api/v1/roku/http-exchange {
+    access_log off;
+    error_log /dev/null;
+    include /tmp/nostalgex/server-proxy.inc;
+    # The sealed transport also carries Plex proof and device renewal.
+    proxy_read_timeout 30s;
+}
 location = /admin { return 308 /admin/; }
 location ^~ /admin/ {
     access_log off;

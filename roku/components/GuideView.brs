@@ -1218,8 +1218,17 @@ sub catchUpSchedule(t as LongInteger)
 end sub
 
 sub onTick()
-    if m.top.serverPreview and nowSec() >= m.sharedGuideValidUntil then
-        closeExpiredSharedGuide()
+    if sharedGuideExpired() then
+        ' The guide lease controls new tunes. The stream already playing
+        ' uses this Roku's own Plex access and can finish in the foreground.
+        state = m.video.state
+        if m.fullscreen and m.sawPlaying and (state = "playing" or state = "buffering" or state = "paused") then
+            closeStrip()
+            closeNowPlaying()
+            checkSleep()
+        else
+            closeExpiredSharedGuide()
+        end if
         return
     end if
     catchUpSchedule(nowSec())
@@ -1247,6 +1256,10 @@ sub onTick()
         setFullscreen(true)
     end if
 end sub
+
+function sharedGuideExpired() as Boolean
+    return m.top.serverPreview and nowSec() >= m.sharedGuideValidUntil
+end function
 
 ' The time GUIDE TIMEOUT waits, in seconds (0 for OFF). A dev build reads
 ' nx_guide_timeout_seconds from the manifest instead of 5 or 15 minutes, so a
@@ -1315,6 +1328,7 @@ end sub
 ' 400), so the running one is stopped first and the channel starts when the
 ' stop has gone through. Only the latest press starts (source/guide/TuneQueue.brs).
 sub tune(idx as Integer, nextAiring = invalid as Dynamic)
+    if sharedGuideExpired() then return
     ' From the press to the picture, stop included: the maintainer's bar is
     ' under 10 s for a converted channel, mid-programme too.
     ' A step down the fallback ladder keeps the clock running.
@@ -1384,6 +1398,7 @@ sub viewerTune(idx as Integer)
 end sub
 
 sub startTune(idx as Integer)
+    if sharedGuideExpired() then return
     m.tuned = idx
     ' Set when this start reaches "playing"; see onVideoState's "finished".
     ' A start that isn't a hand-over counts unplayed ends afresh; the one
@@ -1773,6 +1788,10 @@ end sub
 sub onVideoState()
     if m.top.serverPreview and m.leaving = true then return
     state = m.video.state
+    if (state = "finished" or state = "error") and sharedGuideExpired() then
+        closeExpiredSharedGuide()
+        return
+    end if
     if state = "buffering" or state = "playing" then stopKeepAlive()
     print "player: "; state
     reportPlayerState(state)
@@ -3312,9 +3331,14 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         ' open overlay handles its own Back). OK and Play flash the OSD:
         ' this is live TV, nothing pauses.
         if key = "back" then
-            setFullscreen(false)
+            if sharedGuideExpired() then
+                closeExpiredSharedGuide()
+            else
+                setFullscreen(false)
+            end if
             return true
         end if
+        if sharedGuideExpired() and key <> "options" then return true
         ' (NxOverlayKey: the same map the overlays close by.)
         act = NxOverlayKey("", key, false, false)
         if act = "previous" or act = "next" then

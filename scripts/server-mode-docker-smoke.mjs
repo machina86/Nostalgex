@@ -91,6 +91,10 @@ try {
     createServer((req, res) => {
       try {
         const context = policy.authorize(req, { browser: true });
+        if (req.url === '/api/v1/roku/http-exchange') {
+          setTimeout(() => res.end(JSON.stringify({ completed: true })), 5200);
+          return;
+        }
         if (req.url === '/api/v1/admin/provider/error-fixture') {
           res.writeHead(502, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { code: 'provider_unavailable' } })); return;
@@ -123,6 +127,9 @@ try {
   }
   const providerError = await probe(fixtureHeaders, '/api/v1/admin/provider/error-fixture');
   equal(providerError.status, 502); equal(providerError.body.error.code, 'provider_unavailable');
+  const slowExchange = await probe(fixtureHeaders, '/api/v1/roku/http-exchange', 'POST', '{}');
+  equal(slowExchange.status, 200);
+  equal(slowExchange.body, { completed: true });
   const spoofed = await probe({
     ...fixtureHeaders, 'X-Forwarded-For': '192.0.2.1', 'X-Forwarded-Proto': 'https',
     Forwarded: 'for=192.0.2.1;proto=https', 'X-Forwarded-Host': 'evil.example.test',

@@ -512,6 +512,11 @@ try {
   equal(enrolled.raw.includes(enrolled.value.token), false);
   const pairedHttp = { key: Buffer.from(enrolled.value.httpKey, 'hex'), handle: enrolled.value.httpTicket };
   const pairedToken = enrolled.value.token;
+  const firstGuideTime = Math.floor(Date.now() / 1000);
+  const firstGuide = await exchange({ ...pairedHttp }, '/api/v1/guide', pairedToken,
+    { fromSec: firstGuideTime, toSec: firstGuideTime + 1800, allChannels: true });
+  equal(firstGuide.code, 200);
+  equal(firstGuide.value.airings.length > 0, true);
   const leaving = await ask('/api/v1/admin/session', rokuIngress, { administratorSecret: consentWeb.secret });
   equal(leaving.status, 201);
   const leavingHeaders = { ...rokuIngress, Cookie: leaving.headers['set-cookie'][0].split(';')[0], 'X-Nostalgex-CSRF': leaving.body.csrfToken };

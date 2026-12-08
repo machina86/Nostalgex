@@ -291,8 +291,10 @@ end function
 
 function NxPreviewUseGuide(origin as String, token as String, proof as String) as String
     m.top.status = "guide"
-    renewalAt = 0
-    verified = false
+    ' A freshly issued or still-valid saved grant can read the guide right away.
+    ' Renew shortly after startup, or immediately if the server rejects it.
+    renewalAt = CreateObject("roDateTime").AsSeconds() + 25
+    verified = true
     lastExpiry = 0
     lastGuide = invalid
     clock = CreateObject("roTimespan")
@@ -332,6 +334,7 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
             lastGuide = invalid
             m.top.sharedGuide = {}
             m.top.status = "guide_locked"
+            refreshSec = 1
         else
             if snapshot.code = 422 then return "guide_failed"
             if snapshot.resetWindow = true then lastGuide = invalid
@@ -378,6 +381,18 @@ function NxPreviewReadWindow(origin as String, token as String, clock as Object,
         if result.validUntil > 0 and result.validUntil <= CreateObject("roDateTime").AsSeconds() then return { code: 503 }
         body = FormatJson(query)
         response = NxPreviewRequest(origin, "/api/v1/guide", token, body)
+        ' A browser can be reading the index when this page arrives. Retain
+        ' the same cursor for a short, bounded retry rather than start over.
+        for attempt = 1 to 2
+            if response.code <> 503 or type(response.json) <> "roAssociativeArray" then exit for
+            problem = response.json.error
+            if type(problem) <> "roAssociativeArray" or problem.code <> "guide_busy" then exit for
+            if clock.TotalMilliseconds() + 1500 >= deadline then exit for
+            Sleep(750 + Rnd(500))
+            if m.top.cancel then return { code: 503 }
+            if result.validUntil > 0 and result.validUntil <= CreateObject("roDateTime").AsSeconds() then return { code: 503 }
+            response = NxPreviewRequest(origin, "/api/v1/guide", token, body)
+        end for
         if response.code <> 200 then
             ' A new schedule can drop the old day's window at midnight.
             if response.code = 503 and query.DoesExist("ifCacheTag") and type(response.json) = "roAssociativeArray" then

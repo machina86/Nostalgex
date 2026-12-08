@@ -109,6 +109,11 @@ guide use a single request to check whether it has changed. They keep using the
 previous guide during a temporary busy response or access check until its
 authorized validity expires.
 
+On Roku, a full-screen program already playing through Plex can finish while
+the app refreshes an expired guide in the background. Changing channels or
+starting the next program requires a fresh guide. If the server denies access,
+the Roku returns to Server Sync.
+
 By default, `NOSTALGEX_LAN_HTTP_SUBNETS=auto` allows browser Server Sync from
 the IPv4 `/24` containing `NOSTALGEX_LAN_IP`. Set a comma-separated list of
 private CIDRs for different network sizes or routed VLANs. For example,
