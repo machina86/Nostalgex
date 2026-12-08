@@ -116,12 +116,17 @@ function NxProbeSyncAddress(address as String) as Object
             exit for
         end if
         failure = LCase(NxToStr(reply.failure))
-        if reply.code = -51 or reply.code = -60 or (reply.code = -35 and failure.Instr("certificate") >= 0) then
+        if reply.code = -51 or reply.code = -60 or (reply.code < 0 and failure.Instr("certificate") >= 0) then
             return { error: "certificate" }
         end if
         ' Plain HTTP listeners can answer a TLS ClientHello with plaintext.
         plaintext = reply.code = -35 and (failure.Instr("wrong version number") >= 0 or failure.Instr("unknown protocol") >= 0)
-        if reply.code <> -7 and not plaintext then exit for
+        if reply.code <> -7 and not plaintext then
+            ' If Roku gives an ambiguous transport error, let the user
+            ' explicitly choose to probe the derived private LAN address.
+            if reply.code <= 0 and candidates.Count() = 2 and origin = candidates[0] then return { error: "https_unavailable" }
+            exit for
+        end if
     end for
     return { error: "unavailable" }
 end function

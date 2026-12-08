@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Offer LAN HTTP when the Roku cannot classify an HTTPS failure)
+
+**Found.** A bare private IPv4 address with a custom port stopped at the connection error. Entering the same address with an explicit HTTP scheme reached the QR approval screen. The Roku's original TLS error text was unavailable.
+
+**Changed.** An ambiguous HTTPS transport failure can now offer **Try LAN HTTP** for the same private address and port. Selecting it runs the existing status probe before connection confirmation. Known certificate errors and explicit HTTPS requests keep their existing behavior.
+
+**Validation.** Both Roku pairing fixtures passed in the BrightScript interpreter. The new prompt still needs verification on a physical Roku.
+
 ## 2026-12-07 (Reduce shared-guide polling work)
 
 **Found.** The browser and Roku fetched every page of the guide on each poll. Each page could scan the media index. A fixture also reproduced the authorization error for a current pairing while Plex verification was temporarily withheld.

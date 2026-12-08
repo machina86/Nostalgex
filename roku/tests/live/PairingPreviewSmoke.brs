@@ -30,9 +30,13 @@ sub Main()
         { address: "192.168.1.10:8080", code: -7, failure: "", expected: "http://192.168.1.10:8080", attempts: 2 }
         { address: "192.168.1.10", code: -7, failure: "", expected: "http://192.168.1.10:8080", attempts: 2 }
         { address: "192.168.1.10:8080", code: -35, failure: "wrong version number", expected: "http://192.168.1.10:8080", attempts: 2 }
+        { address: "192.168.1.10:8111", code: -35, failure: "SSL connect error", expected: "https_unavailable", attempts: 1 }
+        { address: "192.168.1.10:8111", code: -28, failure: "", expected: "https_unavailable", attempts: 1 }
+        { address: "http://192.168.1.10:8111", code: -35, failure: "", expected: "http://192.168.1.10:8111", attempts: 1 }
         { address: "192.168.1.10:8080", code: -60, failure: "", expected: "certificate", attempts: 1 }
         { address: "192.168.1.10:8080", code: -35, failure: "certificate verify failed", expected: "certificate", attempts: 1 }
         { address: "https://192.168.1.10:8080", code: -7, failure: "", expected: "unavailable", attempts: 1 }
+        { address: "https://192.168.1.10:8111", code: -35, failure: "SSL connect error", expected: "unavailable", attempts: 1 }
         { address: "192.0.2.10:8080", code: -7, failure: "", expected: "unavailable", attempts: 1 }
         { address: "192.168.1.10", code: 200, failure: "", expected: "https://192.168.1.10", attempts: 1 }
     ]

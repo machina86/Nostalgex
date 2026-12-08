@@ -79,7 +79,9 @@ Enter the hostname or private IP and port manually if the
 Roku cannot receive discovery. For example, enter `192.168.1.20:8080`. The Roku
 checks HTTPS first, then checks HTTP on a private IPv4 address when the HTTPS
 port refuses the connection or responds in plaintext. Confirm the resulting
-address before pairing. Entering an explicit scheme uses only that transport.
+address before pairing. If the Roku cannot determine why HTTPS failed, a private
+IPv4 address can offer **Try LAN HTTP** without retyping it. Entering an
+explicit scheme uses only that transport.
 An HTTPS certificate error requires correcting the hostname or certificate.
 
 If the Roku is waiting for the shared guide or cannot reconnect, choose

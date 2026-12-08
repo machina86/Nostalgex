@@ -149,8 +149,12 @@ sub onSyncAddress()
         return
     end if
     m.syncAddressInput = kb.text
+    probeSyncAddress(m.syncAddressInput)
+end sub
+
+sub probeSyncAddress(address as String)
     task = CreateObject("roSGNode", "PairingPreviewTask")
-    task.probeAddress = m.syncAddressInput
+    task.probeAddress = address
     task.ObserveField("addressResult", "onSyncAddressResult")
     m.syncAddressTask = task
     showPairingPreviewDialog(["Checking the server address…"], ["CANCEL"])
@@ -173,6 +177,8 @@ sub onSyncAddressResult()
     if NxToStr(result.origin) <> "" then
         m.pairingAdvertisedId = result.id
         showSyncConfirmation(result.origin)
+    else if result.error = "https_unavailable" then
+        showPairingPreviewDialog(["Could not connect over HTTPS. Try this address over LAN HTTP?"], ["TRY LAN HTTP", "EDIT ADDRESS"])
     else
         message = "Could not connect to Nostalgex Server at this address. Check the address and port."
         if result.error = "certificate" then message = "This Roku could not verify the server’s HTTPS certificate. Check the hostname and certificate."
@@ -204,6 +210,13 @@ sub onPairingPreviewButton()
     if m.syncAddressTask <> invalid then
         stopSyncAddressProbe()
         showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.", m.syncAddressInput)
+    else if dialog.buttons[0] = "TRY LAN HTTP" then
+        candidates = NxSyncAddressCandidates(m.syncAddressInput)
+        if selected = 0 and candidates.Count() = 2 then
+            probeSyncAddress(candidates[1])
+        else
+            showSyncAddressKeyboard("Enter the server’s hostname or private LAN IP and port.", m.syncAddressInput)
+        end if
     else if m.pairingPreviewMenu = true then
         disconnect = dialog.buttonSelected = 1
         closePairingPreviewMenu()

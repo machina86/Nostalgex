@@ -51,6 +51,19 @@ sub Main()
 
     chooseRecoveryButton(1)
     chooseRecoveryButton(0)
+    m.pairingPreviewDialog.text = "192.168.1.20:8111"
+    m.pairingPreviewDialog.buttonSelected = 0
+    onSyncAddress()
+    checkRecovery(m.syncAddressTask.probeAddress = "192.168.1.20:8111", "bare address runs the normal probe")
+    m.syncAddressTask.addressResult = { error: "https_unavailable" }
+    onSyncAddressResult()
+    checkRecovery(m.pairingPreviewDialog.buttons[0] = "TRY LAN HTTP" and m.syncAddressTask = invalid, "ambiguous HTTPS waits for a LAN HTTP choice")
+    chooseRecoveryButton(0)
+    checkRecovery(m.syncAddressTask.probeAddress = "http://192.168.1.20:8111", "LAN HTTP choice keeps the entered port")
+    m.syncAddressTask.addressResult = { origin: "http://192.168.1.20:8111", id: "lan-id" }
+    onSyncAddressResult()
+    checkRecovery(m.pairingSwitchOrigin = "http://192.168.1.20:8111" and NxSavedSyncOrigin() = m.pairingPreviewOrigin, "successful LAN probe still requires confirmation")
+    chooseRecoveryButton(1)
     m.pairingPreviewDialog.text = m.pairingPreviewOrigin
     m.pairingPreviewDialog.buttonSelected = 0
     onSyncAddress()
