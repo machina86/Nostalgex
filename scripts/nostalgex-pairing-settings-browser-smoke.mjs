@@ -135,7 +135,7 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
       if (headers['x-nostalgex-csrf'] !== csrf) return reply(403, fail('csrf_required'));
       if (path === 'lineup/current') return reply(200, { ...saved, ...(httpOrigin && { rokuHttpOrigin: httpOrigin }) });
       if (path === 'roku/invite' && httpOrigin) return reply(201, { origin: httpOrigin, state: 'registered' });
-      if (path === 'lineup/editor' && publishedDraft) return reply(200, { ...saved, draft: publishedDraft });
+      if (path === 'lineup/editor' && (publishedDraft || draft?.lineup)) return reply(200, { ...saved, draft: publishedDraft || draft });
       if (path === 'lineup/stage') { staged = true; return reply(201, { draftId: ids.draftId }); }
       if (path === 'lineup/consent/start' && staged) {
         consentState = 'pending';
@@ -351,7 +351,9 @@ try {
     await fresh.context.close();
   }
 
-  const draft = { schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture-plex', libraryIds: ['1'] }] };
+  const draft = { schemaVersion: 1, providerKind: 'plex', sources: [{ providerServerId: 'fixture-plex', libraryIds: ['1'] }],
+    lineup: { catalogVersion: 1, channels: [], enabledBundleIds: [], enabledFranchiseIds: [], disabledFranchiseIds: [],
+      collections: [], schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false } } };
   const local = await fixture({ origin: 'http://tuner-fixture.example', draft, indexFailed: true });
   const localPanel = local.page.locator('#cfg-device-pairing');
   await localPanel.getByLabel('Server administrator key').fill(fixtureKey);
@@ -384,6 +386,8 @@ try {
   await local.page.evaluate(snapshot => {
     plexConnected = true;
     capturePlexLineupDraft = async () => snapshot;
+    const { collections, ...lineup } = snapshot.lineup;
+    readLineupDraftPolicy = () => ({ ...lineup, enabledCollectionKeys: [] });
     globalThis.fixtureTunes = [];
     playCurrentItem = (item, channel) => fixtureTunes.push({
       title: item.title, channel: channel.id, offset: item.offsetSeconds, server: item.serverID, key: item.ratingKey,
@@ -436,12 +440,37 @@ try {
   equal(local.errors, []);
   await local.context.close();
   const publishedDraft = { ...draft, lineup: {
+    catalogVersion: draft.lineup.catalogVersion,
     enabledBundleIds: ['nostalgex'], enabledFranchiseIds: [], disabledFranchiseIds: [], collections: [],
     schedule: { timezone: 'UTC', episodeOrder: 'classic', watershed: false },
     channels: [{ id: 70012, number: 12, name: 'Published channel', colorHex: '#FF00FF', minItems: 1,
       stock: false, enabled: true, category: 'general', rules: {} }],
   } };
   const httpOrigin = 'http://192.168.40.2:8080';
+  const phoneEditor = await fixture({ origin: httpOrigin, lanViewer: true, publishedDraft, viewerProof: 'fixture-phone-owner' });
+  await phoneEditor.page.setViewportSize({ width: 390, height: 844 });
+  equal(await phoneEditor.page.evaluate(async () => {
+    plexToken = 'fixture-phone-owner';
+    selectedServers = [{ machineIdentifier: 'fixture-plex' }];
+    setLibraryPickOwed(false);
+    switchChannel = () => {};
+    globalThis.fixtureLibraryReads = 0;
+    readLibraryListings = async () => {
+      fixtureLibraryReads++;
+      return [{ providerServerId: 'fixture-plex', selectionId: 'fixture-plex', rows: null }];
+    };
+    return restoreSharedGuide();
+  }), true);
+  await phoneEditor.page.waitForFunction(revision => sharedTuner.editRevision === revision, phoneEditor.ids.configRevision);
+  await phoneEditor.page.evaluate(() => toggleWatershed());
+  await phoneEditor.page.waitForFunction(() => sharedTuner.editVersion === sharedTuner.publishedEditVersion || sharedTuner.editBlocked);
+  equal(await phoneEditor.page.evaluate(() => sharedTuner.editMessage), '');
+  equal(await phoneEditor.page.evaluate(() => fixtureLibraryReads), 0);
+  const phoneUpdate = phoneEditor.paths.find(row => row.path === 'lineup/update');
+  equal(phoneUpdate.body.draft.sources, publishedDraft.sources);
+  equal(phoneUpdate.body.draft.lineup.schedule.watershed, true);
+  equal(phoneEditor.errors, []);
+  await phoneEditor.context.close();
   const httpApproval = '0123456789ABCDEF0123456789ABCDEF';
   const scanned = await fixture({ origin: httpOrigin, httpOrigin, publishedDraft, ownerState: 'linked', plexProof: 'fixture-plex-owner',
     approvalFragment: '#approve-tv=' + httpApproval });
@@ -611,18 +640,17 @@ try {
   await viewer.page.waitForFunction(revision => sharedTuner.editRevision === revision, viewer.ids.configRevision);
   viewer.expireViewer();
   viewer.limitNextEdit();
-  await viewer.page.evaluate(snapshot => {
-    capturePlexLineupDraft = async () => ({ ...snapshot, lineup: { ...snapshot.lineup, schedule: {
-      ...snapshot.lineup.schedule, watershed: watershedOn(),
-    } } });
-    toggleWatershed();
-  }, publishedDraft);
+  await viewer.page.evaluate(() => toggleWatershed());
   await viewer.page.getByText('Server Sync is busy. Retrying your lineup changes…').first().waitFor();
   equal(await viewer.page.evaluate(() => Boolean(sharedTuner.editTimer) && !sharedTuner.editBlocked), true);
+  viewer.failGuide('guide_unavailable');
   await viewer.page.evaluate(() => {
     clearTimeout(sharedTuner.editTimer);
     return publishSharedLineupEdit(sharedTuner);
   });
+  await viewer.page.locator('#guide-source').getByText('Lineup saved. Waiting for the updated shared guide…').waitFor();
+  viewer.failGuide(undefined);
+  await viewer.page.evaluate(() => refreshSharedGuide(sharedTuner));
   await viewer.page.locator('#grid-body').getByText('Updated program', { exact: true }).waitFor({ state: 'attached' });
   const editorRequests = viewer.paths.filter(row => ['lineup/editor', 'lineup/update'].includes(row.path));
   equal(editorRequests.every(row => row.headers.authorization?.startsWith('Bearer nx_editor_') &&

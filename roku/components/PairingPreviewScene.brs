@@ -316,6 +316,7 @@ sub startPairingPreview(disconnect = false as Boolean)
     task.disconnect = disconnect
     task.ObserveField("status", "onPairingPreviewStatus")
     task.ObserveField("sharedGuide", "onPairingPreviewGuide")
+    task.ObserveField("guideNotice", "onPairingGuideNotice")
     m.pairingPreviewTask = task
     if disconnect then
         showPairingPreviewDialog(["Disconnecting this Roku from Server Sync…"], [])
@@ -343,7 +344,15 @@ sub onPairingPreviewGuide()
         m.pairingPreviewGuide = view
         m.top.AppendChild(view)
     end if
+    m.pairingPreviewGuide.sharedSyncStatus = task.guideNotice
     m.pairingPreviewGuide.guide = guide
+end sub
+
+sub onPairingGuideNotice()
+    task = m.pairingPreviewTask
+    view = m.pairingPreviewGuide
+    if task = invalid or task.cancel or view = invalid then return
+    view.sharedSyncStatus = task.guideNotice
 end sub
 
 sub onPairingPreviewGuideAction()
@@ -422,6 +431,7 @@ sub onPairingPreviewStatus()
     end if
     task.UnobserveField("status")
     task.UnobserveField("sharedGuide")
+    task.UnobserveField("guideNotice")
     m.pairingPreviewTask = invalid
     if m.pairingSwitchTarget <> invalid then
         if m.pairingPreviewGuide <> invalid then

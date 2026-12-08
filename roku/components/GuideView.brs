@@ -12,6 +12,7 @@
 sub init()
     m.seeded = false
     m.sharedGuideCacheTag = invalid
+    m.sharedGuideWaiting = false
     ' The loading pattern (source/guide/LoadState.brs).
     m.changing = false
     m.switching = false
@@ -32,7 +33,8 @@ sub init()
     m.slotWidth = geo.slotWidth
     m.rowH = geo.rowH
     m.rowPitch = geo.rowH + 1
-    m.viewHeight = 525 - (geo.headerH + 1)
+    m.gridHeight = 525
+    m.viewHeight = m.gridHeight - (geo.headerH + 1)
     m.windowSec = 7200
     m.focus = 0
     m.scrollY = 0
@@ -95,6 +97,7 @@ sub init()
     styleLabel("hazeText", "DMMono-Medium", 26, "0xFFFFFF6B")
     styleLabel("notice", "DMMono-Regular", 20, "0xFF6B6BFF")
     styleLabel("loadTitle", "DMMono-Medium", 40, "0xFFE500FF")
+    styleLabel("sharedSyncLabel", "DMMono-Medium", 22, "0x00D4FFFF")
     styleLabel("loadLine", "DMMono-Regular", 24, NxTokens().color.text2)
     styleLabel("loadLib", "DMMono-Regular", 22, "0xB9C3DEB3")
     styleLabel("loadNote", "DMMono-Regular", 20, "0x00D4FFFF")
@@ -212,16 +215,34 @@ function applyGuideText() as Boolean
     ' 76 and 66, the others' 64 and 58.
     m.rowH = m.guideText.rowH
     m.rowPitch = m.guideText.rowH + 1
-    m.viewHeight = 525 - (m.guideText.headerH + 1)
     m.top.FindNode("headerBg").height = m.guideText.headerH
     m.top.FindNode("headerRule").translation = [0, m.guideText.headerH]
-    rowsNode = m.top.FindNode("rows")
-    rowsNode.translation = [0, m.guideText.headerH + 1]
-    rowsNode.clippingRect = [0, 0, 1920, m.viewHeight]
+    layoutGuideRows()
     styleLabel("channelHead", "DMMono-Medium", m.guideText.head, NxTokens().color.text2)
     m.top.FindNode("channelHead").translation = [12, m.guideText.headY]
     return true
 end function
+
+sub layoutGuideRows()
+    headerBottom = m.guideText.headerH + 1
+    m.viewHeight = m.gridHeight - headerBottom
+    rowsNode = m.top.FindNode("rows")
+    rowsNode.translation = [0, headerBottom]
+    rowsNode.clippingRect = [0, 0, 1920, m.viewHeight]
+    m.top.FindNode("sharedGuideWait").translation = [0, headerBottom]
+    m.top.FindNode("sharedGuideWaitBg").height = m.viewHeight
+end sub
+
+sub layoutSharedGuide()
+    if m.gridHeight <> 525 then return
+    m.gridHeight = 489
+    m.top.FindNode("grid").translation = [0, 591]
+    m.top.FindNode("sidebar").translation = [0, 591]
+    m.top.FindNode("gridBg").height = m.gridHeight
+    m.top.FindNode("nowLine").height = m.gridHeight
+    layoutGuideRows()
+    renderSharedSyncStatus()
+end sub
 
 function newLabel(text as String, font as String, size as Integer, color as String, x as Float, y as Float, width as Float) as Object
     lbl = CreateObject("roSGNode", "Label")
@@ -252,9 +273,15 @@ sub onGuide()
     if m.leaving = true then return
     previous = m.channels
     if m.top.serverPreview then
+        layoutSharedGuide()
         shared = m.top.guide
         m.sharedGuideValidUntil = shared.validUntil
-        if shared.cacheTag <> invalid and shared.cacheTag = m.sharedGuideCacheTag then return
+        wasWaiting = m.sharedGuideWaiting
+        setSharedGuideWaiting(false)
+        if shared.cacheTag <> invalid and shared.cacheTag = m.sharedGuideCacheTag then
+            if wasWaiting and not m.fullscreen then renderGrid()
+            return
+        end if
         m.sharedGuideCacheTag = shared.cacheTag
         m.channels = shared.channels
     else
@@ -1222,9 +1249,11 @@ sub onTick()
         ' The guide lease controls new tunes. The stream already playing
         ' uses this Roku's own Plex access and can finish in the foreground.
         state = m.video.state
-        if m.fullscreen and m.sawPlaying and (state = "playing" or state = "buffering" or state = "paused") then
+        if m.sawPlaying and (state = "playing" or state = "buffering" or state = "paused") then
             closeStrip()
             closeNowPlaying()
+            if m.sidebarOpen = true then closeSidebar()
+            setSharedGuideWaiting(true)
             checkSleep()
         else
             closeExpiredSharedGuide()
@@ -1260,6 +1289,30 @@ end sub
 function sharedGuideExpired() as Boolean
     return m.top.serverPreview and nowSec() >= m.sharedGuideValidUntil
 end function
+
+sub setSharedGuideWaiting(waiting as Boolean)
+    if m.sharedGuideWaiting = waiting then return
+    m.sharedGuideWaiting = waiting
+    m.top.FindNode("sharedGuideWait").visible = waiting
+    m.top.FindNode("info").visible = not waiting
+    renderSharedSyncStatus()
+end sub
+
+sub renderSharedSyncStatus()
+    bar = m.top.FindNode("sharedSyncBar")
+    bar.visible = m.top.serverPreview and not m.fullscreen
+    if not m.top.serverPreview then return
+    message = m.top.sharedSyncStatus
+    if message = "" and m.sharedGuideWaiting then message = "Waiting for the updated shared guide…"
+    label = m.top.FindNode("sharedSyncLabel")
+    label.color = "0x00D4FFFF"
+    if message = "" then
+        message = "Shared TV guide"
+    else
+        label.color = "0xFFE500FF"
+    end if
+    label.text = message
+end sub
 
 ' The time GUIDE TIMEOUT waits, in seconds (0 for OFF). A dev build reads
 ' nx_guide_timeout_seconds from the manifest instead of 5 or 15 minutes, so a
@@ -2126,6 +2179,7 @@ sub setFullscreen(on as Boolean)
     m.lastActivity = nowSec()
     m.top.FindNode("panel").visible = not on
     m.top.FindNode("grid").visible = not on
+    renderSharedSyncStatus()
     m.top.FindNode("videoBg").visible = not on
     layoutVideo()
     if on then
@@ -2853,8 +2907,8 @@ sub renderSidebar()
     rowH = m.rowH
     side = m.top.FindNode("sidebar")
     side.RemoveChildrenIndex(side.GetChildCount(), 0)
-    side.AppendChild(newRect(0, 0, 380, 525, tk.color.panel))
-    side.AppendChild(newRect(380, 0, 1, 525, "0xFFFFFF1A"))
+    side.AppendChild(newRect(0, 0, 380, m.gridHeight, tk.color.panel))
+    side.AppendChild(newRect(380, 0, 1, m.gridHeight, "0xFFFFFF1A"))
     gt = m.guideText
     if gt = invalid then gt = NxGuideTextSizesFor(NxGuideTextStep())
     side.AppendChild(newLabel("BUNDLES", tk.font.label, gt.pkgHead, tk.color.text2, 24, NxGuideLineTop(62, gt.pkgHead), 0))
@@ -2863,7 +2917,7 @@ sub renderSidebar()
     y = 62
     outline = invalid
     for i = first to m.sideTargets.Count() - 1
-        if y > 525 - rowH then exit for
+        if y > m.gridHeight - rowH then exit for
         t = m.sideTargets[i]
         focused = i = m.sideFocus
         color = colorOf(t.color, "FF")
@@ -3058,9 +3112,9 @@ sub renderLoad()
         end if
         ' With the seed's one channel showing, the block sits under its row.
         y = 59
-        if rows > 0 then y = 59 + 70
+        if rows > 0 then y = y + 70
         block.translation = [0, y]
-        m.top.FindNode("loadBg").height = 466 - (y - 59)
+        m.top.FindNode("loadBg").height = m.gridHeight - y
         block.visible = true
         if kind = "error" then
             m.top.FindNode("loadSlide").control = "stop"
@@ -3331,11 +3385,8 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         ' open overlay handles its own Back). OK and Play flash the OSD:
         ' this is live TV, nothing pauses.
         if key = "back" then
-            if sharedGuideExpired() then
-                closeExpiredSharedGuide()
-            else
-                setFullscreen(false)
-            end if
+            if sharedGuideExpired() then setSharedGuideWaiting(true)
+            setFullscreen(false)
             return true
         end if
         if sharedGuideExpired() and key <> "options" then return true
@@ -3389,6 +3440,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
         return true
     end if
+    if sharedGuideExpired() then return true
     ' Above the grid: the invite row, then SETTINGS, as ChannelGuideView
     ' moves focus up off its first row.
     if m.nav = "stripe" then return stripeKey(key)

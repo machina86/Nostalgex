@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-07 (Publish mobile lineup edits through the shared server)
+
+**Found.** A mobile browser fixture could open the shared guide but reproduced the save failure when its direct Plex library request was unavailable. The desktop operator confirmed the save later appeared on the phone while the Roku displayed the shared-guide waiting screen.
+
+**Changed.** Routine edits reuse the published library scope and still check the current lineup revision. Library changes continue to use the consent flow. A successful save reports that the guide is being prepared. On Roku, Back opens the guide when the listings have expired and keeps the current stream in the preview. A Shared TV guide bar above the listings carries refresh status and retryable Server Sync errors.
+
+**Half-done.** The changes are in `feature/server-sync`. Browser fixtures passed 153 checks each in Chromium and Firefox, and the Roku refresh and recovery smoke tests passed. The media-server rollout and physical Roku test remain pending.
+
 ## 2026-12-07 (Open the shared guide after Roku approval)
 
 **Found.** A Roku reported waiting for the guide after successful discovery and QR approval while browser guides were available. In Docker, the encrypted Roku exchange returned 503 for a fixture response delayed by 5.2 seconds.

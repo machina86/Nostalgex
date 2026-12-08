@@ -305,6 +305,7 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
             return { code: 503, json: { error: { code: "guide_verification_pending" } } }
         else if test.name = "cached-guide" and test.guideReads = 4 then
             if test.top.status <> "guide" then return { code: 422, json: invalid }
+            if test.top.guideNotice <> "Checking Plex access…" then return { code: 422, json: invalid }
             if query.ifCacheTag <> cacheTag or query.fromSec <> test.fromSec or query.cursor <> invalid then return { code: 422, json: invalid }
             page.unchanged = true
             page.Delete("airings")

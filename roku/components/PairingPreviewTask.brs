@@ -319,6 +319,7 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
         if m.top.cancel then exit while
         refreshSec = 5
         if snapshot.code = 200 then
+            m.top.guideNotice = ""
             guide = snapshot.guide
             lastGuide = guide
             lastExpiry = guide.validUntil
@@ -329,6 +330,7 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
             if refreshSec > 25 then refreshSec = 25
             if refreshSec < 1 then refreshSec = 1
         else if snapshot.code = 401 or snapshot.code = 403 then
+            m.top.guideNotice = "Checking access to the shared guide…"
             renewalAt = 0
             verified = false
             lastGuide = invalid
@@ -338,7 +340,12 @@ function NxPreviewUseGuide(origin as String, token as String, proof as String) a
         else
             if snapshot.code = 422 then return "guide_failed"
             if snapshot.resetWindow = true then lastGuide = invalid
+            notice = "Waiting for the updated shared guide…"
+            if not verified or snapshot.problem = "guide_verification_pending" then notice = "Checking Plex access…"
+            if snapshot.code = 429 or snapshot.problem = "guide_busy" then notice = "Server Sync is busy. Retrying…"
             if snapshot.code = 429 then refreshSec = 11 + Rnd(5)
+            if snapshot.code < 0 then notice = "Reconnecting to the shared guide…"
+            m.top.guideNotice = notice
             if lastExpiry <= CreateObject("roDateTime").AsSeconds() then m.top.status = "guide_waiting"
         end if
         refreshAt = clock.TotalMilliseconds() + refreshSec * 1000
@@ -394,12 +401,13 @@ function NxPreviewReadWindow(origin as String, token as String, clock as Object,
             response = NxPreviewRequest(origin, "/api/v1/guide", token, body)
         end for
         if response.code <> 200 then
-            ' A new schedule can drop the old day's window at midnight.
-            if response.code = 503 and query.DoesExist("ifCacheTag") and type(response.json) = "roAssociativeArray" then
-                problem = response.json.error
-                if type(problem) = "roAssociativeArray" and problem.code = "guide_unavailable" then return { code: 503, resetWindow: true }
+            errorCode = ""
+            if type(response.json) = "roAssociativeArray" and type(response.json.error) = "roAssociativeArray" then
+                errorCode = NxToStr(response.json.error.code)
             end if
-            return { code: response.code }
+            ' A new schedule can drop the old day's window at midnight.
+            resetWindow = response.code = 503 and query.DoesExist("ifCacheTag") and errorCode = "guide_unavailable"
+            return { code: response.code, problem: errorCode, resetWindow: resetWindow }
         end if
         page = response.json
         if type(page) <> "roAssociativeArray" then return { code: 422 }

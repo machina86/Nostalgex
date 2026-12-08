@@ -9,6 +9,7 @@
     <field id="guide" type="assocarray" onChange="onGuide" />
     <field id="serverPreview" type="boolean" />
     <field id="syncOrigin" type="string" />
+    <field id="sharedSyncStatus" type="string" onChange="renderSharedSyncStatus" />
     <function name="closeServerPreview" />
     <function name="closeExpiredSharedGuide" />
     <!-- For MainScene: "rebuild" after package changes, or "signOut". -->
@@ -167,8 +168,13 @@
         <Label id="upNext" width="1000" />
       </Group>
     </Group>
+    <Group id="sharedSyncBar" translation="[0,555]" visible="false">
+      <Rectangle width="1920" height="36" color="0x0D0D1FFF" />
+      <Rectangle width="1920" height="1" color="0xFFE50055" />
+      <Label id="sharedSyncLabel" text="Shared TV guide" translation="[12,4]" width="1896" />
+    </Group>
     <Group id="grid" translation="[0,555]">
-      <Rectangle width="1920" height="525" color="0x0D0D1FFF" />
+      <Rectangle id="gridBg" width="1920" height="525" color="0x0D0D1FFF" />
       <Rectangle id="headerBg" width="1920" height="58" color="0x0A0A14FF" />
       <Label id="channelHead" text="CHANNEL" translation="[12,18]" />
       <Group id="slots" />
@@ -189,6 +195,9 @@
           </Group>
         </Group>
         <Label id="loadNote" text="" translation="[360,276]" width="1200" horizAlign="center" />
+      </Group>
+      <Group id="sharedGuideWait" translation="[0,59]" visible="false">
+        <Rectangle id="sharedGuideWaitBg" width="1920" height="466" color="0x0D0D1FFF" />
       </Group>
     </Group>
     <Group id="sidebar" translation="[0,555]" visible="false" />

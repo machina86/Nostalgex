@@ -4,6 +4,8 @@ sub Main()
     preparePlayback("playing")
     onTick()
     checkPlayback(m.video.control = "play" and not m.leaving, "expiry leaves fullscreen playback running")
+    checkPlayback(GetGlobalAA().guideNodes.sharedGuideWait.visible, "expired listings are covered inside the guide")
+    checkPlayback(not GetGlobalAA().guideNodes.sharedSyncBar.visible, "status bar stays hidden during fullscreen playback")
     tune(1)
     startTune(1)
     checkPlayback(m.tuned = 0 and m.video.control = "play", "an expired schedule cannot start a new tune")
@@ -11,6 +13,27 @@ sub Main()
     m.top.guide = { cacheTag: m.sharedGuideCacheTag, validUntil: nowSec() + 60 }
     onGuide()
     checkPlayback(not sharedGuideExpired() and m.video.control = "play", "background update renews the guide without restarting playback")
+    checkPlayback(not GetGlobalAA().guideNodes.sharedGuideWait.visible, "fresh guide removes the waiting overlay")
+
+    preparePlayback("playing")
+    m.fullscreen = false
+    m.gridHeight = 525
+    m.guideText = { headerH: 58 }
+    layoutSharedGuide()
+    checkPlayback(m.gridHeight = 489 and m.viewHeight = 430, "status bar reserves space without clipping the listings")
+    onTick()
+    checkPlayback(not m.leaving and m.video.control = "play", "guide preview keeps the video while listings are refreshing")
+    checkPlayback(GetGlobalAA().guideNodes.sharedSyncBar.visible, "status bar appears above the shared guide")
+    checkPlayback(GetGlobalAA().guideNodes.sharedSyncLabel.text = "Waiting for the updated shared guide…", "guide expiry appears in the status bar")
+    m.top.sharedSyncStatus = "Server Sync is busy. Retrying…"
+    renderSharedSyncStatus()
+    checkPlayback(GetGlobalAA().guideNodes.sharedSyncLabel.text = m.top.sharedSyncStatus, "the bar shows the current sync error")
+    m.top.sharedSyncStatus = ""
+    setSharedGuideWaiting(false)
+    checkPlayback(GetGlobalAA().guideNodes.sharedSyncLabel.text = "Shared TV guide", "the healthy guide shows its source")
+    m.top.serverPreview = false
+    renderSharedSyncStatus()
+    checkPlayback(not GetGlobalAA().guideNodes.sharedSyncBar.visible, "standalone guide has no sync bar")
 
     preparePlayback("buffering")
     onTick()
@@ -32,10 +55,17 @@ sub Main()
 end sub
 
 sub preparePlayback(state as String)
-    m.top = { serverPreview: true, action: "" }
+    GetGlobalAA().guideNodes = { sharedGuideWait: { visible: false }, info: { visible: true },
+        sharedSyncBar: { visible: false }, sharedSyncLabel: {}, grid: {}, sidebar: {}, gridBg: {},
+        nowLine: {}, rows: {}, sharedGuideWaitBg: {} }
+    m.top = { serverPreview: true, action: "", sharedSyncStatus: "", FindNode: function(id as String) as Object
+        return GetGlobalAA().guideNodes[id]
+    end function }
     m.channels = [{ id: 1 }, { id: 2 }]
     m.tuned = 0
     m.sharedGuideCacheTag = "cached"
+    m.sharedGuideWaiting = false
+    m.gridHeight = 489
     m.sharedGuideValidUntil = nowSec() - 1
     m.fullscreen = true
     m.sawPlaying = true

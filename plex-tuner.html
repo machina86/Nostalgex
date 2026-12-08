@@ -6746,6 +6746,7 @@
       state.editBlocked = false;
       state.publishedEditVersion = state.editVersion;
       state.editRevision = view.configRevision;
+      state.editSources = undefined;
       state.editMessage = '';
     }
     const changed = view && !state.saving && view.configRevision !== state.view?.configRevision;
@@ -6777,8 +6778,9 @@
     state.loadingEditor = true;
     const edit = state.editVersion;
     try {
-      const { configRevision, draft } = await read('lineup/editor', state.controller.signal);
-      if (state !== sharedTuner || configRevision !== state.view.configRevision || configRevision === state.editRevision) return;
+      const { configRevision, scopeEpoch, draft } = await read('lineup/editor', state.controller.signal);
+      if (state !== sharedTuner || state.editBlocked || configRevision !== state.view.configRevision ||
+          scopeEpoch !== state.view.scopeEpoch || configRevision === state.editRevision) return;
       if (edit !== state.editVersion) {
         state.editBlocked = true;
         state.editMessage = 'Reload the shared lineup, then apply your changes again.';
@@ -6813,6 +6815,7 @@
       updateWatershedControls();
       applyBundleFilter();
       state.editRevision = configRevision;
+      state.editSources = { scopeEpoch, sources: draft.sources };
       state.editMessage = '';
       renderConfig();
       if (configVisible && configTab === 'bundles') renderBundleList();
@@ -6826,7 +6829,11 @@
 
   async function refreshSharedGuide(state) {
     const read = state.viewer || state.read;
-    if (state.loading || !read || state !== sharedTuner) return;
+    if (!read || state !== sharedTuner) return;
+    if (state.loading) {
+      state.refreshRequested = true;
+      return;
+    }
     clearTimeout(state.refreshTimer);
     state.loading = true;
     if (!state.snapshot) state.message = 'Loading the shared TV guide…';
@@ -6901,13 +6908,19 @@
         }
         if (error.status === 429) delay = 12000 + Math.random() * 4000;
         if (!state.snapshot) state.message = 'Shared guide unavailable. Retrying…';
-        else if (error.code === 'guide_unavailable') state.message = 'Waiting for the updated shared guide…';
+        else if (error.code === 'guide_unavailable') {
+          state.message = state.snapshot.revision === state.view?.configRevision ? 'Waiting for the updated shared guide…' :
+            'Lineup saved. Waiting for the updated shared guide…';
+        }
       }
     } finally {
       state.loading = false;
       if (state === sharedTuner) {
         showSharedGuideStatus();
-        if (state.viewer || state.read) state.refreshTimer = setTimeout(() => void refreshSharedGuide(state), delay);
+        if (state.viewer || state.read) {
+          state.refreshTimer = setTimeout(() => void refreshSharedGuide(state), state.refreshRequested ? 0 : delay);
+        }
+        state.refreshRequested = false;
       }
     }
   }
@@ -6922,6 +6935,13 @@
     clearTimeout(state.editTimer);
     if (state.saving || state.editBlocked || state.loadingEditor) return;
     state.editTimer = setTimeout(() => void publishSharedLineupEdit(state), delay);
+  }
+
+  function requireSharedLibraryConsent() {
+    sharedTuner.editBlocked = true;
+    clearTimeout(sharedTuner.editTimer);
+    sharedTuner.editMessage = 'Plex libraries changed. Use Update Sync Lineup in Settings to authorize them.';
+    showSharedGuideStatus();
   }
 
   async function publishSharedLineupEdit(state) {
@@ -6945,19 +6965,29 @@
     showSharedGuideStatus();
     let retryDelay = 450;
     try {
-      const draft = await capturePlexLineupDraft();
-      if (state !== sharedTuner || edit !== state.editVersion) return;
       const { configRevision, scopeEpoch } = state.view;
+      if (!state.editSources || state.editSources.scopeEpoch !== scopeEpoch) {
+        const editor = await read('lineup/editor', state.controller.signal);
+        if (state !== sharedTuner || state.editBlocked || edit !== state.editVersion) return;
+        if (editor.configRevision !== configRevision || editor.scopeEpoch !== scopeEpoch) {
+          throw Object.assign(new Error(), { code: 'lineup_revision_conflict' });
+        }
+        state.editSources = { scopeEpoch, sources: editor.draft.sources };
+      }
+      const draft = captureSharedLineupEdit(state.editSources.sources);
       const updated = await read('lineup/update', state.controller.signal, { configRevision, scopeEpoch, draft });
       if (state !== sharedTuner) return;
       state.view = updated;
       state.editRevision = updated.configRevision;
       state.publishedEditVersion = edit;
-      state.editMessage = '';
+      if (!state.editBlocked) state.editMessage = '';
       NostalgexPairingSettings.updated(updated);
-      if (updated.configRevision !== configRevision) void refreshSharedGuide(state);
+      if (updated.configRevision !== configRevision) {
+        state.message = 'Lineup saved. Waiting for the updated shared guide…';
+        void refreshSharedGuide(state);
+      }
     } catch (error) {
-      if (state !== sharedTuner || edit !== state.editVersion) return;
+      if (state !== sharedTuner || state.editBlocked || edit !== state.editVersion) return;
       if (error.status === 429) {
         state.editRetries++;
         state.editBlocked = state.editRetries > 4;
@@ -6978,12 +7008,14 @@
         state.read = undefined;
         state.editMessage = 'Sign in under Server Sync in Settings to publish your changes.';
       } else if (error.code === 'lineup_scope_requires_consent') {
-        state.editBlocked = true;
-        state.editMessage = 'Plex libraries changed. Use Update Sync Lineup in Settings to authorize them.';
+        requireSharedLibraryConsent();
       } else if (error.code === 'lineup_revision_conflict') {
         state.editBlocked = true;
         state.editMessage = 'The shared lineup changed in another session. Reload the guide, then apply your changes again.';
-      } else if (error.message !== 'lineup_selection_changed') {
+      } else if (error.status === 413) {
+        state.editBlocked = true;
+        state.editMessage = 'This lineup exceeds the server’s size limit. Reduce the number of custom channels or collections, then reload and try again.';
+      } else {
         state.editBlocked = true;
         state.editMessage = 'Lineup changes could not be published. Reload the guide, then apply your changes again.';
       }
@@ -11158,6 +11190,30 @@
     };
   }
 
+  function lineupCollectionReferences(keys, collectionSources, requirePublishedSource = false) {
+    return keys.flatMap(key => {
+      const separator = key.lastIndexOf(':');
+      if (separator <= 0) return [];
+      const providerServerId = collectionSources.get(key.slice(0, separator));
+      if (providerServerId === null || (requirePublishedSource && !providerServerId)) {
+        throw Object.assign(new Error('plex_collection_source_unresolved'),
+          requirePublishedSource ? { code: 'lineup_scope_requires_consent' } : {});
+      }
+      const collectionId = key.slice(separator + 1);
+      return providerServerId && validLineupId(collectionId) ? [{ providerServerId, collectionId }] : [];
+    });
+  }
+
+  function captureSharedLineupEdit(sources) {
+    // Routine edits retain the library scope already authorized on the server.
+    // A browser can publish them even when its direct Plex route is unavailable.
+    const { enabledCollectionKeys, ...lineup } = readLineupDraftPolicy();
+    const collectionSources = new Map(sources.map(({ providerServerId }) => [providerServerId, providerServerId]));
+    if (sources.length === 1 && !collectionSources.has('plex')) collectionSources.set('plex', sources[0].providerServerId);
+    const collections = lineupCollectionReferences(enabledCollectionKeys, collectionSources, true);
+    return { schemaVersion: 1, providerKind: 'plex', sources, lineup: { ...lineup, collections } };
+  }
+
   // The enable flow will submit this draft under administrator authority. It
   // contains selection hints, and the server must verify every source itself.
   async function capturePlexLineupDraft() {
@@ -11197,15 +11253,8 @@
       }
     }
     if (sources.length === 0) throw new Error('plex_libraries_required');
-    const collections = policy.enabledCollectionKeys.flatMap(key => {
-      const separator = key.lastIndexOf(':');
-      if (separator <= 0) return [];
-      const providerServerId = collectionSources.get(key.slice(0, separator));
-      if (providerServerId === null) throw new Error('plex_collection_source_unresolved');
-      const collectionId = key.slice(separator + 1);
-      return providerServerId && validLineupId(collectionId) ? [{ providerServerId, collectionId }] : [];
-    });
     const { enabledCollectionKeys, ...lineup } = policy;
+    const collections = lineupCollectionReferences(enabledCollectionKeys, collectionSources);
     return { schemaVersion: 1, providerKind: 'plex', sources, lineup: { ...lineup, collections } };
   }
   function librarySectionOn(sec) { return globalThis.NostalgexLibrarySelection.sectionOn(sec); }
@@ -11369,7 +11418,7 @@
     setLibraryPickOwed(false);   // a choice made in Settings is the choice: nothing is owed at the next launch
     clearLibraryCache();
     renderLibraryRows(LSEL.sectionId(sec.serverId, sec.key));
-    if (sharedTuner) queueSharedLineupEdit();
+    if (sharedTuner) requireSharedLibraryConsent();
     else rescanLibrary({ cause: 'switch' });
   }
 
@@ -12549,7 +12598,7 @@
     updateConfigPlexStatus();
     supersedeLibraryLoads();   // a read of the old server set must not save or build
     if (sharedTuner) {
-      queueSharedLineupEdit();
+      requireSharedLibraryConsent();
       return;
     }
 
