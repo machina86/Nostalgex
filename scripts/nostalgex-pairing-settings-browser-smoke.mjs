@@ -18,7 +18,7 @@ let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
 async function fixture({ selfhost = true, origin = base, available = true, adminHttpBlocked = false, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof,
-  lanViewer = false, guideChannelId = 70012, guideFranchises = false, httpOrigin, ownerState, plexProof, indexFailed = false, approvalFragment, signInOnPage = false } = {}) {
+  lanViewer = false, guideChannelId = 70012, guideFranchises = false, guideShowKey, httpOrigin, ownerState, plexProof, indexFailed = false, approvalFragment, signInOnPage = false } = {}) {
   const context = await browser.newContext();
   const paths = [];
   let authenticated = existingSession, providerVerified = true, pauseApproval, approvalEntered, approvalFailure;
@@ -44,6 +44,7 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     const airings = [{ title: revised && !body.cursor ? 'Updated program' : title,
         channel: { id: guideChannelId, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
         type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }];
+    if (guideShowKey && !body.cursor) Object.assign(airings[0], { type: 'episode', showKey: guideShowKey });
     if (guideFranchises && !body.cursor) {
       airings.push({ ...airings[0], channel: { id: 100, number: 300, name: 'STAR WARS' } });
       airings.push({ ...airings[0], channel: { id: 71110, number: 310, name: 'Found Franchise',
@@ -616,10 +617,10 @@ try {
   await multi.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
   equal(multi.errors, []);
   await multi.context.close();
-  const viewer = await fixture({ publishedDraft, viewerProof, origin: 'http://localhost:8081', guideChannelId: 1 });
+  const viewer = await fixture({ publishedDraft, viewerProof, origin: 'http://localhost:8081', guideChannelId: 1, guideShowKey: '43' });
   await viewer.context.route('https://shared-plex.fixture.example/photo/**', route => {
     const url = new URL(route.request().url());
-    if (url.searchParams.get('url') !== '/library/metadata/42/thumb' ||
+    if (url.searchParams.get('url') !== '/library/metadata/43/thumb' ||
         url.searchParams.get('X-Plex-Token') !== 'shared-token') return route.abort();
     return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"><rect width="2" height="3" fill="blue"/></svg>' });
   });
@@ -665,14 +666,17 @@ try {
     const src = document.getElementById('info-poster').getAttribute('src');
     const bundle = { id: 'nostalgex', name: 'Nostalgex', channelIDs: [1, 2] };
     const row = bundleRowElement(bundle, 0);
-    return { src, count: row.textContent.replace(/\s+/g, ' ').trim(),
+    return { src, playbackKey: item.ratingKey, count: row.textContent.replace(/\s+/g, ' ').trim(),
       missing: row.querySelector('.chan-amber')?.textContent || '',
+      withoutPoster: infoPosterUrls({ ...item, showKey: undefined }),
       unrelated: infoPosterUrls({ ...item, serverID: 'other-server' }) };
   });
   const image = new URL(displays.src);
   equal(image.origin, 'https://shared-plex.fixture.example');
-  equal(image.searchParams.get('url'), '/library/metadata/42/thumb');
+  equal(image.searchParams.get('url'), '/library/metadata/43/thumb');
   equal(image.searchParams.get('X-Plex-Token'), 'shared-token');
+  equal(displays.playbackKey, '42');
+  equal(displays.withoutPoster, []);
   await viewer.page.waitForFunction(() => document.getElementById('info-poster').naturalWidth === 2);
   equal(displays.unrelated, []);
   equal(displays.count.includes('1/2 CHANNELS ON AIR'), true);

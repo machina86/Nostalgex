@@ -21,8 +21,7 @@ sub fetchPoster()
     kind = NxServerKind(s)
     ' The same address rule as every other Plex request (NxServerTransfer):
     ' HTTPS, or plain HTTP to a home-network address. The token is a header.
-    ' The paths are tried in order until one answers (an episode's season, then
-    ' its series, then its own frame, #312); an older ref has just `path`.
+    ' The paths are tried in order until one answers. An older ref has just `path`.
     paths = ref.paths
     if type(paths) <> "roArray" or paths.Count() = 0 then paths = [ref.path]
     for each f in ListDir("tmp:/")

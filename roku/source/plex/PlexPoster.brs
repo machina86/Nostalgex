@@ -1,50 +1,33 @@
 ' Copyright (c) 2026 nostalgex-roku contributors, MIT License.
 '
-' The Now Playing panel's poster (#76), as upstream's posterURL(for:)
-' (App/AppState+Playback.swift) and PlexAPIService.thumbnailURL: Plex only,
-' 300 wide and half again as tall, through the server's thumbnail transcode.
-' Upstream puts the token in that URL; here it goes in a header (the request
-' is made by components/PosterTask), and the file lands in tmp:.
-
-' What the panel needs to ask for the playing item's poster, or invalid when
-' there is none to ask for: not Plex, as upstream's guard backendKind == .plex.
-' The saved library keeps no artwork paths, so an item read back from it has
-' no thumb, and the item's own thumb address stands in.
+' PosterTask fetches these paths using the local provider session.
+' Saved films can use the poster address derived from their rating key.
 function NxPosterRef(b as Dynamic, kind as String) as Dynamic
     if b = invalid then return invalid
     key = NxToStr(b.ratingKey)
     if key = "" or not NxIsNumber(b.serverIndex) then return invalid
-    ' Every backend has one (Chad 2026-11-15: "the user interface should be
-    ' parity unless absolute tech restrictions"): Plex's thumb transcode, and
-    ' Jellyfin's and Emby's Primary image of the item.
     if kind = "jellyfin" or kind = "emby" then
         paths = NxMbPosterPaths(b)
-        return { path: paths[0], paths: paths, serverIndex: b.serverIndex, kind: kind }
+    else if kind = "plex" then
+        paths = NxPosterPaths(b, key)
+    else
+        return invalid
     end if
-    if kind <> "plex" then return invalid
-    own = NxToStr(b.thumb)
-    if own = "" then own = "/library/metadata/" + key + "/thumb"
-    paths = NxPosterPaths(b, own)
-    return { path: paths[0], paths: paths, serverIndex: b.serverIndex, kind: "plex" }
+    if paths.Count() = 0 then return invalid
+    return { path: paths[0], paths: paths, serverIndex: b.serverIndex, kind: kind }
 end function
 
-' Jellyfin's and Emby's poster, in the same order as Plex's (#312): an episode's
-' season, then its series, then its own picture (the Primary image of each,
-' 300 wide; a 404 for one that has none is the cue for the next).
+' Jellyfin and Emby use Primary images, 300 pixels wide.
 function NxMbPosterPaths(b as Object) as Object
     paths = []
     if NxToStr(b.type) = "episode" then
         season = NxToStr(b.parentRatingKey)
         if season <> "" and season <> "invalid" then paths.Push(NxMbPrimaryPath(season))
         show = NxToStr(b.showKey)
-        if show <> "" and show <> "invalid" then paths.Push(NxMbPrimaryPath(show))
+        if show <> "" and show <> "invalid" and show <> season then paths.Push(NxMbPrimaryPath(show))
+    else
+        paths.Push(NxMbPrimaryPath(NxToStr(b.ratingKey)))
     end if
-    own = NxMbPrimaryPath(NxToStr(b.ratingKey))
-    seen = false
-    for each p in paths
-        if p = own then seen = true
-    end for
-    if not seen then paths.Push(own)
     return paths
 end function
 
@@ -52,27 +35,19 @@ function NxMbPrimaryPath(id as String) as String
     return "/Items/" + NxUrlEncode(id) + "/Images/Primary?maxWidth=300"
 end function
 
-' Which image the poster asks for, in order (#312, the Apple TV's
-' PlexPosterChain). A film has one: its poster. A TV episode's own thumb is a
-' frame grabbed from the episode, landscape and arbitrary, so it comes last:
-' the season's poster first, then the series', and the frame only when
-' neither loads. The paths are made from keys the item already holds (the
-' season's `parentRatingKey`, kept only when that season has a poster of its
-' own, and `showKey`), so no extra request finds them, and an item read back
-' from an older saved library, which has no season key, has a shorter list.
-function NxPosterPaths(b as Object, own as String) as Object
+' TV uses the season poster first, then the series poster.
+function NxPosterPaths(b as Object, key as String) as Object
     paths = []
     if NxToStr(b.type) = "episode" then
         season = NxToStr(b.parentRatingKey)
         if season <> "" then paths.Push("/library/metadata/" + season + "/thumb")
         show = NxToStr(b.showKey)
-        if show <> "" and show <> "invalid" then paths.Push("/library/metadata/" + show + "/thumb")
+        if show <> "" and show <> "invalid" and show <> season then paths.Push("/library/metadata/" + show + "/thumb")
+    else
+        own = NxToStr(b.thumb)
+        if own = "" then own = "/library/metadata/" + key + "/thumb"
+        paths.Push(own)
     end if
-    seen = false
-    for each p in paths
-        if p = own then seen = true
-    end for
-    if not seen then paths.Push(own)
     return paths
 end function
 

@@ -4,9 +4,7 @@
  * absolute tech restrictions"), in the real plex-tuner.html (headless) against a Jellyfin-shaped stub that also answers image requests
  * the way each server does (and fails them on demand):
  *
- *   - the poster chain, first image that loads wins: a TV episode's season poster, then its series', then its own image; a film's own.
- *     Plex: /library/metadata/{season}/thumb, then {show}, then the item's thumb (through /photo/:/transcode). Jellyfin and Emby:
- *     /Items/{SeasonId}/Images/Primary, then {SeriesId}, then {ItemId}, each with ?maxWidth=300;
+ *   - a TV episode's season poster, then its series poster. Films use their own poster.
  *   - when every one fails the frame stays, empty, the same size and place: the text beside it never moves;
  *   - OPEN IN PLEX / JELLYFIN / EMBY is a link to the item in the server's own web app, in a new tab: Plex through app.plex.tv with
  *     the server's machine id, Jellyfin {server}/web/#/details?id=..&serverId=.., Emby {server}/web/index.html#!/item?id=..&serverId=..
@@ -133,10 +131,8 @@ for (const backend of ["jellyfin", "emby", "plex"]) {
   r = await poster(backend, episode, ["sh1", "ep1"]);
   check(`${label}: no season picture: the series' is next`, idOf(r.src) === "sh1" && r.loaded, JSON.stringify(r));
   r = await poster(backend, episode, ["ep1"]);
-  check(`${label}: neither: the episode's own image`, backend === "plex" ? /url=%2Flibrary%2Fmetadata%2Fep1_\d+%2Fthumb%2F99/.test(r.src || "") && r.loaded : idOf(r.src) === "ep1" && r.loaded, JSON.stringify(r));
-  check(`${label}: the three were asked for in that order`, asked.length === 3 && idOf(asked[0]) === "se1" && idOf(asked[1]) === "sh1", asked.join(" | "));
-  r = await poster(backend, episode, []);
   check(`${label}: every one failing leaves an empty frame, the same size and place`, r.empty && !r.src && r.display !== "none" && Math.abs(r.w - reservedW) < 0.5 && Math.abs(r.textLeft - reservedLeft) < 0.5, JSON.stringify({ ...r, reservedW, reservedLeft }));
+  check(`${label}: only the season and series posters were requested`, asked.length === 2 && idOf(asked[0]) === "se1" && idOf(asked[1]) === "sh1", asked.join(" | "));
   r = await poster(backend, film, ["film1", "se1", "sh1"]);
   check(`${label}: a film's own poster only`, (backend === "plex" ? /film1_\d+/.test(r.src || "") : idOf(r.src) === "film1") && asked.length === 1, JSON.stringify([r.src, asked.length]));
 }

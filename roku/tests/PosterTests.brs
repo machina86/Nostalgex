@@ -14,33 +14,48 @@ function NxRunPosterTests() as Integer
     NxCheck(r, "emby movie: the same", FormatJson(NxPosterRef(movie, "emby").paths), "[""/Items/123/Images/Primary?maxWidth=300""]")
     NxCheck(r, "an unknown kind has none", FormatJson(NxPosterRef(movie, "kodi")), "null")
     mbEp = { ratingKey: "e1", type: "episode", showKey: "show9", parentRatingKey: "season4", serverIndex: 0 }
-    NxCheck(r, "jellyfin episode: season, series, its own", FormatJson(NxPosterRef(mbEp, "jellyfin").paths), "[""/Items/season4/Images/Primary?maxWidth=300"",""/Items/show9/Images/Primary?maxWidth=300"",""/Items/e1/Images/Primary?maxWidth=300""]")
+    NxCheck(r, "jellyfin episode: season then series", FormatJson(NxPosterRef(mbEp, "jellyfin").paths), "[""/Items/season4/Images/Primary?maxWidth=300"",""/Items/show9/Images/Primary?maxWidth=300""]")
     mbEp.parentRatingKey = invalid
-    NxCheck(r, "jellyfin episode with no season id: series then its own", NxPosterRef(mbEp, "jellyfin").paths.Count().ToStr(), "2")
+    NxCheck(r, "jellyfin episode with no season id: series only", FormatJson(NxPosterRef(mbEp, "jellyfin").paths), "[""/Items/show9/Images/Primary?maxWidth=300""]")
     NxCheck(r, "the ref says its kind", NxPosterRef(mbEp, "emby").kind + NxPosterRef(movie, "plex").kind, "embyplex")
+    mbEp.showKey = invalid
+    NxCheck(r, "emby episode without poster IDs", FormatJson(NxPosterRef(mbEp, "emby")), "null")
     NxCheck(r, "nothing playing", FormatJson(NxPosterRef(invalid, "plex")), "null")
     saved = { ratingKey: "456", serverIndex: 1 }
     NxCheck(r, "read back from the saved library: the item's own thumb", NxPosterRef(saved, "plex").path, "/library/metadata/456/thumb")
-    ' #312: an episode's poster is its season's, then its series', then its own frame.
+    ' An episode's poster is its season's, then its series'.
     ep = { ratingKey: "900", type: "episode", showKey: "50", parentRatingKey: "60", thumb: "/library/metadata/900/thumb/1", serverIndex: 0 }
-    NxCheck(r, "episode: season, series, then its frame", FormatJson(NxPosterRef(ep, "plex").paths), "[""/library/metadata/60/thumb"",""/library/metadata/50/thumb"",""/library/metadata/900/thumb/1""]")
+    NxCheck(r, "episode: season then series", FormatJson(NxPosterRef(ep, "plex").paths), "[""/library/metadata/60/thumb"",""/library/metadata/50/thumb""]")
     NxCheck(r, "episode: the first path is the season's", NxPosterRef(ep, "plex").path, "/library/metadata/60/thumb")
     ep.parentRatingKey = invalid
-    NxCheck(r, "episode with no season poster: the series, then its frame", FormatJson(NxPosterRef(ep, "plex").paths), "[""/library/metadata/50/thumb"",""/library/metadata/900/thumb/1""]")
+    NxCheck(r, "episode with no season poster: the series only", FormatJson(NxPosterRef(ep, "plex").paths), "[""/library/metadata/50/thumb""]")
     older = { ratingKey: "901", type: "episode", serverIndex: 0 }
-    NxCheck(r, "episode read back from an older library: its own thumb", FormatJson(NxPosterRef(older, "plex").paths), "[""/library/metadata/901/thumb""]")
+    NxCheck(r, "episode read back from an older library without poster IDs", FormatJson(NxPosterRef(older, "plex")), "null")
     ep.showKey = "invalid"
-    NxCheck(r, "a show key that was never kept is not asked for", FormatJson(NxPosterRef(ep, "plex").paths), "[""/library/metadata/900/thumb/1""]")
+    NxCheck(r, "episode with a frame but no poster IDs", FormatJson(NxPosterRef(ep, "plex")), "null")
     NxCheck(r, "a movie has one path", FormatJson(NxPosterRef(movie, "plex").paths), "[""/library/metadata/123/thumb/1700000000""]")
     NxCheck(r, "season key: kept only with a season poster", FormatJson([NxPosterSeasonKey({ parentRatingKey: "60", parentThumb: "/x" }), NxPosterSeasonKey({ parentRatingKey: "60" }), NxPosterSeasonKey({ parentThumb: "/x" })]), "[""60"",null,null]")
     ' The guide's block carries the season and series keys of an episode, so the poster chain is real on a screen.
     blk = NxGuideBlock({ item: { ratingKey: "900", type: "episode", title: "Show", episodeTitle: "Ep", showKey: "50", parentRatingKey: "60", serverIndex: 0, duration: 30, summary: "", year: "" }, startSec: 0, endSec: 1800 })
     NxCheck(r, "a block keeps an episode's season and series keys", blk.parentRatingKey + "," + blk.showKey, "60,50")
-    NxCheck(r, "and the chain from the block is season, series, its own", FormatJson(NxPosterRef(blk, "plex").paths), "[""/library/metadata/60/thumb"",""/library/metadata/50/thumb"",""/library/metadata/900/thumb""]")
+    NxCheck(r, "and the chain from the block is season then series", FormatJson(NxPosterRef(blk, "plex").paths), "[""/library/metadata/60/thumb"",""/library/metadata/50/thumb""]")
     mov = NxGuideBlock({ item: { ratingKey: "7", type: "movie", title: "Film", showKey: "50", serverIndex: 0, duration: 90, summary: "", year: "" }, startSec: 0, endSec: 5400 })
     NxCheck(r, "a film's block keeps no show key", FormatJson(mov.DoesExist("showKey")), "false")
     NxCheck(r, "no rating key", FormatJson(NxPosterRef({ serverIndex: 0 }, "plex")), "null")
     NxCheck(r, "no server", FormatJson(NxPosterRef({ ratingKey: "1" }, "plex")), "null")
+
+    shared = { channels: [], bundles: [], enabledBundles: [], validUntil: 0, airingCount: 0 }
+    airing = { channel: { id: 1, number: 1, name: "TV" }, startSec: 1, endSec: 61, type: "episode", title: "Show", showKey: "50",
+        playback: { providerKind: "plex", providerServerId: "fixture", ratingKey: "900", metadataPath: "/library/metadata/900" } }
+    page = { validUntil: 60, serverTimeSec: 1, fromSec: 1, toSec: 61, airings: [airing] }
+    channels = {}
+    NxCheck(r, "shared guide accepts an episode with a series key", FormatJson(NxSharedGuide(page, "fixture", 0, shared, channels, {})), "true")
+    blk = shared.channels[0].blocks[0]
+    NxCheck(r, "shared episode asks for the series poster", FormatJson(NxPosterRef(blk, "plex").paths), "[""/library/metadata/50/thumb""]")
+    NxCheck(r, "shared episode keeps its playback key", blk.ratingKey, "900")
+    airing.showKey = "../50"
+    NxCheck(r, "shared guide accepts the airing with malformed optional artwork", FormatJson(NxSharedGuide(page, "fixture", 0, shared, channels, {})), "true")
+    NxCheck(r, "malformed shared series key leaves the episode without a poster", FormatJson(NxPosterRef(shared.channels[0].blocks[1], "plex")), "null")
 
     ' thumbnailURL(for:width: 300): url, width, height; the token is a header.
     url = NxPlexPosterUrl("https://1-2-3-4.abc.plex.direct:32400", "/library/metadata/123/thumb/1700000000", 300)

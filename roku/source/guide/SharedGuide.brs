@@ -49,14 +49,17 @@ function NxSharedGuide(page as Dynamic, sourceId as String, serverIndex as Integ
         episodeTitle = NxToStr(airing.episodeTitle)
         line = title
         if episodeTitle <> "" then line = title + " · " + episodeTitle
-        channels[id].blocks.Push({
+        block = {
             startSec: airing.startSec, endSec: airing.endSec,
             ratingKey: key, serverIndex: serverIndex, type: airing.type,
             line: line, title: title, episodeTitle: episodeTitle,
             seasonNumber: NxNumberOr0(airing.season), episodeNumber: NxNumberOr0(airing.episode),
             contentRating: NxToStr(airing.contentRating), summary: "", year: "",
             duration: (airing.endSec - airing.startSec) / 60
-        })
+        }
+        showKey = NxToStr(airing.showKey)
+        if airing.type = "episode" and NxIsString(airing.showKey) and keyPattern.IsMatch(showKey) and showKey <> key then block.showKey = showKey
+        channels[id].blocks.Push(block)
     end for
     result.airingCount = result.airingCount + page.airings.Count()
     if result.validUntil = 0 or page.validUntil < result.validUntil then result.validUntil = page.validUntil

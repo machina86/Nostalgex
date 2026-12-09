@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-09 (Show TV posters in the web and Roku guides)
+
+**Found.** The shared guide supplied the episode's playback ID but omitted the series ID already in the Plex index. The web and Roku poster chains also tried the episode still when the season and series posters failed.
+
+**Changed.** The shared guide includes the series ID for Plex episodes, so both clients can request the series poster from their signed-in Plex server. Standalone guides try the season poster first and the series poster second. TV artwork stays blank if neither poster is available.
+
+**Half-done.** The fix is on `feature/server-sync`. The Chromium fixtures, server guide fixture and Roku interpreter poster tests passed. Verify poster selection on a live Plex deployment and a physical Roku.
+
 ## 2026-12-07 (Show on-air franchises in the shared web guide settings)
 
 **Found.** The Franchises page looked for a local Plex library even when the web tuner was displaying the server's guide. The package appeared empty despite airing channels.

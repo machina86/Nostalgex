@@ -8565,12 +8565,8 @@
     tag.style.color = String(ch.color || '#fff');
   }
 
-  // The poster, on every server, as on the Apple TV (Chad 2026-11-15: parity on Plex, Jellyfin and Emby): a TV episode's season
-  // poster, then its series', then the episode's own image; a film's own. The first image that loads wins, and every one failing leaves
-  // an empty frame (the space is always reserved, so the text never moves). Plex's URL carries its token as its other image requests do
-  // (an <img> cannot send a header); Jellyfin and Emby images are asked for without one, as on the Apple TV.
-  //   Plex:             /library/metadata/{season}/thumb, then /library/metadata/{show}/thumb, then the item's thumb
-  //   Jellyfin, Emby:   /Items/{SeasonId}/Images/Primary, then {SeriesId}, then {ItemId}, each with ?maxWidth=300
+  // TV uses season and series posters in that order. Films use their own art.
+  // If the available posters fail to load, the frame stays empty and the text stays in place.
   function infoPosterUrls(item) {
     if (!item) return [];
     const source = item.shared ? knownSharedPlexServer(item.serverID) : null;
@@ -8581,16 +8577,18 @@
     const urls = [];
     if (mediaBackend === 'plex') {
       const via = (path) => `${server}/photo/:/transcode?width=300&height=450&minSize=1&upscale=1&url=${encodeURIComponent(path)}&X-Plex-Token=${encodeURIComponent(token)}`;
-      if (episode && item.seasonKey) urls.push(via(`/library/metadata/${item.seasonKey}/thumb`));
-      if (episode && item.showKey) urls.push(via(`/library/metadata/${item.showKey}/thumb`));
-      if (item.thumb) urls.push(via(item.thumb));
+      if (episode) {
+        if (item.seasonKey) urls.push(via(`/library/metadata/${item.seasonKey}/thumb`));
+        if (item.showKey) urls.push(via(`/library/metadata/${item.showKey}/thumb`));
+      } else if (item.thumb) urls.push(via(item.thumb));
       else if (item.shared && /^\d{1,24}$/.test(item.ratingKey)) urls.push(via(`/library/metadata/${item.ratingKey}/thumb`));
     } else {
       // No sign-in in the URL: the Apple TV asks for these images without one, and a token in an image address lands in access logs.
       const primary = (id) => `${server}/Items/${encodeURIComponent(id)}/Images/Primary?maxWidth=300`;
-      if (episode && item.seasonKey) urls.push(primary(item.seasonKey));
-      if (episode && item.showKey) urls.push(primary(item.showKey));
-      if (item.ratingKey) urls.push(primary(item.ratingKey));
+      if (episode) {
+        if (item.seasonKey) urls.push(primary(item.seasonKey));
+        if (item.showKey) urls.push(primary(item.showKey));
+      } else if (item.ratingKey) urls.push(primary(item.ratingKey));
     }
     return urls.filter((u, i) => urls.indexOf(u) === i);
   }

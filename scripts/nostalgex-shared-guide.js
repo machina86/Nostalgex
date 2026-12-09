@@ -45,7 +45,7 @@
       receivedAt = elapsed();
       expiresAt = Math.min(expiresAt, started + ttl * 1000);
       for (const airing of page.airings) {
-        const { channel, startSec, endSec, playback, title, episodeTitle } = airing;
+        const { channel, startSec, endSec, playback, title, episodeTitle, showKey } = airing;
         if (!Number.isSafeInteger(channel?.id) || channel.id <= 0 || !Number.isSafeInteger(channel.number) || channel.number <= 0 ||
             typeof channel.name !== 'string' || typeof title !== 'string' || !['movie', 'episode'].includes(airing.type) ||
             !Number.isSafeInteger(startSec) || !Number.isSafeInteger(endSec) || endSec <= startSec ||
@@ -59,6 +59,8 @@
         const item = { title, shared: true, episodeTitle: typeof episodeTitle === 'string' ? episodeTitle : '',
           type: airing.type, seasonNumber: airing.season, episodeNumber: airing.episode, contentRating: airing.contentRating,
           ratingKey: playback.ratingKey, serverID: playback.providerServerId, startSec, endSec, duration: (endSec - startSec) / 60 };
+        if (item.type === 'episode' && typeof showKey === 'string' && /^\d{1,24}$/.test(showKey) &&
+            showKey !== item.ratingKey) item.showKey = showKey;
         channels.get(channel.id)._manifestBlocks.push({ startSec, endSec, item });
       }
       cursor = page.nextCursor;

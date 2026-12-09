@@ -26,10 +26,13 @@ function authorizedLibraries(verified, device) {
 
 function projectItem(item, playback) {
   if (!playback || (item.type !== 'movie' && item.type !== 'episode')) fail('guide_unavailable');
+  const showKey = playback.providerKind === 'plex' && typeof item.showKey === 'string' &&
+    /^\d{1,24}$/.test(item.showKey) && item.showKey !== playback.ratingKey ? item.showKey : undefined;
   return {
     type: item.type, title: text(item.title, 192), contentRating: text(item.contentRating, 32),
     ...(item.type === 'episode' ? { episodeTitle: text(item.episodeTitle, 128),
-      season: positiveInt(item.season) ? item.season : 0, episode: positiveInt(item.episode) ? item.episode : 0 } : {}),
+      season: positiveInt(item.season) ? item.season : 0, episode: positiveInt(item.episode) ? item.episode : 0,
+      ...(showKey ? { showKey } : {}) } : {}),
     playback,
   };
 }

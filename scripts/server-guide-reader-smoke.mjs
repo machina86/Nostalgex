@@ -33,11 +33,11 @@ const grant = (providerServerId = 'source-one', libraryIds = ['1'], principalId 
 const sources = [grant('source-one', ['1', '2']), grant('source-two')].map(grant => ({
   grant, serverUrl: 'https://fixture.example', allowLanHttp: false,
 }));
-const channel = (id, name, genre) => ({ id, number: id, name, stock: false, enabled: true, minItems: 1, category: 'general',
-  rules: { type: 'movie', genres: { include: [genre] } } });
+const channel = (id, name, genre, type = 'movie') => ({ id, number: id, name, stock: false, enabled: true, minItems: 1, category: 'general',
+  rules: { type, genres: { include: [genre] } } });
 const draft = { providerKind: 'plex', lineup: { catalogVersion: catalog.version, collections: [], enabledFranchiseIds: [],
   schedule: { timezone: 'America/New_York', episodeOrder: 'classic', watershed: true },
-  channels: [channel(70001, 'Shorts', 'Comedy'), channel(70002, 'Features', 'Drama'),
+  channels: [channel(70001, 'Shorts', 'Comedy'), channel(70002, 'Series', 'Drama', 'episode'),
     channel(70003, 'Late Features', 'Thriller')] } };
 const item = (resource, libraryId, title, genre, duration, contentRating = 'PG', ratingKey = '1') => ({
   providerKind: 'plex', providerServerId: resource, libraryId, title, type: 'movie', genres: [genre],
@@ -47,7 +47,8 @@ const items = [
   item('source-one', '1', 'Authorized Short', 'Comedy', 1),
   item('source-one', '2', 'Restricted Short', 'Comedy', 1),
   item('source-two', '1', 'Other Server Short', 'Comedy', 1),
-  item('source-one', '1', 'Authorized Feature', 'Drama', 80, 'PG', '2'),
+  { ...item('source-one', '1', 'Authorized Series', 'Drama', 80, 'PG', '2'), type: 'episode',
+    showKey: '22', episodeTitle: 'Pilot', season: 1, episode: 1 },
   item('source-one', '1', 'Late Feature', 'Thriller', 80, 'R', '3'),
 ];
 const canonical = {
@@ -188,6 +189,9 @@ try {
   const midnight = seconds('2025-11-03T05:00:00Z');
   equal(overnightPage.airings.some(block => block.startSec < midnight && block.endSec > midnight), true);
   equal(overnightPage.airings.every(block => block.endSec - block.startSec === 4800), true);
+  equal(overnightPage.airings.every(({ type, showKey, playback }) =>
+    type === 'episode' && showKey === '22' && playback.ratingKey === '2'), true);
+  equal(page.airings[0].showKey, undefined);
 
   async function duringRead(secret, change, expected) {
     const reached = new Promise(done => { started = done; });
