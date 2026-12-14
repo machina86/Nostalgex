@@ -1,7 +1,11 @@
 package com.muellhaus.nostalgex
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.muellhaus.nostalgex.engine.ChannelConfig
+import com.muellhaus.nostalgex.engine.EpisodeOrder
+import com.muellhaus.nostalgex.engine.FranchiseBuilder
+import com.muellhaus.nostalgex.engine.FranchiseNumbering
 import com.muellhaus.nostalgex.engine.GuideTextSize
 import com.muellhaus.nostalgex.engine.GuideTimeout
 import com.muellhaus.nostalgex.engine.LanguageChoice
@@ -9,17 +13,20 @@ import com.muellhaus.nostalgex.engine.LibrarySection
 import com.muellhaus.nostalgex.engine.MediaBrowserLibrary
 import com.muellhaus.nostalgex.engine.ManifestStore
 import com.muellhaus.nostalgex.engine.StreamQuality
+import com.muellhaus.nostalgex.engine.SyncedPreferences
 import com.muellhaus.nostalgex.mediabrowser.MediaBrowserServer
 import com.muellhaus.nostalgex.engine.LaunchChannelMemory
+import com.muellhaus.nostalgex.engine.OpenOnWeather
 import com.muellhaus.nostalgex.engine.PlaybackDiagnostics
+import com.muellhaus.nostalgex.engine.PlexLocal
 import com.muellhaus.nostalgex.plex.PlexServer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 
 /** The sign-in, the servers and the packages, kept across launches. */
-class Prefs(context: Context) {
-    private val prefs = context.getSharedPreferences("nostalgex", Context.MODE_PRIVATE)
+class Prefs(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("nostalgex", Context.MODE_PRIVATE))
     private val json = Json { ignoreUnknownKeys = true }
 
     /** One id per install, sent as X-Plex-Client-Identifier, as the web tuner's getClientId. */
@@ -31,6 +38,36 @@ class Prefs(context: Context) {
     var plexToken: String?
         get() = prefs.getString("plexToken", null)
         set(value) = prefs.edit().putString("plexToken", value).apply()
+
+    /**
+     * A Plex server signed in to without plex.tv (I-057): the server lets this network in without a sign-in, so [plexToken] is empty and
+     * nothing asks plex.tv for it. Saved with the sign-in, cleared by [signOut] and by any other sign-in.
+     */
+    var plexNoPlexTv: Boolean
+        get() = prefs.getBoolean("plexNoPlexTv", false)
+        set(value) = prefs.edit().putBoolean("plexNoPlexTv", value).apply()
+
+    /** Signed in to Plex, by plex.tv or locally. */
+    val plexSignedIn: Boolean get() = PlexLocal.isSignedIn(plexToken, plexNoPlexTv, servers.size)
+
+    /** A plex.tv sign-in: the account token with the servers chosen. */
+    fun saveAccountSignIn(token: String, chosen: List<PlexServer>) {
+        prefs.edit().putString("plexToken", token).putBoolean("plexNoPlexTv", false).putString("servers", json.encodeToString(chosen)).apply()
+    }
+
+    /** LOCAL SERVER (NO PLEX.TV): one server, an empty token, the flag. */
+    fun saveLocalPlexSignIn(server: PlexServer) {
+        prefs.edit().putString("plexToken", "").putBoolean("plexNoPlexTv", true).putString("servers", json.encodeToString(listOf(server))).apply()
+    }
+
+    /**
+     * #338: true from the moment a sign-in is saved until the viewer has made, or never needed, the library choice. The sign-in is saved before
+     * CHOOSE YOUR LIBRARIES is shown and that screen lives only in memory, so closing the app on it used to relaunch into a scan of every library.
+     * Set when the sign-in reaches the picker step, cleared by CONTINUE, by a sign-in with nothing to choose and by [signOut].
+     */
+    var libraryPickOwed: Boolean
+        get() = prefs.getBoolean("libraryPickOwed", false)
+        set(value) = prefs.edit().putBoolean("libraryPickOwed", value).apply()
 
     /** Each server on, with the address that answered at sign-in. */
     var servers: List<PlexServer>
@@ -102,7 +139,7 @@ class Prefs(context: Context) {
     /**
      * Franchises switched on and off by stable id ("dict:STAR WARS", "tmdb:2806"), under the
      * Apple TV's keys (PreferenceSync). A franchise in neither set takes its default: a stock
-     * classic on, a found franchise on only if the dictionary says so (FranchiseDictionary.isOn).
+     * classic on, a found franchise off (since 1.0.36 no entry in franchises.json is on by default; FranchiseDictionary.isOn).
      */
     var enabledFranchises: Set<String>
         get() = prefs.getStringSet("nostalgex_enabled_franchises", null) ?: emptySet()
@@ -111,6 +148,53 @@ class Prefs(context: Context) {
     var disabledFranchises: Set<String>
         get() = prefs.getStringSet("nostalgex_disabled_franchises", null) ?: emptySet()
         set(value) = prefs.edit().putStringSet("nostalgex_disabled_franchises", value).apply()
+
+    /**
+     * The ids the one-time former-defaults freeze wrote into [enabledFranchises]. A write by the freeze is not the viewer's
+     * choice, so it never switches a short stock classic on (under 12 hours); the viewer's own toggle (or ADD ALL) takes the id out of
+     * here. The Apple TV's key name.
+     */
+    var frozenFranchises: Set<String>
+        get() = prefs.getStringSet(SyncedPreferences.FRANCHISE_FREEZE_ON_KEY, null) ?: emptySet()
+        set(value) = prefs.edit().putStringSet(SyncedPreferences.FRANCHISE_FREEZE_ON_KEY, value).apply()
+
+    /**
+     * Static franchise channel numbers, `key=number` strings (FranchiseNumbering.encode), under the Apple TV's key. Synced
+     * with the rest of the settings; the key's presence, even holding nothing, says today's numbers were frozen.
+     */
+    var franchiseNumbers: Map<String, Int>
+        get() = FranchiseNumbering.decode(prefs.getStringSet(FranchiseNumbering.STORAGE_KEY, null) ?: emptySet())
+        set(value) = prefs.edit().putStringSet(FranchiseNumbering.STORAGE_KEY, FranchiseNumbering.encode(value).toSet()).apply()
+
+    /**
+     * An install from before 1.0.36 that has not frozen its franchise numbers yet: a lineup was chosen once, and no
+     * numbers were ever stored. Until the first build that knows its franchises freezes them, every franchise keeps the
+     * old gate (3+ films), so the 12 hour rule never takes away a channel the viewer already has.
+     */
+    val franchiseNumbersAwaitFreeze: Boolean get() = prefs.contains("enabledBundles") && !hasFranchiseNumbers
+
+    /** Numbers were stored once, even an empty map: a new install writes one at its first build so it never looks like an old one. */
+    val hasFranchiseNumbers: Boolean get() = prefs.contains(FranchiseNumbering.STORAGE_KEY)
+
+    /**
+     * 1.0.36 turned STAR TREK and FAST & FURIOUS off by default (and JASON BOURNE left the stock franchises' defaults).
+     * Once per install, at launch: an install that has chosen a lineup before records the former defaults as switched
+     * on unless the viewer switched them off, so no channel leaves anyone's guide. A new install only sets the flag
+     * and starts with them off. Returns the ids it recorded, empty when nothing changed (FranchiseBuilder.freezeFormerDefaults).
+     */
+    fun migrateFranchiseDefaultsIfNeeded(): Set<String> {
+        if (prefs.getBoolean(SyncedPreferences.FRANCHISE_DEFAULTS_FROZEN_KEY, false)) return emptySet()
+        // The flag, the ONs and the freeze record go in one edit (one write to the file), so a process that dies part way leaves
+        // all of it or none of it: the flag alone would mean the migration never runs again and the three channels are gone.
+        val edit = prefs.edit().putBoolean(SyncedPreferences.FRANCHISE_DEFAULTS_FROZEN_KEY, true)
+        if (!prefs.contains("enabledBundles")) { edit.apply(); return emptySet() }
+        val frozen = FranchiseBuilder.freezeFormerDefaults(enabledFranchises, disabledFranchises)
+        if (frozen == enabledFranchises) { edit.apply(); return emptySet() }
+        edit.putStringSet("nostalgex_enabled_franchises", frozen)
+        edit.putStringSet(SyncedPreferences.FRANCHISE_FREEZE_ON_KEY, frozenFranchises + (frozen - enabledFranchises))
+        edit.apply()
+        return frozen
+    }
 
     /** Server collections switched on, by collection id; every collection starts off. The Apple TV's key. */
     var enabledCollections: Set<String>
@@ -137,7 +221,7 @@ class Prefs(context: Context) {
 
     /**
      * SYNC WITH MY OTHER ANDROID TVS (Settings > SERVERS & ACCOUNTS, the Apple TV's iCloud row): per TV, off by default, and never
-     * itself synced. Off, nothing is mirrored for the backup; on, the 13 settings in SyncedPreferences are (SettingsBackup).
+     * itself synced. Off, nothing is mirrored for the backup; on, the 16 settings in SyncedPreferences are (SettingsBackup).
      */
     var settingsBackup: Boolean
         get() = prefs.getBoolean(SettingsBackup.ENABLED_KEY, false)
@@ -160,6 +244,18 @@ class Prefs(context: Context) {
         prefs.edit().putBoolean("nostalgex_rating_nudge_has_launched", true).apply()
         return !seenBefore
     }
+
+    /**
+     * EPISODE ORDER (Settings > CHANNELS), under the Apple TV's and the web tuner's key. The default, CLASSIC RERUNS, is saved
+     * as no key, as they do.
+     */
+    var episodeOrder: EpisodeOrder
+        get() = EpisodeOrder.fromWire(prefs.getString(EpisodeOrder.STORAGE_KEY, null))
+        set(value) {
+            val editor = prefs.edit()
+            if (value == EpisodeOrder.CLASSIC_RERUNS) editor.remove(EpisodeOrder.STORAGE_KEY) else editor.putString(EpisodeOrder.STORAGE_KEY, value.wire)
+            editor.apply()
+        }
 
     /** WATERSHED (Settings > SCHEDULE), off unless switched on, under the Apple TV's key. */
     var watershed: Boolean
@@ -205,6 +301,13 @@ class Prefs(context: Context) {
         )
         set(value) = prefs.edit().putBoolean(LaunchChannelMemory.ENABLED_KEY, value).apply()
 
+    /** OPEN ON WEATHER's switch (N-100): off unless the viewer turned it on, on this TV only. */
+    var openOnWeather: Boolean
+        get() = OpenOnWeather.isOn(
+            if (prefs.contains(OpenOnWeather.ENABLED_KEY)) prefs.getBoolean(OpenOnWeather.ENABLED_KEY, false) else null,
+        )
+        set(value) = prefs.edit().putBoolean(OpenOnWeather.ENABLED_KEY, value).apply()
+
     var lastWatchedChannel: LaunchChannelMemory.Saved?
         get() = prefs.getString(LaunchChannelMemory.SAVED_KEY, null)?.let { runCatching { json.decodeFromString<LaunchChannelMemory.Saved>(it) }.getOrNull() }
         set(value) = prefs.edit().apply {
@@ -212,7 +315,7 @@ class Prefs(context: Context) {
         }.apply()
 
     // The saved channel belongs to the lineup just left; the switch stays (the Apple TV's disconnect).
-    fun signOut() = prefs.edit().remove("plexToken").remove("servers").remove("mediaBrowser").remove(LaunchChannelMemory.SAVED_KEY)
+    fun signOut() = prefs.edit().remove("plexToken").remove("plexNoPlexTv").remove("libraryPickOwed").remove("servers").remove("mediaBrowser").remove(LaunchChannelMemory.SAVED_KEY)
         .remove("nostalgex_last_load_at").remove("nostalgex_last_library_check_at").remove("nostalgex_library_signature").apply()
 }
 

@@ -338,6 +338,7 @@ sub addLineupRows()
     m.addPage = "weather"
     add({ kind: "header", title: "LOCAL WEATHER", subtitle: "Conditions, forecast and radar for your town, channel 299" }, "channels")
     add({ kind: "weatherPlace" })
+    add({ kind: "openOnWeather" })
     add({ kind: "weatherUnits" })
     add({ kind: "weatherChannel" })
     add({ kind: "info", text: "Weather data from MET Norway (api.met.no), CC BY 4.0, rearranged for display." }, "channels")
@@ -589,6 +590,9 @@ end function
 
 ' A row's switch: the viewer's choice since the last build, else the build's.
 function franchiseOn(f as Object) as Boolean
+    ' On only because the one-time freeze wrote it: the build's reading stands
+    ' (a classic under 12 hours is off) until the viewer toggles it.
+    if m.choices.frozen.DoesExist(f.id) then return f.enabled
     if m.choices.enabled.DoesExist(f.id) then return true
     if m.choices.disabled.DoesExist(f.id) then return false
     return f.enabled
@@ -984,7 +988,8 @@ sub drawRow(page as Object, i as Integer, row as Object, y as Float)
         f = row.franchise
         label = f.name
         detail = f.countLabel
-        if f.channelNumber <> invalid then detail = detail + " · CH " + f.channelNumber.ToStr()
+        ' A classic under 12 hours has no number while it is off: it does not air.
+        if f.channelNumber <> invalid and not (f.short = true and not franchiseOn(f)) then detail = detail + " · CH " + f.channelNumber.ToStr()
         state = "OFF"
         stateColor = m.t2
         if franchiseOn(f) then
@@ -992,8 +997,14 @@ sub drawRow(page as Object, i as Integer, row as Object, y as Float)
             stateColor = m.accent + "FF"
         end if
     else if row.kind = "collectionsToggle" then
+        ' The viewer's own collections sit under the MY COLLECTIONS header, so the
+        ' fold-out says what is in it rather than repeating the name.
         label = NxCollectionCategoryName(row.category)
         detail = NxCollectionCategoryDescription(row.category) + " · " + collectionsOnAir(row.category)
+        if NxToStr(row.category) <> "franchises" then
+            label = NxCollectionCategoryDescription(row.category)
+            detail = collectionsOnAir(row.category)
+        end if
         if m.collectionsChanged then detail = "Changes air when you go back to the guide · " + collectionsOnAir(row.category)
         state = "SHOW"
         if m.collectionsOpen[row.category] = true then state = "HIDE"
@@ -1120,6 +1131,22 @@ sub drawRow(page as Object, i as Integer, row as Object, y as Float)
             detail = "Type a city or a postcode"
         end if
         stateColor = m.accent + "FF"
+    else if row.kind = "openOnWeather" then
+        ' N-100: a launch opens on CH 299 instead of the last channel. Only while the channel is switched on and a
+        ' place is set; otherwise the row says so and does nothing, and the app opens as usual.
+        label = "OPEN ON WEATHER"
+        stateColor = m.t2
+        block = NxWxOpenOnWeatherBlock(NxWxChannelOn(), NxWxReadPlace())
+        detail = NxWxOpenOnWeatherBlockLine(block)
+        if block = "" then
+            state = "OFF"
+            if NxWxOpenOnWeatherOn(NxRegSection("weather")) then
+                state = "ON"
+                stateColor = m.accent + "FF"
+            end if
+        else
+            state = block
+        end if
     else if row.kind = "weatherUnits" then
         label = "WEATHER UNITS"
         detail = "AUTO uses Fahrenheit in the United States and Celsius everywhere else"
@@ -1544,6 +1571,14 @@ sub pressRow()
         render()
     else if row.kind = "weatherPlace" then
         openPlaceKeyboard()
+    else if row.kind = "openOnWeather" then
+        ' Nothing to switch while the channel is off or no place is set: the row says so.
+        if NxWxOpenOnWeatherReady() then
+            reg = NxRegSection("weather")
+            NxWxSaveOpenOnWeather(reg, not NxWxOpenOnWeatherOn(reg))
+            print "settings: open on weather "; NxWxOpenOnWeatherOn(reg)
+            render()
+        end if
     else if row.kind = "weatherUnits" then
         NxWxSaveUnits(NxWxNextUnits(NxWxReadUnits()))
         print "settings: weather units "; NxWxReadUnits()
@@ -1676,6 +1711,7 @@ sub leave(nextAction = "close" as String)
             lists = NxFranchiseChoiceLists(m.choices)
             reg.Write("franchisesOn", FormatJson(lists.enabled))
             reg.Write("franchisesOff", FormatJson(lists.disabled))
+            reg.Write("franchisesFrozen", FormatJson(lists.frozen))
         end if
         reg.Flush()
         if m.collectionsChanged then NxSaveCollectionKeys(m.collectionKeys)

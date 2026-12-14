@@ -6,8 +6,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
 
-/** A channel in the guide: its definition from channels.json and the pool it airs from. */
-class GuideChannel(val def: ChannelConfig.StockChannel, val pool: List<MediaItem>) {
+/**
+ * A channel in the guide: its definition from channels.json and the pool it airs from.
+ * `weather` is CH 299 LOCAL WEATHER (I-016): in no package and with no pool, the app draws it; it plays no programme.
+ */
+class GuideChannel(val def: ChannelConfig.StockChannel, val pool: List<MediaItem>, val weather: Boolean = false) {
     val id get() = def.id
     val number get() = def.number
     val name get() = def.name
@@ -35,9 +38,27 @@ class Lineup(
         val enabledFranchises: Set<String> = emptySet(),
         val disabledFranchises: Set<String> = emptySet(),
         val enabledCollections: Set<String> = emptySet(),
+        /** Ids in [enabledFranchises] that the one-time former-defaults freeze wrote, not the viewer: they never switch a short classic on. */
+        val frozenFranchises: Set<String> = emptySet(),
     )
 
     @Volatile var franchiseChoices = FranchiseChoices()
+
+    /**
+     * The remembered static franchise numbers (FranchiseNumbering, key "f:dict:ROCKY" or "c:<collection id>"). Every
+     * franchise build numbers from them; the new map goes to [onNumberMap] when it changed.
+     */
+    @Volatile var numberMap: Map<String, Int> = emptyMap()
+
+    /**
+     * True until an install from before 1.0.36 has frozen its numbers: every franchise then keeps the old gate (3+
+     * films), so the 12 hour rule never takes away a channel the viewer already has. Cleared by the first franchise
+     * build, which freezes today's numbers.
+     */
+    @Volatile var keepAll = false
+
+    /** Told the franchise number map to remember, when a build changed it or froze it. */
+    @Volatile var onNumberMap: ((Map<String, Int>) -> Unit)? = null
 
     /** The server's collections, read with the library. */
     private var collections: List<ServerCollection> = emptyList()
@@ -49,7 +70,20 @@ class Lineup(
     /** The classics' pools as their rules built them, before what the franchises add. */
     private val rulePools = HashMap<Int, List<MediaItem>>()
 
-    /** Runtime channels: found franchises and server collections, CH 310-499. */
+    /** What the weather channel shows in the guide: its row's channel, the place's name and the line the info panel reads. Null: the switch is off. */
+    class WeatherRow(val channel: GuideChannel, val place: () -> String, val summary: () -> String, val temperature: () -> String = { "" })
+
+    @Volatile private var weatherRow: WeatherRow? = null
+    /** The packages at the last build or switch, so the weather switch can redo the guide on its own. */
+    private var lastBundles: Set<String> = emptySet()
+
+    /** The weather channel in or out of the guide (Settings > WEATHER). It joins only a guide that has other channels. */
+    fun setWeather(row: WeatherRow?) {
+        weatherRow = row
+        channels = select(lastBundles)
+    }
+
+    /** Runtime channels: found franchises and server collections, CH 311-499. */
     private var runtime: List<GuideChannel> = emptyList()
 
     /** The pools built at the last library load: the chosen packages' channels, or every channel if those filled nothing. */
@@ -106,6 +140,7 @@ class Lineup(
             bundles = bundles + extra
         }
         applyFranchises(bundles)
+        lastBundles = bundles
         channels = select(bundles)
         return bundles - enabledBundles
     }
@@ -150,8 +185,15 @@ class Lineup(
             franchiseDefinitions, FRANCHISES_BUNDLE in bundles, c.enabledFranchises, c.disabledFranchises,
             eligible, stock, classicIds, memberships, config.exclusiveRules,
             FranchiseLineup.CollectionInput(collections, Collections.indexLibrary(eligible) { it.serverUrl ?: "" }, staticChannels, c.enabledCollections),
+            numberMap = numberMap, keepAll = keepAll, frozenIDs = c.frozenFranchises,
         )
         franchises = result
+        // The first build after the update freezes today's numbers; later ones remember a new franchise's number.
+        if (keepAll || result.numberMap != numberMap) {
+            numberMap = result.numberMap
+            keepAll = false
+            onNumberMap?.invoke(result.numberMap)
+        }
         for (id in classicIds) pools[id] = (rulePools[id] ?: emptyList()) + (result.stockAdditions[id] ?: emptyList())
         runtime = result.channels.map { ch ->
             GuideChannel(
@@ -182,6 +224,7 @@ class Lineup(
     fun setFranchiseChoices(choices: FranchiseChoices, enabledBundles: Set<String>) {
         franchiseChoices = choices
         applyFranchises(enabledBundles)
+        lastBundles = enabledBundles
         channels = select(enabledBundles)
     }
 
@@ -194,6 +237,7 @@ class Lineup(
         val missing = bundleChannelIds(enabledBundles).filter { !pools.containsKey(it) }.toSet()
         filter(items, config.channels.filter { it.id in missing }, o, pools) { _, _ -> }
         applyFranchises(enabledBundles)
+        lastBundles = enabledBundles
         channels = select(enabledBundles)
     }
 
@@ -232,7 +276,7 @@ class Lineup(
         val franchiseIds = runtime.filter { it.def.category == CollectionCategory.FRANCHISES.wire }.map { it.id }
         val otherIds = runtime.filter { it.def.category != CollectionCategory.FRANCHISES.wire }.map { it.id }
         val bundles = config.bundles.map { b -> if (b.id == FRANCHISES_BUNDLE) b.copy(channelIDs = b.channelIDs + franchiseIds) else b } +
-            listOfNotNull(if (otherIds.isEmpty()) null else ChannelConfig.Bundle(OTHER_COLLECTIONS_BUNDLE, "OTHER COLLECTIONS", otherIds, null))
+            listOfNotNull(if (otherIds.isEmpty()) null else ChannelConfig.Bundle(OTHER_COLLECTIONS_BUNDLE, "MY COLLECTIONS", otherIds, null))
         return bundles.filter { it.id in enabledBundles || it.id == OTHER_COLLECTIONS_BUNDLE }
             .mapNotNull { b -> b.channelIDs.mapNotNull { position[it] }.minOrNull()?.let { at -> Triple(b, channels[at], at) } }
             .sortedBy { it.third }
@@ -281,17 +325,29 @@ class Lineup(
         val packageOn = FRANCHISES_BUNDLE in bundles
         val classicIds = franchiseBundle()?.channelIDs ?: emptyList()
         val switchedOff = franchises?.switchedOffStock ?: emptySet()
+        // So does one this library cannot fill for 12 hours (1.0.36).
+        val shortStock = franchises?.shortStock ?: emptySet()
         val picked = config.channels.filter { it.id in ids && it.id in available }
-            .filter { FranchiseLineup.stockVisible(it.id, packageOn, classicIds, switchedOff) }
+            .filter { FranchiseLineup.stockVisible(it.id, packageOn, classicIds, switchedOff, shortStock) }
             .map { GuideChannel(it, pools.getValue(it.id).filter { item -> item.duration > 0 }) }
         // Found franchises and franchise collections go with the package; other collections air when switched on.
         val dynamic = runtime.filter { it.def.category != CollectionCategory.FRANCHISES.wire || packageOn }
-        val rest = (picked.filter { it.id !in rank } + dynamic).sortedBy { it.number }
+        // LOCAL WEATHER, CH 299, is a guest of whatever else is on: it never makes a guide of its own.
+        val weather = if (picked.isNotEmpty() || dynamic.isNotEmpty()) listOfNotNull(weatherRow?.channel) else emptyList()
+        val rest = (picked.filter { it.id !in rank } + dynamic + weather).sortedBy { it.number }
         return picked.filter { it.id in rank }.sortedBy { rank.getValue(it.id) } + rest
     }
 
     /** Watershed (Settings > SCHEDULE): read at every schedule, tune and next programme. */
     @Volatile var watershed = false
+
+    /**
+     * EPISODE ORDER (I-103, Settings > CHANNELS): the engine packs each day under it. A change takes effect when the
+     * schedules are built again ([rebuildSchedules]): the order is in the day's fingerprint, so today is packed again.
+     */
+    var episodeOrder: EpisodeOrder
+        get() = engine.episodeOrder
+        set(value) { engine.episodeOrder = value }
 
     private fun poolNow(ch: GuideChannel, now: ZonedDateTime) = config.timeFilteredPool(ch.def, ch.pool, now.hour, watershed)
 
@@ -299,7 +355,7 @@ class Lineup(
     fun isWatershedHold(ch: GuideChannel, now: ZonedDateTime = ZonedDateTime.now()) =
         config.isWatershedHold(ch.def, ch.pool, now.hour, watershed)
 
-    private fun lineupNow(now: ZonedDateTime) = channels.map { it.ref to poolNow(it, now) }
+    private fun lineupNow(now: ZonedDateTime) = channels.filter { !it.weather }.map { it.ref to poolNow(it, now) }
 
     /** The instant the engine is being asked about, so the lineup's pools are read at the guide's hour. */
     @Volatile private var askedAt: ZonedDateTime = ZonedDateTime.now()
@@ -318,13 +374,35 @@ class Lineup(
         val nowSec = now.sec()
         val raw = LinkedHashMap<Int, Schedule>()
         for (ch in channels) {
+            if (ch.weather) continue
             val pool = poolNow(ch, now)
             if (pool.isEmpty()) continue
             engine.buildSchedule(ch.ref, pool, nowSec, serverKey)?.let { raw[ch.id] = it }
         }
-        schedules = engine.resolveConflicts(raw)
+        val resolved = engine.resolveConflicts(raw)
+        // LOCAL WEATHER's row: hour-long blocks of the loop, outside the engine's packing (it has no pool and no manifest).
+        val wx = weatherRow?.takeIf { w -> channels.any { it.id == w.channel.id } }
+        schedules = if (wx == null) resolved else resolved + (wx.channel.id to weatherSchedule(wx))
         windowStartSec = Math.floorDiv(now.toEpochSecond(), 1800L) * 1800
         engine.pruneManifests(serverKey, now.toInstant().toEpochMilli())
+    }
+
+    /**
+     * LOCAL WEATHER is an unlimited loop, not a run of programmes: its row is ONE entry that is on now at every time position, with no start
+     * or end that means anything ([Weather.LOOP_START_SEC] to [Weather.LOOP_END_SEC]). The guide draws it as one bar across the whole programme
+     * area, the cursor has no neighbour to step to, there is no UP NEXT, and the info panel shows no progress or times for it. Chad, 2026-11-16.
+     */
+    private fun weatherSchedule(w: WeatherRow): Schedule {
+        val key = "weather-loop"
+        val entry = ScheduleEntry(
+            key,
+            MediaItem(
+                ratingKey = key, title = Weather.CHANNEL_NAME, type = "episode", duration = 60, episodeTitle = w.place().ifEmpty { null },
+                seTag = w.temperature().ifEmpty { null }, summary = w.summary(), librarySource = "weather",
+            ),
+            Weather.LOOP_START_SEC, Weather.LOOP_END_SEC, isNowPlaying = true, isConflict = false,
+        )
+        return Schedule(listOf(entry), entry, null, 0.0, 0L)
     }
 
     /**

@@ -49,6 +49,8 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
       airings.push({ ...airings[0], channel: { id: 100, number: 300, name: 'STAR WARS' } });
       airings.push({ ...airings[0], channel: { id: 71110, number: 310, name: 'Found Franchise',
         bundle: { id: 'franchises', name: 'FRANCHISES' } } });
+      airings.push({ ...airings[0], channel: { id: 71210, number: 400, name: 'Found Collection',
+        bundle: { id: 'other-collections', name: 'OTHER COLLECTIONS' } } });
     }
     return { ...metadata, nextCursor: body.cursor ? null : 'fixture-cursor', airings };
   };
@@ -493,6 +495,11 @@ try {
     return restoreSharedGuide();
   }), true);
   await franchises.page.waitForFunction(revision => sharedTuner.snapshot && sharedTuner.editRevision === revision, franchises.ids.configRevision);
+  equal(await franchises.page.evaluate(() => {
+    const entries = guidePackageEntries();
+    return [entries.find(entry => entry.id === 'franchises')?.ids.includes(71110),
+      entries.find(entry => entry.id === 'collections-custom')?.ids.includes(71210)];
+  }), [true, true]);
   await franchises.page.evaluate(() => showChannelsPage('list'));
   equal(await franchises.page.locator('#channels-list-rows .chan-link-value').allTextContents(),
     ['1 ON', '2 ON AIR', '1 ON', 'NOT SET']);

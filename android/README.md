@@ -25,6 +25,15 @@ invited testers.
   While the guide is up it reads them again every 6 hours, as the Apple TV
   does; on Plex a library whose sections haven't changed is skipped until its
   last scan is a day old.
+- LOCAL WEATHER, CH 299 (I-016): a loop of current conditions, today's forecast, the
+  5-day forecast and radar, drawn by the app, with an original music track. The forecast comes
+  from nostalgex.app/api/weather (MET Norway) only while the channel is on screen; the place is
+  typed in Settings (PLAYBACK & PICTURE, WEATHER) and found in place lists bundled in the app;
+  radar for the US, Canada and Germany. The rules are `engine/Weather.kt`, held to
+  `scripts/weather-golden.json`.
+- The channel list is the root's `channels.json`, refreshed from nostalgex.app at launch and
+  about daily (a copy that is invalid, older than the bundled one or in a newer format is
+  ignored; the last good one is kept), applied at the next guide rebuild.
 - Builds the channels from the root's `channels.json` and
   `channels-memberships.json` (symlinked into `app/src/main/assets/`), with
   the bundle you had on, or the bundles with content if that one fills
@@ -78,11 +87,23 @@ invited testers.
   carries the shows the dictionary puts on it (The Mandalorian on STAR WARS),
   and a server collection that is a franchise already on offer folds away. MY
   COLLECTIONS lists the other collections, saying when one is mostly on another
-  channel already. Found franchises and franchise collections share CH 310-399,
+  channel already. Found franchises and franchise collections share CH 311-399,
   other collections CH 400-499; every collection starts off. Collections are
   Plex's from its movie and TV sections, and a Jellyfin or Emby server's
   BoxSets, read with every library load and rescan. Without enrichment no film
   has a TMDB collection id, so only the dictionary's titles find a franchise.
+- Franchise rules, as on the Apple TV 1.0.36 build: a curated franchise needs
+  2 or more shows, or 1 show plus 1 film, and at least 12 hours (720 minutes,
+  films plus episodes; a missing running time counts as 100 minutes for a film
+  and 22 for an episode). A found franchise keeps its number (stable id to
+  number, saved with the other settings), new ones start at CH 311, and a
+  franchise already on the guide stays when it falls under 12 hours. STAR TREK,
+  FAST & FURIOUS and JASON BOURNE start off on a new install; an install that
+  already had them freezes its current lineup at the first guide build after
+  the update. A stock franchise channel hides when the library is under 12
+  hours. `franchises.json` is fetched live from nostalgex.app like
+  `channels.json` (bundled copy as the fallback), applied at the next guide
+  rebuild.
 - Library selection: after sign-in, a server with more than one library offers
   CHOOSE YOUR LIBRARIES; a library left off (there or later in Settings) is
   never scanned. A Plex music library adds nothing on either app (Plex lists

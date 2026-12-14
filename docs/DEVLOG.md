@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-13 (Integrate upstream guide and sign-in changes into Server Sync)
+
+**Changed.** Merged upstream at `95d8a181` into the Server Sync branch. The web sign-in keeps the provider selection reset and adds the upstream connection help. Roku keeps the local weather launch preference in standalone mode and the existing Server Sync flow on paired devices. The web guide uses published bundle membership for shared franchises and collections, and the scheduler keeps short franchises in an existing shared lineup while using upstream's channel range starting at 311.
+
+**Validation.** Both Docker images built and the disposable Server Mode stack passed 175 checks. The Chromium pairing and guide fixtures passed, as did the Roku pairing recovery, playback, and targeted settings and tuning tests. Live Plex, physical Roku, and tvOS still need verification.
+
 ## 2026-12-13 (Align bundle labels with the web guide rows)
 
 **Found.** The bundle labels sat one status-bar height above the channel rows in the shared guide. The browser fixture measured a 34 px offset on desktop, 24 px at TV width, and 30 px at phone width.
@@ -23,6 +29,104 @@ Commits carry the detail of *what*; this carries the *why*.
 
 **Half-done.** The changes are on `feature/server-sync`. The index, shared guide, Roku interpreter and web tuner fixtures cover the duration mismatch, tune ownership and browser error classification. The reported Plex responses and playback on physical Roku still need verification.
 
+## 2026-12-12 (Apple TV: no "NO CHANNELS FOUND" while the guide is still loading)
+
+**Why.** On an Apple TV 4K (1st gen) every launch showed NO CHANNELS FOUND for about four seconds before the guide came up (Trello N-107). At launch the app reads the sign-in, then reads the saved guide back from disk. That read does not set `isLoading`, so for its whole length the root view saw signed in, not loading, no channels, and drew the empty screen. A sign-in had the same gap: after SIGN IN the app reads the server's libraries before its first load sets `isLoading`.
+
+**Proof, before.** On an Apple TV HD, four launches of the current build timed from screen captures: NO CHANNELS FOUND from about 2 s to 6 s (3.7 s to 22.5 s on the first launch after install), then the guide at 8.5 to 9.4 s (23.4 s first), as the app logged the saved guide restored. On a tvOS simulator copy of a signed-in install with a saved guide, four launches: NO CHANNELS FOUND at 0.47 to 0.81 s, then the guide at 0.61 to 0.96 s. The simulator reads the guide in about half a second, which is why the gap is short there.
+
+**Proof, after (simulator only).** Nine cold launches with a saved guide: the launch splash (logo and three squares) until the guide at 0.63 to 0.80 s, never the empty screen. TRY AGAIN after two unfinished loads: the splash at 0.4 to 0.6 s, then the guide from 0.8 s, never the empty screen. A Jellyfin sign-in to a server whose only library is empty: before the sign-in fix NO CHANNELS FOUND flashed 0.4 s after SIGN IN, then the first-setup screen, then NO CHANNELS FOUND again; after it, the first-setup screen until NO CHANNELS FOUND at 2.8 s, which then stays. That last screen is the right one for an empty library.
+
+**Changed.**
+- `AppState.firstLoadHolds` counts first loads still on their way with nothing on screen: the launch's sign-in read and first load (the saved guide, or the full library load when there is none), TRY AGAIN after two unfinished loads, and the library read and first load after a sign-in or a server or library pick. A count, so a load started inside another cannot end the outer one's wait.
+- `AppState.showsEmptyChannels` is the one rule for the empty screen: no channels and no first load still on its way. Until then the root view shows the same loading splash as during the sign-in read. CONNECTION FAILED and NO CHANNELS FOUND still show once a load has really finished with nothing; their look is unchanged.
+- While a sign-in reads the server's libraries, the loading screen carries the headline FINDING YOUR SERVERS..., so it shows the step rail and START OVER from the first frame. Without a headline it was the bare logo, and a server that stopped answering right after sign-in (60 s per request for Emby and Jellyfin) left no way out. The same headline already covered a relaunch that resumes CHOOSE YOUR LIBRARIES; both now go through one place.
+- A library read abandoned by START OVER checks the library session when its server finally answers. If a newer sign-in has started meanwhile, it does nothing: it no longer clears that sign-in's headline, and no longer shows a picker built from the old server's libraries.
+- Tests `LaunchEmptyChannelsTests`: the empty screen waits for the launch load, and an inner load finishing does not end the outer wait. `PickerOwedTests.testAFreshSignInsServerReadShowsTheStepRailSoSTARTOVERIsThere` and `testAReadAbandonedByStartOverLeavesTheNextSignInAlone`: each failed before its fix and passes with it. Those two classes were run, plus the other classes that drive a sign-in's library read (library selection, hidden libraries, backend switch, snapshot upgrade, Emby ratings).
+
+**Half-done.** Verified on the simulator only; the proof on a real Apple TV is still to do.
+
+**Next.** Ships with the next Apple TV build after a launch check on a real Apple TV. Web tuner, Roku and Android were checked by reading the code for the launch case: each shows its empty screen only after a load has finished. The sign-in case was found after that check and still needs the same read on each.
+
+## 2026-12-11 (blog: refresh plex virtual channels from own movies)
+
+**Why.** The live post at `/blog/plex-virtual-channels-own-movies` still used a generic "Plex Virtual Channels From Your Own Movies" snippet. Chad approved the R2 refresh so the snippet names why Plex Live TV cannot play your own movies, and the body now has the why and fix H2s plus a three route table. Same slug, same URL, same title: a refresh, not a second post.
+
+**Changed.**
+- `content/blog/plex-virtual-channels-own-movies.md` replaced with the approved draft. New seo_title ("Why Plex Live TV Can't Play Your Own Movies") and description. Answer box rewritten. New H2s for why Plex Live TV cannot play your own movies and the fix. New three route table (Plex Live TV, Tunarr or ErsatzTV, Nostalgex). Roku, Android TV open beta and tracked UTMs (`utm_campaign=plex_virtual_channels_refresh`). SCREAM "this month" paragraph removed; seasonal bundles named without dates. FAQ gains the why and fix questions, plus Roku and Fire TV. `date` stays 2026-10-26; `updated: 2026-12-11` so JSON-LD `dateModified` and sitemap lastmod follow. Existing R2 images kept; none added. Copy was not rewritten.
+- `npm run blog:render` set `/blog/plex-virtual-channels-own-movies` lastmod to 2026-12-11 and `/blog` lastmod to 2026-12-11. Block order is unchanged.
+
+**Half-done.** Not opened against the production URL. This PR is open only, waiting for review.
+
+**Next.** Do not merge until the parent OKs this PR.
+
+## 2026-12-10 (Apple TV 1.0.36 prep: the guide's now line, and two franchise freeze gaps)
+
+**Shipped.** On main via PR #366. Not in a store build yet.
+
+**Now line.** On 1.0.35 the blue now line and the header's times sat left of the programme cells, so a show that had just started looked as if it hadn't. Measured on the simulator (demo guide, 1920 pt): the header's paddings sat outside its frames, so it was 68 pt wider than the screen and the whole guide grew to 1988 pt. The rows were centred in that, 31.5 pt to the right. Header ticks ran every 409 pt from 352, cells every 395 pt from 376.5, and the now line was placed from a flat 340 pt column: 38 pt (about 3 minutes) left of the cells. The 4:00 tick was 24.5 pt left of the 4:00 cell edge. The live row's cells sat 2 pt right of the others. Same numbers with and without the package stripe, so the stripe was not the cause.
+- `GuideGridGeometry` is the one place for the columns: stripe slot 31.5, channel column 344 with its accent bar, divider 1, and the two hours fill the rest of the screen. Header, rows and now line all read it. The accent bar comes out of the channel column, so every row's programmes start at 376.5.
+- After, same walk: guide 1920 pt, ticks at 376.5, 762.5, 1148.5, 1534; cells from 376.5; the now line on the cell scale (within 1.6 pt, the line's own refresh). The whole window is on screen now (the last 2.8 minutes used to run off the right edge); a half hour is 386 pt, was 395. Channel names did not move.
+
+**Freeze marks in iCloud (bot review on #363).** The former-defaults freeze marks what it switched on (`franchiseFreezeOnIDs`) so a short stock classic stays off, but only the switches were synced. Reproduced in a test: a second Apple TV took STAR TREK as the viewer's own on and aired a short STAR TREK the first TV kept off. `nostalgex_franchise_freeze_on` is now a synced key and arrives with the switches. The once-per-install flag stays per TV: a TV from before 1.0.36 joining a household whose other TV is new must still run its own freeze.
+
+**Small curated franchise kept by the freeze (bot review on #363).** The first build after the update (`keepAll`) let a curated franchise through on the shows rule, which 1.0.35 did not have (3+ films only). With STAR TREK written down as on by the freeze, one film and one short show got CH 311 and kept it for good. Reproduced in a test. `FranchiseChannelBuilder.keepingOnlyWhatHadAChannel` drops, in that build only, a dynamic franchise under 3 films that is not kept and would not make 12 hours. `build` and the golden file are unchanged.
+
+**Tests.** The two new tests failed on main first (8 failures), then pass. Focused run: PreferenceSync (both classes), FranchiseNumbering, FranchiseSettings, FranchiseGolden, FranchiseChannel, GuideStripes, GuideGridGeometry: 147, 0 failures.
+
+**Half-done.** The web, Roku and Android ports are in the same PR. No device run; the guide change is layout only.
+
+## 2026-12-10 (web tuner and Docker: the franchise freeze's first build keeps only what had a channel)
+
+**Shipped.** On main via PR #366, so the hosted tuner has it. Docker gets it with its next tag.
+
+**Why.** Port of the Apple TV 1.0.36 fix for a bot review finding on #363. The first build after the update (`keepAll`) keeps every franchise on the gate it was built under, but `build` used the shows rule, which 1.0.35 did not have (3+ films only). The one-time freeze writes STAR TREK down as on, so one Star Trek film and four Picard episodes (5 hours) got CH 311, and the number kept it for good. Reproduced first: `scripts/nostalgex-franchise-lineup-smoke.mjs` got `[311]` and `f:dict:STAR TREK` in the number map where it expected none.
+
+**Changed.**
+- `scripts/nostalgex-franchise-builder.js`: `keepingOnlyWhatHadAChannel(groupings, { definitions, keepAll, kept })`, the Swift function of the same name. In the `keepAll` build only, it drops a dynamic grouping under 3 films that is not kept and would not make 12 hours. `build` and `scripts/franchise-golden.json` are unchanged.
+- `scripts/nostalgex-franchise-lineup.js`: `build` runs it on the builder's answer. `plex-tuner.html` already goes through it, so the page is unchanged.
+- The smoke file has four new checks: the small franchise gets no number on the first build, it stays off afterwards, three short films are still kept (they had a channel), and a franchise that reaches 12 hours is still built.
+
+**Synced freeze marks.** Nothing to change. The hosted tuner keeps every franchise setting in the browser (localStorage, no account, no cloud). The Docker tuner's shared lineup file already carries `nostalgex_frozen_franchise_choices` (the marks) with the switches. Unlike the Apple TV it shares `nostalgex_franchise_defaults_frozen` too, since one container holds one lineup.
+
+**Half-done.** Nothing for this fix: the Roku and Android ports are in the same PR.
+
+## 2026-12-10 (Roku 1.0.17 candidate: the first build keeps only what had a channel)
+
+**Shipped.** On main via PR #366. Not in a Roku store build yet.
+
+**Port of Apple TV 1.0.36 `c0f7af36` (bot review on #363).** The first build after the update (`keepAll`) let a small curated franchise through on the shows rule, which 1.0.35 did not have (3+ films only). The one-time freeze writes STAR TREK down as on, so one film and four Picard episodes got a number and the number kept it for good. Reproduced first: `tests/FranchiseGuideTests.brs` "small found" failed 3 checks on main (got CH 311 and a saved number). `NxFranchiseKeepingOnlyWhatHadAChannel` (`source/franchise/FranchiseBuilder.brs`) drops, in that build only, a dynamic grouping under 3 films that is not kept and would not make 12 hours; `NxFranchiseStep` applies it after `NxFranchiseBuild`, whose `keepAll` the golden file pins with the shows rule, so the vectors are unchanged. Controls in the same test: three films keep their channel, and a franchise the viewer already holds a number for is kept.
+
+**Freeze marks sync.** Not applicable: the Roku has no preference sync of any kind (the franchise choices and the freeze's `frozen` list live in this TV's registry only). Nothing changed.
+
+## 2026-12-10 (Android release 18 candidate: release 17's crashes, and the franchise freeze port)
+
+**Shipped.** The fixes below are on main via PR #366. Not in a Play build yet.
+
+**Release 17 in Play vitals (28 days, one tester each, Android 14).** Read from the console, read only.
+- **ANR, `DailyManifest.packLineupDay`, Chromecast with Google TV.** The main thread was in `DailyManifest.setEpisodeOrder` (Settings > CHANNELS > EPISODE ORDER, the key handler) waiting for the engine's lock; a worker held it in `packLineupDay`, started by the viewer's earlier press (`AppModel.cycleEpisodeOrder` > `rebuildSchedules`). The setter was `@Synchronized`, so a press during a pack blocked the UI thread. Fixed: the order is a volatile field, and the lineup memo's key carries it, so a memo made under the old order is not reused. Test first (`EpisodeOrderLockTest`): a pack held open, the setter waited past 2 s on main; it returns at once now. Not reproduced on a Chromecast; a pack of 65 channels takes 0.04 to 0.3 s on the Mac, and the trace shows more than 5 s there. Still open: any other main-thread call into the engine (`Lineup.tune`, `next`) can wait the same way while a rebuild runs.
+- **SIGSEGV in `/vendor/lib/egl/libGLES.so` (`rtk_video_decompress_plane`), Sony BRAVIA VU3 4K.** Realtek's GL driver, on the RenderThread, called from `eglCreateImageKHR` by hwui while it imports a video buffer for a TextureView (`DeferredLayerUpdater::apply`). Our code is not on the stack. The tuner's 4:3 box is a TextureView (`player_texture.xml`; full screen is a SurfaceView). Not changed: no Sony to prove a SurfaceView swap on, and a SurfaceView ignores the box's clip.
+- **OutOfMemoryError, `StateFlowSlot.awaitPending`, same Sony.** The main thread's own small allocation failed, so the heap was full when Compose ran; the trace does not say what filled it. Not changed. Engine heap measured on the JVM with a synthetic library: 22 MiB of items and 35 MiB with the lineup built at 11,800 titles, 60 MiB at 20,000 (a measure of the engine's share, not the app's).
+
+**Franchise freeze (ports Apple TV c0f7af36).** `FranchiseBuilder.keepingOnlyWhatHadAChannel`: in the first build after the update (`keepAll`), a dynamic franchise under 3 films that is not kept and would not make 12 hours is dropped, so the former-defaults freeze no longer gives one Star Trek film and four Picard episodes CH 311 for good. Test first (`FranchiseFirstBuildKeepsOnlyWhatHadAChannelTest`, failed on main), with the control: three films keep their channel. `build()` and the golden files are unchanged. The other half of that commit (the freeze marks in iCloud sync) needs no Android change: Android has no live sync between TVs, and `nostalgex_franchise_freeze_on` is already one of the 16 keys the Auto Backup mirror carries (`SyncedPreferences`, 5b786102).
+
+**R8.** Play warns obfuscation is at 0% (fix by Feb 2027). A scratch build with `isMinifyEnabled` and `isShrinkResources` on and no project rules finished clean (no missing-rules report, release APK 10.3 MB). Not enabled: it needs a device walk of a minified build first.
+
+**Tests.** Engine 722, app 55, 0 failures; `lintRelease` and `assembleDebug` pass.
+
+## 2026-12-10 (blog: gifts for Plex users)
+
+**Why.** Today's post: gifts for someone who already keeps a Plex, Jellyfin or Emby library. Pair a Roku stick or an Apple TV with the free Nostalgex app, or give a Plex Pass. The copy was already approved (`draft: false`, date 2026-12-10); this session only put the file in `content/blog`. Build code is unchanged. `content/roku.json` is unchanged.
+
+**Changed.**
+- `content/blog/gifts-for-plex-users.md`: added exactly as approved. Copy was not rewritten.
+- `scripts/media-sizes.json`: header.webp and guide.webp listed at 1920x1080, cover.jpg at 1200x630, so `blog:render` can stamp width and height. All three are on R2, return 200 and measure as listed. Images stay on R2; none committed.
+- `npm run blog:render` wrote twenty live posts into `public/sitemap.xml`, including `/blog/gifts-for-plex-users` with lastmod 2026-12-10. `/blog` lastmod is 2026-12-10.
+
+**Screenshots.** Taken from the Apple TV simulator on 1.0.35 with a real Plex library. header.webp and cover.jpg are CH 190 HOLIDAZE in the TIS THE SEASON bundle (the cover is trimmed at the bottom to 1200x630), guide.webp is CH 4 SAT MORNING CARTOONS. The optional Roku and Apple TV side by side was dropped: the Roku screenshot tool does not capture the video window.
+
+**Next.** Nothing open.
+
 ## 2026-12-09 (Show TV posters in the web and Roku guides)
 
 **Found.** The shared guide supplied the episode's playback ID but omitted the series ID already in the Plex index. The web and Roku poster chains also tried the episode still when the season and series posters failed.
@@ -30,6 +134,181 @@ Commits carry the detail of *what*; this carries the *why*.
 **Changed.** The shared guide includes the series ID for Plex episodes, so both clients can request the series poster from their signed-in Plex server. Standalone guides try the season poster first and the series poster second. TV artwork stays blank if neither poster is available.
 
 **Half-done.** The fix is on `feature/server-sync`. The Chromium fixtures, server guide fixture and Roku interpreter poster tests passed. Verify poster selection on a live Plex deployment and a physical Roku.
+
+## 2026-12-09 (Android: the franchise migration survives a crash and a restored backup)
+
+**Why.** Two review findings on #361, both read from the code, neither in a shipped build. Each was reproduced with a unit test that fails on the code before this change.
+
+**Changed.**
+- The update's one-time freeze (STAR TREK, FAST & FURIOUS and JASON BOURNE kept on for an install that had a lineup) wrote its done-flag, then the ONs, then the freeze record, as three separate writes. A process killed after the first left an install that never migrated again and lost the three channels. It is one edit now, so a crash leaves all of it or none of it (`Prefs.migrateFranchiseDefaultsIfNeeded`).
+- A TV restoring a backup got the lineup but not the done-flag, so the migration took it for an old install and switched the three on, even where they were off on the TV that was backed up. It also lost the freeze record, so a franchise under 12 hours would have aired on the freeze's say. The flag and the record are now two more synced settings, 16 in all (the Apple TV's 14 that Android has, plus these two). A backup made after the update carries the flag, so the restored TV leaves the choices exactly as backed up. A backup made before it has no flag, so the restored TV migrates as for an existing install. `hasFranchiseNumbers` was not used: a backup taken after the update but before the first full guide build has no numbers yet, and would have been taken for an old one.
+
+**Not changed.** The Apple TV keeps neither key in its iCloud list. From the code, a second Apple TV that adopts the household's lineup from iCloud before its first launch on 1.0.36 looks open to the same case; not reproduced and not touched. `FranchiseNumbering.assign` can give one number to two channels only if the stored map already holds two keys on one number (an off key sharing a number with an on key, then a full block). Run against 3,000 random sequences of 25 builds each, with the map fed back through its stored form, it never wrote a duplicate; nothing on Android writes that map except `assign`.
+
+**Tests.** New: `SettingsBackupFranchiseTest` (a backup from a new install, from an updated existing install, with a viewer's own OFF, from before the update), a process death at every write in `FranchiseFreezePrefsTest`, the two keys in `SyncedPreferencesTest`, and a restored freeze record in `FranchiseShortStockTest`.
+
+**Half-done.** On branch `android/franchise-migration-fixes`, off `integrate/franchises-1.0.36` (#363), not pushed. Not run on a TV; the unit tests use the real `Prefs` and `SettingsBackup` over in-memory preferences.
+
+**Credit.** The Android app began as owenvoke's port (#151).
+
+## 2026-12-09 (Roku: the franchise number freeze waits for the TMDB rows)
+
+**Why.** Bugbot on PR #360 (High): an install updated from before the franchise change, with an empty cachefs:, builds the guide once before the relay has fetched the TMDB collection rows. That first build froze the franchise numbers (and ended the wait), so the rebuild after the rows ran without `keepAll`, and a short found franchise known only through TMDB (JAMES BOND, ROCKY, X-MEN) failed the 12 hour gate and left a guide it was on in. That breaks the rule that the update never takes away a found-franchise channel the viewer already had on. The web tuner (`franchisesResolved`) and the Apple TV (`foundFranchisesResolved`) already freeze only from a build that has its franchises resolved.
+
+**Reproduced first.** `FranchiseGuideTests` runs the franchise step, the numbering and the freeze decision over a library of FAST & FURIOUS (long), JOHN WICK (short, from the titles) and three short Bond films, in two builds: before the rows, then with them. On the old code the first build froze (`freeze` where `wait` is wanted), the map held no JAMES BOND, and the second build listed `FAST & FURIOUS 311,JOHN WICK 312` and lost JAMES BOND, and so did every step that follows from it (8 of the 11 new checks failed; a ninth was a wrong expectation of mine about the A to Z order of a first numbering, corrected). They pass now.
+
+**Changed.**
+- `NxFranchiseNumbersAction` (FranchiseChoices.brs) is the freeze decision `buildGuide` made inline, with a fourth answer, "wait": an install awaiting its freeze, a build that has its franchises, but not its enrichment. A waiting build keeps every franchise it finds (`keepAll` stays on) and freezes nothing.
+- `LibraryTask` says whether a build has its rows: `NxEnrichHasTMDBWork` (the caches left TMDB ids for the relay to answer) before the remote step, and `NxEnrichTMDBAnswered` (no relay request failed or was refused; a 404 is an answer) after it. A package switch in the same session reads the same flag, so it cannot freeze either.
+- The first build, shown before the relay is asked, waits when TMDB rows are owed. After the remote step the guide is rebuilt when it added rows, or when the first build was waiting and every request was answered (the rows it lacked are then known to be none). The freeze happens in that build.
+- Nothing to ask (caches complete, enrichment off, no relay configured, only OMDb gates left): `NxEnrichHasTMDBWork` is false, one build, it freezes at once. The double build removed in e33856e9 stays removed.
+- Relay down, offline or refused: the session keeps its channels, the freeze is not taken, and the next load that gets its rows (or finds nothing left to ask) takes it. A library whose TMDB rows never arrive never freezes; it keeps the old 3-film gate for found franchises, which only keeps channels.
+- A Boolean kept in a component's `m` comes back boxed (`roBoolean`) on a TV, which the off-device interpreter does not do. The flag is read through `NxTruthy`. The first stick run read it with `type(...) = "Boolean"` and froze anyway, which is how that showed.
+
+**Not changed.** The goldens, the stock franchise rules, `franchisesFrozen` and its migration.
+
+**Tested.** Off-device: franchise, franchise-guide (110), collections, franchise-lineup, live-channels, settings-channels, enrichment (273), and the include, uninit, test-list, dupkey, observer and guard checks. Stick (Streaming Stick Plus, own data space, fake Jellyfin; main installed first with JOHN WICK, three short films, switched on at CH 310, then this branch over it): with the relay unreachable the load prints "the franchise numbers await their freeze; this build has its TMDB rows: false, so wait", nothing is frozen, JOHN WICK still airs (CH 311, the known one-time shift). Reinstalled with the real relay and shared cache: the next load reads the three Bond rows from the shared cache, builds once, prints "true, so freeze" and "froze 1 franchise numbers", and JAMES BOND is found. Not run on the stick: the rows arriving from the relay in the middle of a load (the shared cache already held them; the Roku enrichment layer sends only HTTPS, so a local fake relay is not possible). That order is covered by the unit test and the code path only. `scripts/sca.sh` not run (needs Java).
+
+**State.** Committed on `roku/franchise-freeze-after-enrichment`, off `integrate/franchises-1.0.36` (ea75f2f). Not pushed.
+
+## 2026-12-09 (franchises: all four apps on main together)
+
+**Why.** Chad: "i think it makes sense to merge all of this". The apps share the franchise golden files, so each branch on its own turned the other apps' CI red. They land as one merge: Apple TV (`appletv/1.0.36-next`), web (#359), Roku (#360) and Android (#361).
+
+**Not in it.** The channels.json v51 commit (stock STAR TREK, JAMES BOND, FAST & FURIOUS, TRANSFORMERS, ROCKY). channels.json stays at v50 until every app has shipped these rules, because the live apps read it.
+
+**Fixed on the web on the way (the PR's bot review).**
+- A new browser stores an empty number map at once. Before, its second load took it for a browser from before 1.0.36 and skipped the 12 hour rule.
+- The build that freezes the old numbers is followed by a normal one. Before, Settings kept rows for short franchises that were off, and they vanished when clicked.
+- Docker shares `nostalgex_frozen_franchise_choices` between browsers. Before, a second browser took the update's own ONs for the viewer's.
+
+**Also in it.** The Roku freeze that could run before the TMDB data, and the Android migration and backup fixes (they have their own entries).
+
+**Tests brought in line.** The Android vector test passes on the generator's `keepAll`, and two Apple TV tests (`BundleJumpOrderTests`, `EmbyDolbyVisionChannelTests`) had franchises under 12 hours in their made-up libraries.
+
+**State.** The hosted web tuner has this when main deploys. Apple TV, Roku, Android and the Docker image get it with their next releases.
+
+## 2026-12-09 (blog: refresh Tunarr vs ErsatzTV)
+
+**Why.** Chad approved the Dec 7 refresh draft (R1) on Dec 7 2026. Same slug, same URL. The post is retitled to "Tunarr vs ErsatzTV vs Nostalgex: Which One for Apple TV?" so the comparison includes Nostalgex, and the facts were rechecked December 7, 2026.
+
+**Changed.**
+- `content/blog/tunarr-ersatztv-alternative-apple-tv.md` replaced with the approved draft. New title, seo_title and description. Answer box rewritten as a three way answer. Old two column table is now a three way table (Tunarr, ErsatzTV, Nostalgex). Three "Pick X if" paragraphs. New FAQ. ErsatzTV described as actively released (Legacy v26.15.0, December 5, 2026). `date` stays 2026-10-13; `updated: 2026-12-09`. Existing R2 images kept; none added.
+- `npm run blog:render` set `/blog/tunarr-ersatztv-alternative-apple-tv` lastmod to 2026-12-09 and `/blog` lastmod to 2026-12-09. The channels sitemap block moved above the blog block, which is how the script re-inserts it.
+
+**Half-done.** Not opened against the production URL. This PR is open only, waiting for Chad's OK.
+
+**Next.** Do not merge until Chad OKs this PR.
+
+## 2026-12-09 (Apple TV: a short stock franchise in Settings, branch only)
+
+**Why.** tydude001 found on Roku that a stock franchise the 12 hour rule keeps off the guide still read ON in Settings. All four apps did it. Chad, 2026-12-09: "these titles can be in the list - they just get toggled off by default" and "fix these".
+
+**Changed (branch `appletv/1.0.36-next`, under the v51 commit).**
+- A stock franchise (ids 100-111) whose pool in this library runs under 12 hours stays in the franchise list, switched off by default. Its line is the usual count plus " · under 12 hours" ("2 movies · under 12 hours", "3 movies, 1 show · under 12 hours"), with no CH number while it is off; switched on, it shows the number it airs at.
+- The 12 hour rule is now the default, not a block: a viewer who switches a short one on (or presses ADD ALL) gets it at its usual stock number. Only a stored choice counts as on; no stored choice reads off while the pool is short. The one-time former-defaults freeze (STAR TREK, FAST & FURIOUS, JASON BOURNE) does not count: the ids it wrote are kept in `nostalgex_franchise_freeze_on` on this TV, and a short classic among them stays off until the viewer switches it. A classic under its 3 film minimum is not in the lineup and lists as before.
+- Stock numbers, found-franchise numbering from CH 311 and the existing-install freeze are unchanged. The shared goldens did not change.
+
+**Tested.** `FranchiseSettingsTests` (three new tests: listed off, switched on airs with its number, switched off again, default back on at 12 hours, ADD ALL, the freeze never turns a short classic on) and the franchise goldens. One simulator screenshot of the row in the franchise fixture.
+
+**Next.** The same change on Roku (#360), web (#359) and Android (#361), from the same spec.
+
+## 2026-12-08 (Roku: the Apple TV franchise rules, sticky numbers, 12 hour gate)
+
+**Why.** Apple TV 1.0.36 changed the franchise engine (branch `appletv/1.0.36-next`) and Roku has to catch up (Chad, 2026-10-21: Roku follows the Apple TV). The engine change and its Roku port ship together, or the `roku` CI job goes red on the shared golden files.
+
+**Changed (branch `roku/franchise-12h-sticky`).** A port of Apple TV 287dc27a, 95790feb, 1059455a, e4450edd, cbe792ee and e08430f1, with the shared engine, `franchises.json` (36 definitions, 17 new) and the two golden files from e1a4f910. Not channels.json v51 (2891d5f0 and 9abd3efb); that is its own change.
+- A curated franchise qualifies with 2 or more shows, or 1 show and 1 film. A found franchise needs 12 hours of films and episodes (missing runtime counts as 100 minutes a film, 22 an episode); one already kept stays under 12 hours.
+- Numbers are sticky (`franchiseNumbers` in the "guide" registry section): found franchises start at CH 311, a channel keeps its number when another comes or goes, a new one takes the next free number. ROCKY stock is CH 310.
+- Off by default: a new install starts with every franchise off. An install from before writes its former defaults (STAR TREK, FAST & FURIOUS, JASON BOURNE) down once and freezes its current numbers at the first build that has its franchises (`franchiseAwait`, `franchiseMigrated`). The existing-install signal is the registry's `librarySaved` flag, read before the build writes it. The migration now runs at the top of the build, before `m.builtChoices` is recorded, so the first load after an update builds once, not twice.
+- Short stock franchise (the pool is under 12 hours in this library; Chad, 2026-12-09: a channel that loops 3 movies is too repeatable). It stays in the Settings list and starts OFF; the subtitle reads "<count label> · under 12 hours" ("3 movies, 1 show · under 12 hours" for a mixed pool); no CH number shows while it is OFF and the usual stock number shows once the viewer switches it ON. It airs at its stock number only when switched on explicitly. A stock classic that is under its minimum item count (not kept) reads as it did before. The one-time freeze must not turn a short classic on: the ids the freeze wrote are recorded (`franchisesFrozen`, as the Apple TV's `frozen`), a short classic whose ON came only from the freeze stays off, and any viewer toggle clears the record. A long frozen STAR TREK stays on after the update (FranchiseGuideTests).
+- Stock franchise channels with an empty pool stay out of the guide; a stock fold applies only while the stock id is in the lineup.
+- Live `franchises.json`: Roku already fetches `channels.json` live (LiveChannelsTask), so `franchises.json` rides the same task (own ETag, own saved copy `nostalgex-franchises.json`, bundled version as the floor, the build key carries its version).
+- e08430f1 (franchises catch up when enrichment lands after the franchise pass) needs no code on Roku: Roku saves no franchise answer. Every build runs the franchise step over the enrichment it holds, and the load builds again when the remote enrichment step adds rows. A test holds the part that can go wrong, the sticky number: JAMES BOND appears at CH 313 with FAST & FURIOUS 311 and JOHN WICK 312 unmoved (FranchiseGuideTests).
+
+**Known shift.** The old Roku block started at CH 310 and the numbers were A to Z each build. An install's first build after this freezes the numbers from 311, so every found franchise moves up by one, once. Apple TV does the same.
+
+**Tested.** `roku/tests/run.sh` (JS smokes, golden vectors regenerated from the JS engine, every suite). Stick (Streaming Stick Plus, own data space, a throwaway fake Jellyfin with 14 films): a new install lists JOHN WICK found and off, switched on it is CH 311; a second launch adds BACK TO THE FUTURE (sorts first), it comes in off, and once on it is CH 312 with JOHN WICK still 311. Stock channels with nothing in the library stay out of the guide. Update path on the stick (main build 8deb42ca installed first, then this branch over it, same data space, fake library with STAR WARS and JASON BOURNE at 3 films each): on main both air (CH 300, CH 306); after the update both are gone from the guide and listed in Settings as "3 movies · under 12 hours", OFF, no CH number; switching STAR WARS ON shows CH 300 and it airs at CH 300 (kept after a relaunch). Not run on the stick: the live franchises.json fetch, ROCKY at CH 310, a console capture of the first load after an update (the one-build order is held by the code order and the tests).
+
+**State.** On the branch, not merged. No manifest bump (1.0.16 build 16 is the store build); the next release picks it up.
+
+## 2026-12-08 (Android: franchise rules, sticky numbers, 12 hour gate; branch `android/franchise-12h-sticky`)
+
+**Why.** The Apple TV 1.0.36 build changed how franchise channels are chosen and numbered (287dc27a, 95790feb, 1059455a, e4450edd, cbe792ee, with the golden files and DEVLOG at e1a4f910). Android's engine reads the same `franchises.json` and golden files, so it had to follow. Chad approved the port on 2026-12-08. Owen Voke's original port (PR #151) is the base this builds on.
+
+**Changed.** `FranchiseBuilder.kt` gets the shows rule (2 or more shows, or 1 show plus 1 film) and the 720 minute gate (films plus episodes; a missing running time counts as 100 for a film, 22 for an episode). A channel already kept stays even under 12 hours, and everything counts as kept until the first build after the update freezes it. `FranchiseNumbering.kt` (new) is the sticky number map, stable id to number, ported from `assignStickyNumbers`; found franchises start at CH 311 (`Collections.kt`), and the map is saved and restored with the other settings (14 synced keys now). `FranchiseLineup.kt` and `Lineup.kt`: stock folds apply only while the stock id is in the lineup, and a stock franchise channel hides when the library is under 12 hours. `Prefs.kt`: STAR TREK, FAST & FURIOUS and JASON BOURNE start off on a new install; an install that already had them freezes its current state. `LiveFranchises.kt` (new) fetches `franchises.json` live like `channels.json` (ETag, validated, bundled copy as the fallback) and applies it at the next guide rebuild. The 17 new entries come in with the shared `franchises.json`. `channels.json` v51 (2891d5f0) is not in this branch; it goes live after the port is public.
+
+**State.** Engine and app unit tests read `scripts/franchise-golden.json` and `scripts/franchise-lineup-golden.json` at e1a4f910. Branch not merged. Not run on the Google TV; the emulator is the only check.
+
+**Enrichment that lands after the franchise pass (Apple TV e08430f1).** Ported as behaviour, not as code. The Apple TV had to save how many collection rows its found franchises were built with, because it restores found franchises from the library snapshot. Android keeps no found franchises on disk: every `buildLineup` runs the builder over the enriched items, and the background refresh rebuilds whenever the enriched items differ from the guide's (`LibraryRefresh`, "enrichment changed"). So a collection-only franchise (JAMES BOND, ROCKY, X-MEN) appears at the next rebuild after its rows land, takes the next free number and nothing on the guide moves (the sticky map). `LineupTest.aFranchiseFoundByLateEnrichmentTakesTheNextFreeNumberAndNothingMoves` pins that, with the late franchise's name sorting before the one already on.
+
+**Open.** Android freezes at the first guide build after the update, Apple TV waits for the found-franchise pass. The iCloud style merge of number maps is not wired on Android (the map rides Auto Backup with the other settings).
+
+## 2026-12-08 (Roku: the "can't reach your server" screen, review fixes)
+
+**Why.** The Apple TV's ConnectHelp screen (what failed, numbered steps, TRY AGAIN, BACK) was ported to the Roku on branch `roku/unreachable-help` (PR #355). A review found the port crashed and BACK did the wrong thing in four places.
+
+**Changed.**
+- `MainScene.xml` now includes `SignInFlow.brs` and `MediaBrowserApi.brs`. `MainScene.brs` called `NxConnectHelpMark` without them, which stops the app with runtime error &he0 on a link-code sign-in that finds no server, at a launch with an unreachable saved server, and after TRY AGAIN on the email and password sign-in. It is also what turned the Roku CI job red.
+- BACK read the sign-in's mark with `type(...) = "Boolean"`. After the problem goes through the `help` node field the value comes back as `roBoolean`, so BACK always signed out, saved sign-in included. It reads `NxSignInIsBool` now.
+- TRY AGAIN with plex.tv still down left the screen for CONNECT TO PLEX. `PlexSignInTask` has an `afterHelp` field, set by TRY AGAIN, and a plex.tv that doesn't answer then reports the plex.tv case, so the screen stays. A plain launch keeps its one error line.
+- A password sign-in counted as saved after one TRY AGAIN, so BACK on NO PLEX SERVER kept the account. TRY AGAIN on the screen ConnectView put up itself now keeps the sign-in fresh.
+- The cold-boot seed's `ready` no longer clears the fresh mark (found by the PR's bot review): TRY AGAIN on a library load shows the seed first, and BACK on the next failure signed out nothing.
+- The library load counts only the servers switched on (`NxServersTried`), as the Apple TV counts the servers it probed. A switched-off own server no longer makes the screen talk about the viewer's server.
+
+**Corrected.** The third commit's message says a server asleep after a TV restart shows this screen. It does not: a server that has been reached before is not probed again, and the viewer gets "Couldn't read the library on ..." instead. The screen comes up for a saved sign-in whose server was never reached, or whose plex.tv server list didn't load. The code comment and the PR text say so now; the pushed commit is as it was.
+
+**Tested.** `SignInFlowTests` gained cases for a boxed `roBoolean` mark (made by hand, since the interpreter doesn't box), the same through a node field, and the tried-server counts. The interpreter passes a plain Boolean through a node field, so the boxed cases are what catch the bug off a TV: on the old BACK code the boxed-false case fails ("signOut", wanted "leave"), on the new one the suite passes.
+
+**State.** On a Streaming Stick Plus (a sideload in its own data space, signed in from a seed whose server has no address, so the load ends on the screen): the app runs through to CAN'T REACH PLEX.TV with no runtime error, BACK prints "keeping the saved sign-in" and shows the old failed-launch screen, and a relaunch comes back to the same screen, not to CONNECT YOUR SERVER. That run is the library-load path with a saved sign-in. The password sign-in's TRY AGAIN, the fresh BACK that signs out, and the switched-off server count are covered by the unit cases only, not run on a TV.
+
+## 2026-12-08 (Web tuner and Docker: the guide stripe beside the collections is named)
+
+**Why.** The Apple TV names the stripe beside CH 400-499 MY COLLECTIONS and CH 310-399 FRANCHISES (branch `appletv/collections-stripe-label`). The web guide drew a plain, unnamed stripe for both.
+
+**Proved first, on origin/main (headless, the franchise smoke's lineup).** CH 400 TOM HANKS sat in no package, and so did the franchise collections CH 310 ALIEN SAGA and CH 314 VOYAGER MIX: `guidePackageEntries` added only the found franchises to FRANCHISES, so the server's franchise collections broke the stripe into unnamed pieces (300-301 FRANCHISES, 310 plain, 311-313 FRANCHISES, 314 and 400 plain). The package list had no MY COLLECTIONS row.
+
+**Changed (branch `web/my-collections-stripe`, not pushed).** `guidePackageEntries` in `plex-tuner.html`: FRANCHISES now also takes the franchise collections (every runtime channel with category franchises), and a MY COLLECTIONS entry takes the viewer's own collections (category custom, CH 400-499). It is a guide entry only; the CHANNELS & BUNDLES rows and the stored bundle ids are unchanged. The Apple TV's second fix, keeping the collection packages during a refresh, has no web counterpart: the web builds its guide entries from the live channels each time.
+
+**Tests.** A new "the guide's stripes" section in `scripts/franchise-channels-browser-smoke.mjs` (`ONLY=stripes` runs just it); it failed 5 checks before the change and passes after, with the full smoke at 61 checks.
+
+**Not changed.** A package of one row (CH 400 alone here) is too short to show its rotated name; the stripe is named and coloured, the label is clipped. The jump list names it.
+
+## 2026-12-08 (Web tuner and Docker: the can't reach your server screen)
+
+**Why.** `no_reachable_server` is the top connect failure on the Apple TV app, and the web tuner showed the same cases as one amber line on the start screen ("couldn't reach your Plex server ... then try again") with no steps and no way to look again without a new code. The Apple TV branch `appletv/unreachable-help` has the screen; this is its port, parity rule: same words.
+
+**Changed (branch `web/unreachable-help`, not pushed).** `web-tuner.html` has a new connect screen, `help`: title, one lead line, numbered steps, one footer line, TRY AGAIN (focused first) and BACK. It is shown for a Plex sign-in that was approved but found no server it could reach (your own server didn't answer, only a shared one, nothing on the account, plex.tv's list failed) and for a Jellyfin or Emby address that didn't answer (nothing answered, too slow, offline), with the address as typed. The words and the decisions are in `scripts/nostalgex-signin.js` (`HELP`, `plexProblem`, `connectHelp`, `checkFailure`), the numbered list is in `tuner/signin.css`.
+- **TRY AGAIN** on a Plex screen runs the same discovery again from the account token, held in memory only (a script variable, never in either storage, dropped by BACK, CANCEL or any way back to the start screen). It makes no new code. On an address it checks the same address again. BACK on an address is the address screen with the address kept.
+- **Words** are the Apple TV's, with "this Apple TV" as "this device" and "press" as "click" (the web's existing words for both).
+- **One step is the web's own.** On a page served over https (the hosted tuner) the third address step, "Use http:// unless you set up HTTPS.", is "This page only reaches https addresses.", because an https page can't reach plain http. A page served over http (the Docker tuner) says the Apple TV's step.
+- **Two failures keep their one amber line** and don't get the screen: a server that answered but isn't Jellyfin or Emby, and the browser's own block on an http or private address from the hosted page. Neither is changed by TRY AGAIN, and their line already says the fix.
+- The four old Plex lines in `COPY` (`plexNoServer`, `plexOwnUnreachable`, `plexSharedUnreachable`, `plexFindFailed`) are gone.
+- No telemetry: the web tuner sends no connect events, so there are no reason codes to keep and nothing about servers or addresses leaves the page.
+
+**Tests.** `npm run test:signin` (the words, which failures are the screen's, and, with `CONNECT_HELP_SWIFT=<ConnectHelp.swift>`, word for word against the Apple TV file) and `npm run test:unreachable-help:browser` (headless, hosted and over http, 390x844, 768x1024, 1280x800 and 960x540 at DPR 2; needs `PLAYWRIGHT=`).
+
+**Half-done.** A Plex account with two or more servers still goes straight to the tuner page's own server picker, as before, without testing them first; the Apple TV tests all of them and shows "Plex found 3 servers, but none answered." That case is not ported. Roku has its own copy of the old Plex lines (`roku/components/PlexSignInTask.brs`) and needs the port.
+
+## 2026-12-08 (Apple TV + engine: franchise rules, sticky numbers, stock franchise channels, branch only)
+
+**Why.** Chad, 2026-12-08: franchises should only appear when there is enough to watch ("12 hours is good"), a show-led franchise should count, a channel's number should not move when another franchise comes or goes, and five franchises that most libraries have become stock channels (JASON BOURNE leaves stock). The dictionary also needed to update without an app release.
+
+**Changed (branch `appletv/1.0.36-next`).**
+- Shows rule: a curated franchise also qualifies with 2 or more shows, or 1 show and 1 film. 17 new curated entries in `franchises.json` (DC held).
+- 12 hour rule: a found or curated franchise with no stock channel builds only when its films and episodes reach 12 hours. It replaces the 3 film gate. An item with no duration counts as a 100 minute film or a 22 minute episode. A channel a viewer already has keeps its number when it falls under 12 hours; the rule only stops new ones.
+- Stock franchise channels (STAR WARS to ROCKY) air only when the library fills 12 hours of them, folds included. Genre, decade and other stock channels and MY COLLECTIONS are untouched.
+- Sticky numbers: a new franchise takes the next free number from CH 311 (ROCKY takes CH 310); removing one leaves a gap; a merge keeps the survivor's number. Existing installs freeze today's numbers once, after the first franchise pass. The map syncs through iCloud with a union merge.
+- Off by default: a new franchise is off until the viewer turns it on. STAR TREK, FAST & FURIOUS and JASON BOURNE are no longer on by default; a viewer who had them on keeps them on (a one-time migration).
+- Stock folds: `franchises.json` v2 points STAR TREK (107), JAMES BOND (108), FAST & FURIOUS (109), TRANSFORMERS (110) and ROCKY (111) at new stock channel ids. A fold happens only while that channel is in the lineup, so the same build works with today's `channels.json` and with v51. JASON BOURNE keeps 106 and folds into stock BOURNE until v51 drops it.
+- Live `franchises.json`: the Apple TV checks nostalgex.app's copy at launch and with the live channel rules, keeps it only when it is at least as new as the bundled one, and applies it at the same safe points.
+- Last commit, kept apart: `channels.json` v51 adds the five stock channels (display CH 306 to 310) and removes JASON BOURNE (106). It is pushed live only after the Roku and Android builds that understand the folds are public and the web port is merged; an older app would show STAR TREK twice.
+
+**Tested.** Franchise goldens (Swift and node, 101 node checks), including trilogy under 12 hours, trilogy plus a show over 12 hours, missing durations, a kept channel under 12 hours, and both `channels.json` files. Swift franchise and live-config tests pass with today's `channels.json` and with v51. Simulator: a live `franchises.json` v4 with a new entry, installed while the app ran, was applied on return to the foreground without a rescan, and the entry appeared off with no number.
+
+**Half-done.** Viewer-visible once v51 is live: a viewer with STAR TREK on at CH 31x sees it at stock CH 306 instead, once. A short library hides a stock franchise channel, and any found franchise folded into it with it. A new install between 1.0.36 and v51 sees JASON BOURNE off by default.
+
+**Next.** Port to Roku, Android and the web tuner: the 12 hour rule, the CH 311 base, the number map, off by default with the defaults freeze, and the stock folds. Then push `channels.json` v51.
 
 ## 2026-12-07 (Show on-air franchises in the shared web guide settings)
 
@@ -116,6 +395,31 @@ Commits carry the detail of *what*; this carries the *why*.
 **Validation.** A disposable Compose project started while a separate bridge occupied the old configured range. Switching between manual and automatic IPAM preserved its server identity. The Docker smoke fixture checked published UDP discovery, the Roku pairing challenge, forwarding spoof rejection and recovery after a forced backend restart.
 
 **Half-done.** Physical Roku playback and reconnect on the media server remain unverified.
+
+## 2026-12-07 (Roku 1.0.16 is live: the go-live sync)
+
+**Shipped.** Roku 1.0.16 (build 16) is on the Roku Channel Store, published 2026-12-07 (Pacific, Dec 8 UTC). It holds OPEN ON WEATHER, the holiday banner at the channel name's size at every GUIDE TEXT SIZE step, and the fix for the 0% loading ring that stayed over a playing picture after CH 299 (the keep-awake Video node's own spinner, hidden by `enableUI="false"`). Tag `roku-v1.0.16` on `1b8e2935` (PR #349), signed package recorded in `roku/releases.tsv` (PR #351).
+
+**Changed.** The site's What's new box and `content/changelog.json` carry a Roku 1.0.16 entry, the README Roku heading says `1.0.16`, and `/roku` lists OPEN ON WEATHER. No generated region was edited by hand.
+
+**State.** Live on the Roku Channel Store since 2026-12-07 (signed from 1b8e2935, tag `roku-v1.0.16`). Not measured on a Roku TV; the ring fix was proven before and after on a Streaming Stick Plus. No release email sent, nothing posted to Discord.
+
+## 2026-12-07 (Apple TV: the "can't reach your server" screen, branch only)
+
+**Why.** A Plex sign-in that found no server it could reach (`no_reachable_server`) was the most common way a first connect failed from Nov 23 to Dec 6. The screen said it in one red line ("Make sure the server is running and Remote Access is enabled") with no steps and no way to retry short of a new code at plex.tv/link.
+
+**Changed (local branch `appletv/unreachable-help`, off `appletv/1.0.36-next`, not pushed).**
+- New `ConnectHelp`: a title, one line on what happened, two to four numbered steps, and TRY AGAIN and BACK. The screen is the same for Plex, Jellyfin and Emby; only the steps change where the fix does. For Plex the steps cover the server running, being on the same network, and Remote Access. Chad, 2026-12-08, asked for shorter, more direct words; the router and plex.direct step was cut. For Jellyfin and Emby they cover the address and port, http or https, and the network.
+- Plex: an empty discovery is one of three problems (no server on the account, shared servers only, owned servers that didn't answer), and plex.tv not sending the list is a fourth. Each one gets its own steps. The token is held in memory only, so TRY AGAIN looks for servers again without a new code. BACK drops it.
+- Jellyfin and Emby: when the address check can't reach the server, the help screen opens with the specific reason and the address that was tried. TRY AGAIN checks the same address; BACK returns to the address field with it filled in. "That address isn't a Jellyfin or Emby server" keeps its one line, because something did answer.
+- Analytics: the same events and reasons from the same places. TRY AGAIN counts as a new attempt (started, then completed or failed).
+- `-uiTestPlexDiscovery owned|shared|none|plextv` fakes a failed discovery, in Debug builds under a harness root only, for `ConnectHelpWalkTests`.
+
+**Tested.** Builds. `ConnectHelpTests`, `SignInCopyTests`, `SignInFlowTests` and `SessionDurabilityTests` pass (39 tests). In `ConnectHelpWalkTests` on the tvOS 26.1 simulator, the four Plex walks pass, including TRY AGAIN with no code and BACK to the picker. The Emby walk passes, including BACK returning to the address field with the address filled in. The Jellyfin walk reached the help screen and TRY AGAIN on its first run; on the rerun the keyboard didn't open on a slow simulator and nothing was typed. That was the test, not the app: Jellyfin and Emby go through the same code.
+
+**Half-done.** On a local branch, not pushed. Chad approved the copy on 2026-12-08; a review passed the same day. Sign-out and DEMO MODE now drop the held token too, and the test fixture returns nothing outside Debug builds.
+
+**Next.** The web tuner, Roku and Android still show the old one line. Each gets the same screen and words next.
 
 ## 2026-12-06 (Ask Plex for a playback decision before starting web streams)
 
@@ -529,6 +833,22 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 
 **Next.** Bind the existing pairing flow to verified lineup access and exercise the reader through the protected device route.
 
+## 2026-12-04 (Android: black letterbox bars in full screen)
+
+**Changed (branch `android/fullscreen-black-bars`).** Full screen's bars are black now, not navy. The box behind the player was `Color(0.02f, 0.02f, 0.05f)` (RGB 5, 5, 13) in both the tuner and full screen, copied from the Apple TV's tuner box (`VideoAreaView`), and both PlayerView layouts set a transparent shutter, so with Retro mode off (fit, not zoom) the bars were that navy. On a TV that lifts near-black it read as blue. The Apple TV's full screen (`PlayerView.swift`) is `Color.black`; Android now matches it. The tuner's box keeps the navy, as on the Apple TV. Not built here (no Android SDK on this machine) and not seen on a TV.
+
+## 2026-12-04 (Roku 1.0.16 branch: I-104 reproduced, root cause found)
+
+**Why.** A second reporter (Jellyfin, Roku TV) said the ring starts after LOCAL WEATHER (CH 299) and "follows me" to every channel after it. That is a sequence, so it could be run.
+
+**Reproduced on the 1.0.15 code (c4b39f3f), twice, on a Streaming Stick Plus.** Tune CH 299, then any channel: a white ring with "0%" sits at the centre of the screen over the playing picture, on every channel after, until the app is closed. A control run (channel to channel, no weather) never shows it. The main player was healthy the whole time: `player: playing`, `picture after 5612 ms`, ECP `media-player` state `play` with the position advancing.
+
+**Which node draws it.** ECP `query/app-ui` lists each Video node's built-in UI (a BusySpinner with the percent label, a RetrievingBar). After CH 299 the keep-awake node (`keepVideo`, the 4 x 4 px node that plays the weather music through a Video node so the TV keeps its screensaver off) has its BusySpinner at visible, opacity 1, label "0%", while the main `video` node's spinner is hidden and its player plays. The spinner is laid out for the full 1920 x 1080 screen (translation 900,480, inside a node bounded -54,0,2028,1080), not for the node's 4 px, so it shows at the centre in full screen. A `plugin_inspect` screenshot in full screen shows the ring.
+
+**Fix.** The 1.0.16 change from the day before (`enableUI="false"` on every Video node, d0a77a24) is the fix. On the stick with it: the same sequence (CH 299, then three channels including two franchise channels), the keep node's spinner stays hidden, the main player plays, and the full-screen shot has no ring. The weather music still plays (`keepalive: clip playing`). The guard in `tests/tools/check-guards.sh` and the comments now say why.
+
+**Still unproven.** The platform's own reason a stopped Video node keeps the ring (a node whose player was taken by the next one is the guess). The first reporter's Plex franchise case (1.0.13) is not explained by weather unless they visited CH 299; the same node also plays the WATERSHED hold clip, which has the same start and stop, so it is covered by the same change but was not run.
+
 ## 2026-12-03 (Time rules for private Server Mode schedules)
 
 **Changed.** The web tuner and private server schedule share the same pool rules for channel hours, rating blocks, TV-only windows and watershed. The server uses the lineup’s local clock and schedules a full programme only if it fits the policy window. Eligible programmes can still run through a boundary. A channel has a gap when no programme fits.
@@ -652,6 +972,62 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 **Half-done.** Drafted canonical revision and authorization rules for multi-server sharing on `feature/server-sync`. Full `npm test` passed on Node 22.23.5. This checkpoint changed documentation only.
 
 **Next.** Capture credential-free selections from existing settings, including older saved logins and failed library listings, before adding canonical writes or the Allow sync control.
+
+## 2026-12-03 (Roku 1.0.16 branch: I-104, the 0% ring)
+
+**Why.** Two reports (Plex on a Streaming Stick 4K, Jellyfin on a Roku TV) of the platform's buffering ring staying at 0% over a picture that plays, for a whole film. Chad: "can we fix the 1-04 bug now that this has been reported twice".
+
+**Not reproduced.** On a Streaming Stick Plus (OS 16.0.4) with the store build's code (c4b39f3f, 1.0.15): a lab Jellyfin 12.2.0 (direct play MKV and MP4, a server-converted video and audio, a two-track file with the English track second, a file with an English commentary, 12 cartoon episodes), and an Emby server (franchise channels, joins 7,000 s into a film). About 60 starts: cold launches, relaunches, guide channel changes, weather to a film channel, a 1.0.14 build crashing on CH 299 and relaunching. ECP `media-player` polled every second: `buffer` showed for one sample at each start, then `play` with the position advancing, every time. No Plex run (no lab Plex; the stick's own sign-in is Emby and is not changed for a test).
+
+**Changed (a guess, not a confirmed fix).** Every Video node sets `enableUI="false"` (GuideView's player and keep-awake node, LoadingView's hold node). The app draws its own TUNING and FAILED states; the node's built-in ring is not used. A guard in `tests/tools/check-guards.sh` fails for any Video node without it (it failed on the old code). Whether this hides the ring is not proven on a TV, because the ring never showed.
+
+**Unverified.** That the ring is the Video node's own UI, that `enableUI` hides it on OS 16, and that a reporter's ring is not a real stalled state.
+
+## 2026-12-03 (site: the ON NOW home row claim is pulled from /android and the changelog)
+
+**Why.** The Android agent tested release 17 on Chad's real Google TV: the "Nostalgex: ON NOW" row does not show on the Google TV launcher. The site must not claim it.
+
+**Changed.** `android.html` (feature list), `content/changelog.json` (the Android beta entry, bullet and title) and the home page changelog render. The README Android section never made the claim. Everything else in release 17 stays: Assistant play and pause, OPEN ON WEATHER, OPEN IN PLEX, the fixes. Nothing says the row is coming. The earlier dev log lines that mention the row describe the site change of that day, now reversed.
+
+**State.** On main.
+
+## 2026-12-03 (site: the changelog covers every platform)
+
+**Why.** Chad asked for the site changelog to cover the whole wave, not only Apple TV. The file had no platform field, so Roku and Android had no place in it.
+
+**Changed.**
+- `content/changelog.json`: each entry can carry `platform` (`appletv`, the default when missing, `roku`, `web`, `android`). New entries: Android (the release 16 and 17 content, version `beta`, no number shown), Roku 1.0.15 and Web and Docker 1.0.25.
+- `scripts/render-changelog.mjs`: a platform label next to the version, and no empty list for an entry with no WHAT'S NEW. `styles.css`: `.changelog__platform`. The "What's new" box on the home page only; the tuner pages and the Docker output are unchanged.
+- `changelog-check.mjs`, `readme-versions-check.mjs` and `post-changelog-discord.mjs` read only Apple TV entries (platform missing or `appletv`), so a Roku or web version can never be read as the app's.
+
+**State.** On main.
+
+## 2026-12-03 (site: the release wave, /android feature list and the schedule line)
+
+**Why.** Chad added to the go-live routine: update the site and changelog for the whole wave (Apple TV 1.0.35, Android release 16 and 17 in open testing, Roku 1.0.15, web and Docker 1.0.25).
+
+**Changed.**
+- `android.html`: the feature list now has OPEN ON WEATHER, the ON NOW home row, Assistant play and pause, OPEN IN PLEX and EPISODE ORDER (release 15). Still the open beta, no version number or date.
+- `README.md`: "Android TV follows the same rules but does not have EPISODE ORDER" is gone. Release 15 has it.
+- `public/sitemap.xml`: /android lastmod.
+- Checked and left alone: `/roku` makes no OPEN ON WEATHER claim (its LOCAL WEATHER line is accurate); /self-host already has the 1.0.25 notes. The home "What's new" box renders `content/changelog.json`, which is Apple TV versions only, so Roku and Android have no entry there (no platform field in the file).
+
+**State.** On main.
+
+## 2026-12-03 (site: Apple TV 1.0.35 is live, the site flip and the v1.0.35 tag)
+
+**Why.** Chad, 2026-12-03: "apple is live with 1.0.35". The store build came from `appletv/1.0.35-next` at `5d4da88d` (build 60). The public record follows the same steps as 1.0.34.
+
+**Changed.**
+- Merged `appletv/1.0.35-next` into main. The only conflict was this file (both sides added entries at the top); both kept.
+- `content/changelog.json`: the 1.0.35 entry is `released: true`, and the changelog on the home page is re-rendered.
+- `README.md`: Apple TV app `1.0.35`, a "What's new in 1.0.35" block (OPEN ON WEATHER, then the fixes) and the Releases line.
+- `apple-tv.html`: one line for OPEN ON WEATHER in the "Stop scrolling" list. `public/sitemap.xml` lastmod for the home page and /apple-tv.
+- Tag `v1.0.35` on `5d4da88d` (lightweight, like `v1.0.34`) and the GitHub release "Nostalgex 1.0.35 for Apple TV", not marked Latest, so `tuner-v1.0.25` keeps it.
+- `README.md`: the channels.json line said the Apple TV app ships its own copy and needs an app update for a channel change. Since 1.0.34 the app checks the site's copy at launch and about hourly (Roku since 1.0.14, Android daily); the line says so.
+- Not merged: `appletv/1.0.36-next` (#344, HEVC and Pro).
+
+**State.** Live on the App Store since 2026-12-03 (build 60, tag `v1.0.35`). #341 and #343 are Apple TV only and fixed in 1.0.35, so they were closed with a comment. #344 stays open for 1.0.36. No release email sent, nothing posted to Discord.
 
 ## 2026-12-02 (session continuity)
 
@@ -789,6 +1165,60 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 
 **Next.** Add bounded administrator sessions tied to rotation/logout and browser mutation protection, then wire protected setup routes and runtime lifecycle with explicit single-hop ingress configuration.
 
+## 2026-12-02 (Roku 1.0.16 branch: OPEN ON WEATHER)
+
+**Why.** "open on weather should also be built on the other platforms" (Chad, Trello N-100). Roku 1.0.15 went out as the CH 299 crash fix only; this is the feature, for 1.0.16, with the Apple TV, web and Android.
+
+**Changed.**
+- Settings > CHANNELS & BUNDLES > LOCAL WEATHER: an OPEN ON WEATHER row after LOCATION. Off until the viewer turns it on, kept per TV in the registry's `weather` section (`openOnWeather`). On, a launch tunes CH 299 instead of the last channel or channel one. It needs SHOW LOCAL WEATHER on and a location set; otherwise the row reads CHANNEL OFF or NO LOCATION (the Apple TV's words), does nothing, and the app opens as usual. The choice is kept for when they come back.
+- A deep link, an item link and the rebuild's resume still win, so the certification deep link behaviour is as it was. The last channel is still saved, so turning the row off opens on it again.
+- GUIDE TIMEOUT already counted CH 299 as playing; that rule is now `NxGuideChannelIsPlaying`, with tests.
+- The holiday invite (TIS THE SEASON and the other seasonal bundles) drew its headline at 22 px and its pill at 14 px at every GUIDE TEXT SIZE. Both are now the channel name's size for the step (17, 20 or 29 px), the pill's padding grows with it, the band stays one guide row tall, and the lead sentence is dropped first if the line would not fit (Apple TV 1.0.35, `f8be01a6`). Measured on the stick at all three steps: the pill is 32, 38 and 56 px tall in rows of 64, 64 and 76. Build 16.
+
+## 2026-12-02 (blog: Jellyfin Apple TV post title and snippet)
+
+**Why.** The live post at `/blog/jellyfin-apple-tv-apps` still used a generic "Best Jellyfin Apps for Apple TV" title. Chad approved Option A so the snippet names Swiftfin vs Infuse and the first H2 matches the client vs player vs live guide split.
+
+**Changed.**
+- `content/blog/jellyfin-apple-tv-apps.md`: `seo_title` is "Best Jellyfin App for Apple TV (2026): Swiftfin vs Infuse". Description names Swiftfin, Infuse, Streamyfin and Nostalgex. First H2 is "Which Jellyfin client or player should I use on Apple TV?". The closing "Not on Apple TV?" line now names the Android TV and Google TV open beta. `date` stays 2026-11-19; `updated: 2026-12-02` so JSON-LD `dateModified` and sitemap lastmod follow.
+- `public/sitemap.xml`: `/blog/jellyfin-apple-tv-apps` and `/blog` lastmod are 2026-12-02. Block order is unchanged.
+
+**Half-done.** Not opened against the production URL.
+
+**Next.** Parent reviews the diff.
+
+## 2026-12-02 (Android release 17: N-103, six items for the beta before production)
+
+**State.** `android/release-17`, off `android/release-16` (`8c46f947`, published). versionCode is still 16 in the file; the bump is the cut's. Not built as an AAB, not uploaded. Chad: "i would prefer to work on these items if we can to beef up release 17" and "i would add 4, 5 and analytics". Release 17 goes to open testing when ready; production waits for Chad's call.
+
+**Changed.**
+1. **Holiday banner** (`SeasonalInviteSize`, `WatchScreen`): headline and pill are the channel name's size at each GUIDE TEXT SIZE (17, 20, 29, were 22 and 14), pill padding 0.3 and 0.6 of it, the band one guide row tall, the lead sentence dropped before anything would wrap (Apple TV `f8be01a6`, Roku `0359260f`).
+2. **Media session** (`NowPlayingSession`, media3-session 1.11.1): the remote's play/pause, the Assistant and the system's "now playing" see the player. Metadata is the programme (title, episode) and the channel, for the system UI only (`NowPlaying`). Controllers get play/pause and reads; no seek, skip or stop (the schedule is not seekable).
+3. **Screen on only while playing** (`ScreenAwakePolicy`, the Apple TV's rule): held for a programme playing (the player wants to play and is buffering or ready) and for CH 299 on screen; not for a paused film, the sleep timer's stop, a failure card or an idle screen. The loading hold stays. The player view's static `keepScreenOn = true` is gone.
+4. **Home screen row** (`homerow/`, `HomeRowSnapshot`): a preview channel "ON NOW" with up to six tiles, "CH n NAME" with the programme under it, one fixed card as art (no poster, no token), a tile opens `nostalgex://channel/<id>`. Fed from a small private file the app writes whenever the schedules are built (every 10 minutes while open) and read by a 30 minute WorkManager job, with no server and no sign-in; the first channel is the default channel. Titles are never logged. **Where it shows:** read from the code and seen on the emulator's Android TV launcher (`com.google.android.tvlauncher`); Google TV's own launcher (`launcherx`) is not confirmed, and Google's docs do not say whether it shows an app's preview channel. Watch Next is not used: its rules cover unfinished films and episodes, not a schedule.
+5. **Retro** (`Retro.kt`, `RetroPicture`): the 4% white edge stroke is gone (Apple TV #341), and the picture is scaled 3% past its frame (I-118) with the subtitles outside the scaled view. Measured over a black film: the four edge strips read YAVG about 5 and YMAX 10 before, 0 and 0 after.
+6. **Analytics** (`analytics/`, `AnalyticsEvent`, `AnalyticsGate`, `AnalyticsDestination`): TelemetryDeck over HTTPS ingest to the Apple TV's app ID (read from `Nostalgex/Info.plist`), the Apple TV's event names and parameters, `platform=android`, the Apple TV's gate (per session thinning and caps), a hashed random install ID, `channelName` only for a static channel. Release build on a real TV only: a debug build, an emulator, a test and a harness send nothing (a release build on the emulator logs `ANALYTICS off (debug=false, emulator=true, configured=true)`). What is sent, field by field, is in `projects/nostalgex-internal/docs/ANDROID-ANALYTICS.md`. **Data safety needs a change before this reaches testers:** App interactions and Device or other IDs gain the purpose Analytics, App interactions goes from optional to required, and App info and performance (Diagnostics) is new. Not submitted.
+
+**Tests.** New: `SeasonalInviteSizeTest` 4, `RetroPictureTest` 2, `ScreenAwakePolicyTest` 6, `NowPlayingTest` 4, `AnalyticsGateTest` 16, `AnalyticsEventTest` 13, `HomeRowSnapshotTest` 8. Full suite at the end: see below.
+
+**Measured on the emulator** (`-gpu host`, `.shots/android-n103-2026-12-02/`): the invite at the three sizes; the Retro edge strips; the row "Nostalgex: ON NOW" with six tiles and a tile tuning CH 6 full screen; `dumpsys media_session` (playing holds the screen window, `cmd media_session dispatch pause` releases it, play takes it again, the system metadata is the programme title). **Unverified:** Google TV's launcher for the row, a real send to TelemetryDeck (no release build runs on a real TV here; the ingest format is from TelemetryDeck's v2 docs and no signal was sent), a Google TV run.
+
+## 2026-12-02 (Android release 17 branch: subtitles under Retro zoom, I-116)
+
+**State.** Branch `android/release-17`, off `android/release-16` (`8c46f947`, in Google review, untouched). versionCode is still 16 here; the bump belongs to the cut. Not built as an AAB, not uploaded, no PR.
+
+**Why.** I-116 (mtferal, Google TV beta, Nov 29): "when Retro Mode zooms in, it zooms in on the subtitles as well". `PlayerView` keeps its `SubtitleView` inside the content frame, and RETRO MODE sets `resize_mode` zoom, which scales and crops that frame to fill the screen. The subtitles were zoomed and cropped with the picture; on a 4:3 film on a 16:9 screen the cue ran off the bottom edge.
+
+**Changed.** `ui/WatchScreen.kt`: the player's own subtitle view is hidden (`View.GONE`) and `SubtitleOverlay` draws the cues in a `SubtitleView` over the whole box (full screen, or the tuner's box), outside the zoomed frame, fed by `Player.Listener.onCues`, in the I-111 look (`CaptionLook`). It sits over the picture and under the CRT overlay, as before. No setting, no layout change.
+
+**Measured.** Emulator `nx_tv_1080p`, `-gpu host`, a 4:3 test film with an English subtitle track served by a Plex stand-in. Before (release 16): the cue is zoomed and only the tops of the letters show at the bottom. After: normal size, on screen, bright and dark scenes. Captures in `projects/nostalgex-internal/.shots/subtitle-style-2026-12-01/android/` (10 and 11).
+
+**OPEN IN PLEX (N-102), proven on the Google TV.** The release 16 links (`plex://server://...`, with or without `autoPlay`, preplay, app.plex.tv) were all delivered to Plex for Android TV 2026.23.1 and ignored: it stayed on its home screen. The link that works is Plex's own, from its deep link handling and its Continue Watching rows (dex): `plex://watch/video?uri=<url-encoded server://<machineIdentifier>/com.plexapp.plugins.library/library/metadata/<ratingKey>>&offset=<seconds>`, ACTION_VIEW aimed at `com.plexapp.android`. Sent from adb it started Aladdin (604) playing at once, and with `&offset=1800` Plex's media session read PLAYING at 1,817,029 ms. `OpenInPlex.watchLink` builds it (engine, `OpenInLinks.kt`); `AppModel.openInPlex` sends it with the programme's position now (`Playback.positionSec()` made public); the Apple TV's preplay link stays as the fallback; the `START_PLAYBACK` extra and the `plex://server://` form are gone. A cold start with Plex profiles shows "Who's watching?" first, which is Plex's own behaviour. `OpenInLinksTest` (9). Evidence in `projects/nostalgex-internal/.shots/open-in-plex-2026-12-01/`. Not run through Nostalgex itself on the TV (a debug install would clash with the Play build's signature); the link was sent from adb.
+
+**Tests.** `:app:testDebugUnitTest` (`CaptionLookTest` among them), `OpenInLinksTest` (9) and `:app:lintRelease`: 0 failures, lint clean. No new unit test: the change is a view's wiring, shown by the capture.
+
+**Unverified.** A 2.39:1 film, a real Google TV, and what an ASS/SSA file with its own positions does in the overlay.
+
 ## 2026-12-01 (independent Plex indexer profile)
 
 **Shipped.** Nothing released or published. Request-bound pairing proofs committed locally as `a5b2ec9a`; indexer provisioning remains on `feature/server-sync`.
@@ -861,6 +1291,52 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 
 **Next.** Define the pairing transport and provider-access boundary before implementing authenticated resources.
 
+## 2026-12-01 (Android release 16: OPEN ON WEATHER)
+
+**State.** Branch `android/release-16`, off `android/release-15` (`26bc8a36`, PR #346, published 2026-12-01) with `origin/main` (`2a1b4131`) merged in: main moved only in web, Roku and site files, none under `android/`, no golden vector or `channels.json` change. versionCode 16, versionName 1.0.0. Built as an AAB and sent to Google for open testing review on Chad's go ("dont have time for google - so just get it published in play", 2026-12-01); no PR.
+
+**Why.** Chad, 2026-12-01: "open on weather should also be built on the other platforms". The Apple TV builds it on `appletv/1.0.35-next` (Trello N-100); this is the Android port from the Apple TV's working copy and the written spec, because the Apple TV commit was not pushed yet. Re-check its final row text and rules once it is.
+
+**Changed.**
+- `engine/.../LaunchChannelChoice.kt` (new): `OpenOnWeather` (key `nostalgex_open_on_weather`, off by default, `blocker(channelOn, hasPlace)` giving CHANNEL OFF or NO LOCATION) and `LaunchChannelChoice.choose`, the launch order in one place: a link's channel (full screen), CH 299 with the switch on and a place set, the remembered channel (OPEN ON LAST CHANNEL), the first library channel. CH 299 is never the plain default. Demo mode ignores all three.
+- `AppModel.show` uses it in place of the inline weather guard; the link still resolves through `DeepLink.channelIndex` first. `Prefs.openOnWeather`, `AppModel.openOnWeather` / `openOnWeatherBlocker` / `toggleOpenOnWeather`.
+- Settings, CHANNELS & BUNDLES, LOCAL WEATHER: an OPEN ON WEATHER row between LOCATION and UNITS, the Apple TV's words. Not shown in demo mode. With the channel off or no place it shows CHANNEL OFF or NO LOCATION where the switch would be and a press does nothing; the stored choice is kept.
+- Not in `SyncedPreferences`: per TV, like OPEN ON LAST CHANNEL.
+- versionCode 15 to 16.
+
+- **Subtitle style (I-111, Chad: "i dont want a setting - can't we just make a better subtitle style?").** `playback/CaptionLook.kt`: white text, a transparent background and window, a black outline (`EDGE_TYPE_OUTLINE`), the default typeface, the system's text size, set on both players' subtitle views in `WatchScreen` (full screen and the guide box). Android allows one edge type, so no shadow beside the outline. If the viewer turned captions on in Android's accessibility settings (`CaptioningManager.isEnabled`), their own style wins (`setUserDefaultStyle`). No new setting. A beta tester on the Google TV disliked Media3's default white on a black box; the Apple TV and web get the same look. `CaptionLookTest` (3). The I-116 Retro zoom is untouched: the subtitle view stays inside the player's content frame, as before.
+
+- **OPEN IN PLEX and OPEN IN JELLYFIN (N-102, Chad: "Open in Plex doesn't seem to be functioning. It opens up Plex but doesn't go to the episode or movie I'm watching").** The link sent was the Apple TV's `plex://preplay/?metadataKey=...`, the iOS and tvOS form, which Plex for Android TV opens and ignores. `engine/.../OpenInLinks.kt` builds Plex's Android form, `plex://server://<machineIdentifier>/com.plexapp.plugins.library/library/metadata/<ratingKey>`, ACTION_VIEW aimed at `com.plexapp.android` with `android.intent.extra.START_PLAYBACK` false (the item's page), for a movie or an episode alike. If Plex doesn't take it, or the server or key can't be named, the old preplay link goes as before. `<queries>` gained the Plex package. The Jellyfin path is the same code with the id built in one place; read from Jellyfin for Android TV's source: `StartupActivity` (exported, launcher, singleTask) takes an `ItemId` extra as a UUID and opens that item's details once signed in. `OpenInLinksTest` (7). **Unverified on a device:** the Plex link form is from Plex's forum (Android Intents; Android TV Intents, which reports the info-page form broken in a May 2025 app update and the playing form, `?viewOffset=&autoPlay=1`, working), not from a Plex app on a TV: the Google TV was off the network when this was written and the emulator has no Plex. `.shots/open-in-plex-2026-12-01/check-on-tv.sh` runs the candidates on the TV and screenshots each.
+
+**Behaviour that is new.** A TV that was last left on CH 299 with OPEN ON LAST CHANNEL on still opens on CH 299, as before. Nothing else about a launch changes while the switch is off.
+
+**Tests.** Targeted only, `:engine:test` for `LaunchChannelChoiceTest` (new, 19), `LaunchChannelMemoryTest` (8), `DeepLinkTest` (6), `SyncedPreferencesTest` (5), `WeatherLineupTest` (5), plus `:app:compileDebugKotlin`: 43 tests, 0 failures. The full suite was not run (it runs once at the cut).
+
+**Measured.** Emulator `nx_tv_1080p`, headless, the release 15 Plex stand-in (`projects/nostalgex-internal/android/release-16-2026-12-01/`, internal). Last channel CH 5: switch off, force-stop and relaunch opens CH 5; switch on opens CH 299. With the switch on, `nostalgex://channel/6` opens CH 6 full screen. With SHOW LOCAL WEATHER off the row reads CHANNEL OFF and a relaunch opens the last channel (CH 6), the stored switch still on.
+
+**Store cut.** Full suite once, `:engine:test :app:testDebugUnitTest :app:lintRelease`: engine 637, app 38, 0 failures, 0 skipped, lint clean (release 15: 610 and 35). The first run was red on lint: `CaptionLook` used Media3's unstable API without the `androidx.annotation.OptIn` the rest of the player code has; fixed in `204d760f`. Release notes: WHAT'S NEW has OPEN ON WEATHER, FIXES the subtitle style; the OPEN IN PLEX line is not in them because the link is unproven on a TV (Chad skipped the Google TV check, 2026-12-01: "dont have time for google - so just get it published in play"). The OPEN IN PLEX code stays, since its preplay fallback keeps it no worse than before.
+
+**Unverified.** Not run on a Google TV. The NO LOCATION row was not driven on the emulator (covered by `theRowSaysWhyItIsUnavailable`).
+
+## 2026-12-01 (Android release 15: EPISODE ORDER, the #332 weather fixes, enrichment keyed by type and number, GUIDE TIMEOUT on CH 299)
+
+**State.** Branch `android/release-15`, off `android/release-14` (`6ff16cd0`, release 14 with main merged) with `origin/main` (`9e759d95`) merged in. Main's `android/` is still release 5's code, because #342 is not merged and release 14 is not on main; the weather code the #332 port needs only exists on the release 14 branch, so it is the base. versionCode 15, versionName 1.0.0. Not merged, no AAB uploaded.
+
+**Why.** Apple TV 1.0.34, web 1.0.24 and Roku 1.0.14 changed the schedule engine (EPISODE ORDER, I-103), the weather channel (N-087, #332) and the enrichment rows (N-093); Android was pinned to a frozen pre-EPISODE ORDER copy of the schedule golden and had none of it. Trello N-097, N-094.
+
+**Changed.**
+- EPISODE ORDER: `DailyManifest.kt` is a line-for-line port of `scripts/nostalgex-daily-manifest.js` (seriesNumber, showIdentity, withoutSecondCopies, inSeriesOrder, seriesNext, pairsIn, interleaveByShow under each order, pickCandidate's two rules, packDay's pair-aware pick, the order in the pool fingerprint, schema 4 to 5). `EpisodeOrder.kt` has the Apple TV's words. A row in Settings, CHANNELS & BUNDLES, before WATERSHED; saved under `nostalgex_episode_order` with the default saved as no key.
+- Goldens: the frozen `schedule-parity-golden-frozen.json` is gone. `ScheduleParityGoldenTest` reads `scripts/schedule-parity-golden.json` and `EpisodeOrderGoldenTest` reads `scripts/episode-order-golden.json`, both byte for byte. `EpisodeOrderVectorTest` holds each function to the web engine's answers over the Roku port's fixture C (`genScheduleVectors`, which runs `roku/tests/gen-vectors.mjs`).
+- Weather: `MAX_RESULTS` 8 to 36; `PlaceIndex` remembers a real 404 only (a load that throws is asked again); `activeScreens`, `loopSeconds`, `screenAt(nowMs, withRadar)` and `hasRadar`, so a place with no radar plays CURRENT, TODAY, 5-DAY (45 s) with no RADAR NOT AVAILABLE slide, with three pips and the info line without radar.
+- Enrichment (N-094): records, cache rows and lookups keyed by type and number (`movie:603`, `tv:603`); a show is fetched when only the film is stored; the upsert sends each row with only the columns it has a value for, in groups with the same columns, each request naming its own (the Apple TV's 02849501 and 79501d33, the Roku's d8f7fad1). `FileCache` format 1 to 2: a file from before is not read and its titles come again from the shared cache.
+- GUIDE TIMEOUT counts CH 299 as playing (`GuideTimeout.channelIsPlaying`, `WeatherController.onScreen`), as the Apple TV's `holdsScreenAwake` does (#343).
+
+**Measured.** Emulator `nx_tv_1080p`, headless, a Plex stand-in with three shows (`projects/nostalgex-internal/android/release-15-2026-12-01/`, internal). On the guide, CLASSIC RERUNS airs consecutive pairs of a show (CH 5: Bravo 2x3 2x4, Alpha 1x4 2x1, Charlie 2x4 1x1); SHUFFLE alternates shows one episode at a time and rebuilds the guide the moment the row is pressed; the choice survives a relaunch, and going back to CLASSIC RERUNS gives the first day again exactly. Place search for "902" says "36 matches". A place with no radar (London, GB) shows three loop pips and never a fourth (the emulator's DNS was pointed nowhere, so no forecast was asked of the site). On CH 299 the window holds the screen awake (`mHoldScreenWindow`, a SCREEN_BRIGHT wake lock): the player view sets `keepScreenOn` on every screen of the app, so the screensaver cannot start over the channel and the hold does not depend on anything playing. Before the GUIDE TIMEOUT change the guide stayed up on CH 299 for 6 min 48 s with no key; after it, `GUIDE TIMEOUT: 5 MIN ... full screen on CH 299` came at 5 min 5 s.
+
+**Tests.** Full Android suite once at the cut, `:engine:test :app:testDebugUnitTest :app:lintRelease`: engine 610, app 35, 0 failures, 0 skipped, lint clean (release 14: 580 and 28). The first run failed one: `CollectionsTest.aCollectionOfEpisodesSchedulesThroughInterleaveByShow` still asserted the old "shuffled, not S/E order"; it is now the web smoke's check for CLASSIC RERUNS. New: `EpisodeOrderGoldenTest` (3, the Apple TV's SHUFFLE day) and `ScheduleParityGoldenTest` (3, the five shared cases) byte for byte, `EpisodeOrderVectorTest` (10), `WeatherPlaceAndLoopTest` (8), keyed cache and grouped upsert cases in `EnrichmentServiceTest`, `EnrichmentFileCacheTest` (3), `EpisodeOrderPrefsTest` (4), a `GuideTimeoutTest` case.
+
+**Unverified.** Not run on a Google TV. The grouped upsert was not run against the live shared table.
+
 ## 2026-12-01 (web + Docker 1.0.25: OPEN ON WEATHER, the screen awake on CH 299 and cleaner subtitles, released as tuner-v1.0.25)
 
 **Why.** Chad, 2026-12-01: "open on weather should also be built on the other platforms" (N-100), and the Apple TV's #343 fix keeps the screen awake over CH 299 (N-099). The web plays the weather music through an `<audio>` element and nothing held a wake lock.
@@ -878,6 +1354,14 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 - Not measured: whether a TV browser (TV Bro on Google TV) honours the lock or lets the screen sleep on CH 299 without it.
 
 **Tests.** `npm run test:last-channel`, `npm run test:screen-awake`, `npm run test:open-on-weather:browser` (new; the first two are in `npm test`), `test:subtitle-style:browser` (new). Also `test:tuner-version`, `test:guide-timeout`, `selfhost:render:check`, `test:tuner-isolation`, `test:leak-guard` and `npm run build:selfhost` (the Docker output carries `nostalgex-screen-awake.js`, the weather row and `tunerVersion` 1.0.25). No full suite.
+
+## 2026-12-02 (site: the privacy pages say the Android TV app sends anonymous usage events from release 17)
+
+**Why.** Android release 17 adds anonymous analytics, the same TelemetryDeck app and event names as the Apple TV, tagged `platform=android`. Chad's go through the coordinator ("update the privacy pages before it reaches testers"); the privacy-text rule means push once reviewed and tested.
+
+**Changed.** `privacy.html` and `Nostalgex/PRIVACY_POLICY.md`: the summary says the Apple TV app and, from release 17, the Android TV app send the usage events and Roku sends none; the Android TV section starts "From release 17", lists the events by group (launch and session end, sign-in steps with fixed reason codes, library load steps, channel tuned, playback ready, stopped, fallback and error, a setting changed, the rating banner), says only the channel name from the app's own lineup is sent, never titles, servers, accounts, a weather place or any location, and describes the random install ID (hashed on the TV, kept out of Android Backup), the HTTPS batches that are dropped on failure, release builds on real TVs only, and that there is no in-app switch. The effective date is December 2, 2026 and "channel packages" in the Android storage paragraph is "bundles". README: the TelemetryDeck line names the Play build. `/android` already promised nothing about analytics. Source: `nostalgex-internal/docs/ANDROID-ANALYTICS.md`, read from the code at `android/release-17`.
+
+**Left.** The Play Data safety form still has to match (Chad's go, in ANDROID-ANALYTICS.md). The Apple TV event list in the policy was not changed.
 
 ## 2026-12-01 (site: Grok's approved platform copy on the blog and server pages)
 
@@ -923,7 +1407,95 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 
 **Changed.** `roku/source/weather/WeatherStore.brs`: the read checks the object is there before using it; with none it reads the file as before 1.0.14. `roku/tests/WeatherTests.brs`: a read with no roFileSystem finds nothing (it stopped the interpreter on the old code). `roku/manifest`: build 15, version 1.0.15. Nothing else is in this build; OPEN ON WEATHER waits for 1.0.16.
 
-**State.** Branch `roku/1.0.15-hotfix`, not merged, not signed, not uploaded.
+**State.** Live on the Roku Channel Store since 2026-12-03 (signed from c4b39f3f, tag `roku-v1.0.15`).
+
+## 2026-12-01 (Apple TV 1.0.36: HD HEVC in MKV is remuxed by Plex, not re-encoded, #344)
+
+**Why.** #344: on an Apple TV 4K, a 1080p HEVC MKV always played as a full video transcode, while H.264 MKVs remuxed. Measured against Chad's Plex with six 1080p HEVC MKVs, covering Main and Main 10, E-AC-3, AAC, TrueHD, Opus, and one Dolby Vision 8.1. The everyday request (`X-Plex-Platform=tvOS`, our client profile) came back `video=transcode h264` for all six: Plex's built-in tvOS profile picks MPEG-TS for HLS and has no remuxable HEVC there. The Generic hls/mp4 request that 4K Dolby Vision and HDR10 files already use (`dolbyVisionRemuxURL`) came back `video=copy hevc` for all six.
+
+**Changed (`appletv/1.0.36-next`, not 1.0.35: it changes the playback path).**
+- `shouldRemuxHEVCOverFMP4` decides which files take the remux: HEVC in MKV, up to 1920x1080, not Dolby Vision profile 7, up to 10-bit. It also needs an Apple TV that decodes HEVC, the local network, and a file inside the selected quality's size and bitrate.
+- Those files ask for the Generic fMP4 remux. 4K keeps its own rules (`shouldPreferOriginalVideo`). The Apple TV HD (no HEVC decoder) and remote servers keep the everyday request.
+- `resolveHEVCRemuxCandidate` takes the remux only when the decision says the video is copied. Otherwise it stops that session and plays the everyday request, so a file that played before still plays.
+- Audio the server can't copy (TrueHD, DTS, Opus, FLAC) is asked for as `ac3,eac3`. With the Generic list Plex made 6-channel AAC; with this it makes AC-3 5.1, as the everyday request did. AAC, AC-3, E-AC-3 and MP3 are copied.
+
+**Not proven on a TV.** The decision endpoint says copy, and the same fMP4 path plays 4K files every day. A soak of HD HEVC MKVs on an Apple TV 4K is still needed before this ships.
+
+**Tests.** `HEVCRemuxRouteTests` (5): the route, the files that keep the everyday request, remux taken only on a copy decision with the refused session stopped first, the Generic request, and the audio choice. Also `AutomaticOriginalVideoTests`, `PlaybackDecisionTests` and `PlexContainerSizeTests` still pass.
+
+## 2026-12-01 (Apple TV 1.0.35: no analytics from Debug builds, the simulator, tests or harnesses)
+
+**Why.** Chad, 2026-12-01: "yes please shut off the debug and ui tests - that seems silly to be tracking that". TelemetryDeck warned the account is at 80% of its free monthly signals. `configureAnalytics()` skipped only unit tests, so simulator walks, UI tests, screenshot captures and Debug builds on the TVs all sent real signals.
+
+**Changed.**
+- `AnalyticsDestination.sendsSignals` is a pure function. Signals go out only from a Release build on a real Apple TV (App Store and TestFlight) with TelemetryDeck configured, outside unit tests (`XCTestConfigurationFilePath`), UI tests and harnesses (`NOSTALGEX_HARNESS_ROOT`, any `-uiTest...` argument) and the playback soak.
+- `realStoresApp` (the one UI test launch without a harness root) now adds `-uiTestNoAnalytics`.
+- Viewers see no change.
+
+**Tests.** `AnalyticsDestinationTests` (4), plus `AnalyticsGateTests` and `RateLinkTests` still pass. The UI test target builds, and `ui-test-isolation-check` is OK.
+
+## 2026-12-01 (Apple TV 1.0.35: no light line round the screen in Retro, #341)
+
+**Why.** #341: a white or lighter 1 px line round the screen edges in full screen with Retro on, on an LG OLED, which can burn in. `CRTOverlayView` drew an "edge glow": a 2 pt white stroke at 4% over a rounded rectangle the size of the screen. Measured: rendered over black at 1920x1080 and 3840x2160, it lit the outermost pixels to 11/255.
+
+**Changed.** The stroke is gone. The vignette and scanlines are unchanged and black only, so nothing the overlay draws is lighter than black. With the stroke gone, the overlay rendered over black has at most 1/255 in a stray pixel, which is gradient dither, and every edge averages under 0.5/255. The 3% retro overscan (same build) keeps a file's own edge rows and columns off the screen too, which covers the "sometimes top and right, sometimes right and bottom" part of the report if those were the video's edges.
+
+**Tests.** `CRTOverlayRenderTests.testOverBlackNothingIsLitAtTheScreenEdge` (1080p and 4K): it failed with the stroke (11/255) and passes without it.
+
+## 2026-12-01 (Apple TV 1.0.35: the holiday invite in the guide's type; retro overscan, I-118)
+
+**Why (holiday invite).** Chad, 2026-12-01, from the simulator guide: "tis the season call out is huge - that should be consistent with the sizing of the guide and should resize if necessary". `SeasonalInviteRow` was one row tall already, but its headline drew at 29 pt and its pill at 25 pt at every GUIDE TEXT SIZE. The rows' names are 17, 20 and 29 pt at SMALLER, DEFAULT and LARGER.
+
+**Changed (holiday invite).**
+- Both the headline and the pill are DM Mono Medium at the channel name's size for the step (`textSize` = `GuideTextMetrics.name`). The pill's padding scales with it: 6 pt above and below at DEFAULT.
+- One line always (`ViewThatFits`): if the headline and the pill don't both fit, the headline is dropped and the pill stays. The text never shrinks below row size.
+- Focus, Select and the question are unchanged.
+
+**Why (I-118).** A viewer's photos of 4K Dolby Vision files in full screen retro show the picture's last row smeared down the bottom of the screen on one show, and the last column across the right on another. It never happens with retro off. Chad wants the retro zoom kept ("the retro mode zooms in for good reason"), made smarter.
+
+**Changed (I-118).**
+- Retro fills its frame as before (`.resizeAspectFill`, which AVPlayerLayer works out from the presentation size) and then scales the picture 3% past it, as a CRT's overscan did. That's 1.5% off each edge: 16 pt of the height and 29 pt of the width in full screen. The guide's 4:3 box gets the same.
+- `PlayerContainerView` clips, keeps the layer the size of its frame and scales it with a transform.
+- A first try made the layer itself larger than the screen. That pushed a 4:3 show's subtitles off the bottom, because AVPlayerLayer lays subtitles out against its own bounds (measured on the simulator). With the transform, subtitles move 3% with the picture and stay on screen.
+- Retro off is unchanged.
+
+**Not proven.** The simulator has no Dolby Vision. The smear bands in the photos look deeper than 1.5% of the screen, so a 3% overscan hides a few edge rows but may not hide those. A 4K TV with a Dolby Vision 8.1 file in full screen retro is the check.
+
+**Tests.**
+- `SeasonalInviteSizeTests` (3): the text size at every step; the pill fits a row; the headline and pill fit one 1920 pt line for October, November and December at every step.
+- `RetroPictureTests` (9): the fill and overscan geometry for 16:9, 2.39, 4:3 and the guide box, and the container's layer and transform.
+- `CRTOverlayRenderTests` (3).
+- UI walk `SeasonalInviteSizeWalkTests` on 1080p and 4K simulators: the invite is one row at every step; up from channel 1 focuses it; Select opens the question.
+
+## 2026-12-01 (Apple TV: OPEN ON WEATHER, a launch opens on CH 299)
+
+**Why.** Chad, 2026-12-01: "lets also work on a setting in the weather channel area to open on weather by default". For 1.0.35, before anything is uploaded.
+
+**Changed (`appletv/1.0.35-next`).**
+- `OpenOnWeather` (Services/LaunchChannelMemory.swift): the switch, `nostalgex_open_on_weather`, off by default, per Apple TV and never synced, like OPEN ON LAST CHANNEL.
+- `LaunchChannelChoice.channel`: the launch order written once. A link's channel (when it is in the lineup), then CH 299 (switch on, CH 299 in the lineup, a place set), then OPEN ON LAST CHANNEL's channel, then the first library channel. `AppState.channelToOpenFirst` calls it, so the three launch sites (snapshot restore, a full load, demo) all follow it. Demo mode ignores the switch, as it ignores the launch memory.
+- Settings, CHANNELS & BUNDLES, LOCAL WEATHER: an OPEN ON WEATHER row under LOCATION, "Start on LOCAL WEATHER, channel 299, instead of the last channel". With the channel switched off or no place it shows CHANNEL OFF or NO LOCATION in place of the switch, says what to do, and a press does nothing; the stored switch is kept. Hidden in demo mode.
+- The Top Shelf builds `nostalgex://channel/<id>` links, but the app declares no URL scheme and has no `onOpenURL`, so no link reaches a launch today (PARITY.md says so too). `requestedChannelID` is where one goes; it wins over everything.
+
+**Tests.** `OpenOnWeatherTests` (16): the order with weather on and off, last channel on and off, a link, a link to a missing channel, the channel switched off, no place, no channels, the default and iCloud, a relaunch keeping the switch, demo mode, and AppState passing the switch and the real place. With `LaunchChannelMemoryTests`, `WeatherChannelLineupTests`, `ScreenAwakePolicyTests` and `ScreenAwakeAppStateTests`: 46 of 46. Walked on the simulator with `NostalgexUITests/OpenOnWeatherWalkTests` (demo guide with CH 299): off by default, ON, a relaunch opens on CH 299, with no place the row says NO LOCATION and a relaunch opens the first channel. Not on a TV: the bedroom Apple TV HD was asleep.
+
+**Other products.** Web, Roku and Android have no such setting; the port note is in the internal parity queue.
+
+## 2026-12-01 (Apple TV: the weather channel keeps the screensaver off, #343)
+
+**Why.** Tuned to CH 299 LOCAL WEATHER, the tvOS screensaver came up after the TV's idle time. The app has one rule for whether the Apple TV may sleep (`ScreenAwakePolicy.keepsAwake`), and `RootView` writes it to `UIApplication.isIdleTimerDisabled`. It held only for `playbackState == .playing` or a foreground load. `startWeatherChannel()` stops the player and sets `.idle`, because the channel is drawn by the app, and its music is an `AVAudioPlayer`, which does not hold the idle timer. So nothing held it.
+
+**Changed (`appletv/1.0.35-next`).**
+- `WeatherController.holdsScreenAwake`, an observed property set in `syncMusic()` from the same condition that plays the music: a weather view on screen, the app in front, the channel switched on, and the sleep timer has not stopped it. Going to the background and switching the channel off now go through `syncMusic()`, so it never goes stale; `stopMusic()` had no other caller and is gone. Under unit tests the music plays at volume 0.
+- `ScreenAwakePolicy.keepsAwake` takes `weatherOnScreen`; `AppState.keepsScreenAwake` passes the hold in.
+- GUIDE TIMEOUT counts CH 299 as playing. With the TV now held awake on the guide's weather picture, the guide would otherwise sit still forever (the burn-in GUIDE TIMEOUT exists to stop). It goes fullscreen after the timeout, as a film does.
+- Unchanged: the guide with nothing playing, the error screen, sign-out, the background, and the weather channel switched off all let the TV sleep. When the sleep timer runs out on CH 299, the hold lets go with the music.
+
+**Tests.** `ScreenAwakePolicyTests` (the rule with the weather flag) and `ScreenAwakeAppStateTests.testTheWeatherChannelHoldsLikeVideo` (through `WeatherController` and `AppState`: on screen, two views, sleep timer, retune, the Settings switch, tune away, and that an Observation watcher of `keepsScreenAwake` hears the change). Not checked on a real Apple TV.
+
+**Other products.** Roku already plays the weather music through a hidden `Video` node so the stick stays awake. The web tuner plays it through an `<audio>` element and holds no wake lock; whether a browser or TV lets its screen sleep there is not checked.
+
+**Store cut, 1.0.35 (60).** Version 1.0.35 and build 60 in all four configurations; a `content/changelog.json` entry with `released: false`, so the site still shows 1.0.34. Not uploaded. A device check on the low-end Apple TV HD did not happen: it was asleep, tvOS refuses a foreground launch then, and it needs pairing for anything that could wake it from the Mac.
 
 ## 2026-12-01 (site: Roku 1.0.14 is live, the site flip, the GitHub releases and the roku-v1.0.14 tag)
 
@@ -950,6 +1522,20 @@ The **SERVER SYNC** heading now matches the other Settings section labels.
 - Tag `v1.0.34` on `6a588b8f`, the merge of `appletv/1.0.34-next` (archived from its `e654f2e1`) into main, as `v1.0.33` sits on its merge. Lightweight, like the earlier ones. Only `tuner-v*` tags start the Docker workflow.
 
 **Half-done.** The GitHub release page for `v1.0.34` does not exist, and the README's "Full release notes" link points at it. The release email and the Discord post are drafted, not sent (`nostalgex-internal/marketing/2026-11-28/`). `npm run changelog:discord` prints an em dash in its title, so the Discord text was written by hand instead.
+
+## 2026-11-28 (Android release 14: closing the app on CHOOSE YOUR LIBRARIES no longer skips it, #338)
+
+**State.** Branch `android/release-14`, off `android/release-13` (`36a47bde`, the build in open testing). versionCode 14, versionName 1.0.0. Not on main, no AAB, not uploaded.
+
+**Why.** #338, the Android twin of #337 (Apple TV: `appletv/picker-owed`). The sign-in is saved before CHOOSE YOUR LIBRARIES shows and the screen lives only in memory, so closing the app there and opening it again read every library.
+
+**Changed.** A `libraryPickOwed` flag is saved with the sign-in (`Prefs`). `chooseLibrariesOrScan` sets it, reads the libraries and keeps it while the picker is offered (`LibraryPicker.pickStillOwed`); CONTINUE, a sign-in with nothing to choose, and sign-out clear it. `start()` asks `LibraryPicker.launchStep`: a saved sign-in that still owes the choice resumes that step before the unfinished-loads question and before any scan. The same rules as the Apple TV, including: a relaunch that cannot list any library keeps the choice owed for the next launch. One difference: Android's RETRY on the connection error screen calls `start()` again, so a retry after an unreachable launch asks for the picker again (on the Apple TV it loads the guide with every library and the picker returns on the next launch). A disconnect while the libraries are being read no longer lets the picker open for a signed-out app.
+
+**Measured.** Emulator `nx_tv_1080p`, headless, a Plex stand-in with two libraries (`projects/nostalgex-internal/android/release-14-2026-11-28/`), signed in through LOCAL SERVER (NO PLEX.TV). Release 13's code: app force-stopped on the picker and opened again, the guide loaded and the stand-in saw `/library/sections/1/all` and `/2/all`, no picker. This build: the same steps bring the picker back, one `/library/sections` request and no `/all` request before the choice; after CONTINUE a relaunch goes to the guide. Every request to the stand-in carried no token (I-057).
+
+**Tests.** `engine` `LibraryPickOwedTest` (5), `app` `LibraryPickOwedTest` (7: the saved flag over a relaunch, Jellyfin/Emby, CONTINUE, sign-out, the order of the launch steps), with `LibraryPickerGoldenTest` (11), `PlexLocalTest` (6) and `LocalPlexSignInTest` (12) unchanged and green. No vector moved.
+
+**Unverified.** Not run on a Google TV. The kill and relaunch was run on Plex (local server) only; Jellyfin and Emby share `chooseLibrariesOrScan`. The RETRY difference above is from reading the code, not run. A multi-server Plex relaunch where only one server answers lists one library and clears the flag (the Apple TV's known edge).
 
 ## 2026-11-28 (web 1.0.24, Roku 1.0.14 and Apple TV 1.0.34 land on main together)
 
@@ -1430,6 +2016,17 @@ What it shows. The gate waits when the projection reaches the stop line and appl
 
 **Next.** None for this post.
 
+## 2026-11-16 (Android release 11: the weather channel as Chad asked, live channels.json conditional, I-057)
+
+**State.** Branch `android/release-11`, off `android/release-10` (`8caa025e`). Not on main, no AAB, not uploaded.
+
+**Changed.**
+1. **CH 299 is one full-width bar** (Chad: "1 full width bar ... no scheduled sections because it's an unlimited loop channel"). One schedule entry spans all of time and is on now, so the guide draws one bar at the row colour at 13%, reading `LOCAL WEATHER  <temp>`; the cursor has nowhere to step; no UP NEXT; the info panel shows a full bar and LIVE. `WeatherLineupTest` holds it.
+2. **Weather screens.** The credits and UPDATED line are one small stack at the bottom left (16 px, lines 22 apart, text2 at 70%); the icons draw 15% smaller in whole-pixel cells (12, 7 and 6 in the 336, 192 and 168 slots), centred in their slots. The numbers are the web's (`web/weather-full-bar`).
+3. **Settings.** The WEATHER section left PLAYBACK & PICTURE: CHANNELS & BUNDLES has one LOCAL WEATHER link row (status `PLACE · ON` or `NOT SET`) that opens LOCATION, UNITS (AUTO, °F, °C) and SHOW LOCAL WEATHER. OK on the no-location card opens that page.
+4. **Live channels.json is conditional**: `If-None-Match` with the kept copy's ETag (the site answers ETag and 304), a 304 downloads and parses nothing, the bundled version is read off the first line instead of a second parse, and the check's time is logged. A new copy never triggers a rebuild; it is taken at the next one the app makes. Measured: the parse is 26 ms cold and 1 ms warm on the JVM, about 350 KB held per config (the old one is dropped on the swap); on the arm64 emulator a 304 check took 264 to 378 ms off the main thread.
+5. **I-057, LOCAL SERVER (NO PLEX.TV)** (the Apple TV's `appletv/i057-local-plex`): a button beside CANCEL on the Plex code screen opens an address page; the address gets :32400 when no port is typed; `/identity`, then `/library/sections` with no token; signed in with an empty token and a saved `plexNoPlexTv` flag that sign-out clears; server refresh never calls plex.tv for it; a 401 or 403 says to add the network to Plex's "List of IP addresses and networks that are allowed without auth"; X-Plex-Token is left out of every header and URL when empty (library, collections, metadata, posters, direct play and transcode URLs, timeline reports, stop). Tests: `PlexLocalTest` (6) and `LocalPlexSignInTest` (12: saved flag and relaunch, sign-out, account sign-in after it, the address check against a local server, 401 and 403, not Plex, 500, nothing answering, no token header or query on any call). Walked on the emulator against a stand-in (`android/emulator-2026-11-15/i057-*.png`, `i057-stub.py`): every stub request logged `TOKEN none`.
+
 ## 2026-11-16 (Apple TV 1.0.34 polish: the loading pattern in Settings)
 
 **State.** Branch `appletv/1.0.34-polish` off `ca4f530f` (1.0.33 build 58, already uploaded; this is not in it). Not pushed.
@@ -1524,6 +2121,21 @@ What it shows. The gate waits when the projection reaches the stop line and appl
 - The credits and the forecast's age are one small stack at the bottom left of every screen: the radar source's credit on the radar screen, DATA FROM MET NORWAY, UPDATED, at 16 px (the 25 they were, about 60%) in text-2 at 70% opacity, which still reads about 5.6:1 on the background, so the attribution stays legible.
 - Every weather icon is 15% smaller: whole-pixel cells of 12, 7 and 6 where they were 14, 8 and 7, centred in the same slots, so nothing else moves.
 - The weather settings moved from PLAYBACK & PICTURE to CHANNELS & BUNDLES: one LOCAL WEATHER row (its value is the place and ON or OFF, or NOT SET) that opens a page with LOCATION, UNITS and SHOW LOCAL WEATHER. The no-location card points there.
+
+## 2026-11-15 (Android release 10: LOCAL WEATHER at CH 299, and a live channels.json)
+
+**State.** Branch `android/release-10`, off `android/n016-library-rules` (release 9 plus N-016 option A), versionCode 10. Not on main, not uploaded. Chad asked for the weather channel on all platforms ("you can work towards a lot of these things for the releases including the weather channel for all platforms") and live channel updates before release.
+
+**Changed.**
+1. **LOCAL WEATHER, CH 299 (I-016).** A port of the web tuner's `scripts/nostalgex-weather.js` and `nostalgex-weather-screens.js` (branch `web/weather-channel`, the reference). `engine/Weather.kt` holds the rules and is held to `scripts/weather-golden.json` (`WeatherGoldenTest`, 12 tests: models for five cases, symbols, units, formats, compass, the 65 s loop, radar bands, frame times, bounding boxes, providers, postcodes; plus the place finder over the shipped shards). The picture is `weather/WeatherPainter.kt`, a Canvas port of the web's drawing (same coordinates, DM Mono and VT323, the 18 pixel icons), letterboxed into the tuner's 4:3 box or the whole screen. CURRENT, TODAY, 5-DAY and RADAR on the wall-clock loop (15, 15, 15, 20 seconds).
+2. **Data.** The forecast comes from `https://www.nostalgex.app/api/weather` with `X-Nostalgex-Client: android`, only while the channel is on screen (`WeatherController.activate/deactivate`: another channel, the sleep timer or the app leaving the foreground stops it), kept in `filesDir` and asked for again no sooner than 30 minutes. The place is typed in Settings and found in GeoNames shards bundled in the app (`public/weather/places`, copied into the assets at build time), so a search sends nothing. Radar: NOAA for the US, Environment Canada for Canada, DWD for Germany, each frame recoloured to the five bands (`RadarColour`), the Natural Earth basemap under it; anywhere else RADAR NOT AVAILABLE IN YOUR AREA. Music: the bundled original loop (`weather/music/local-forecast.m4a`) on a `MediaPlayer`, only while the channel is up, muted while Settings is open.
+3. **In the guide.** `Lineup.setWeather` adds the channel at its number when its switch is on and there are other channels (it never makes a guide of its own), with hour-long blocks `LOCAL WEATHER: <place>` and the forecast line in the info panel. It is outside the schedule packing (`WeatherLineupTest` shows every other channel's schedule is identical with or without it). A launch opens on it only when it was the last channel watched and OPEN ON LAST CHANNEL is on. Full screen has no Now Playing for it (Down does nothing).
+4. **Settings.** WEATHER under PLAYBACK & PICTURE: LOCATION (a page with a typed box and the matches), UNITS (AUTO, FAHRENHEIT, CELSIUS), SHOW THE WEATHER CHANNEL. Credits (MET Norway, GeoNames, radar sources, Natural Earth, the music) under ABOUT. The place and the choices live in their own preferences file, which the settings backup never includes.
+5. **Live channels.json (N-074).** `engine/LiveChannels.kt`: fetched from `https://www.nostalgex.app/channels.json` at launch and about every 24 hours behind everything else (8 second limit, never on the startup path), taken only if it loads with the same loader, names a version no older than the bundled copy, has channels with no id twice, and its optional `formatVersion` is one this build reads (absent means 1; the file has none today, so "a format this build understands" is a guard the site can raise later). Kept in `filesDir/channels-live.json`; read at launch before the bundled copy (and ignored once the bundled one is newer); applied at the next guide rebuild the app makes anyway. `LiveChannelsTest` (8): an invalid file is rejected and the kept copy stays.
+
+**Found.** Environment Canada's GeoMet refuses a `time` with milliseconds ("Date format error, expecting %Y-%m-%dT%H:%M:%SZ"), and the shared `parseTimeDimension` gives `...:00.000Z`. The Android request sends whole seconds for that source. The web tuner builds the same URL from the same times, so its Canada radar would fail the same way outside its tests (NOAA and DWD take either form). Also: the web's RADAR NOT AVAILABLE card still says "UNITED STATES AND CANADA FOR NOW"; Android says "UNITED STATES, CANADA AND GERMANY".
+
+**Seen** on the emulator (`projects/nostalgex-internal/android/emulator-2026-11-15/r10-*.png`), with a stand-in for the relay because `/api/weather` was 404 on nostalgex.app that evening. Real forecasts through the stand-in, real radar from NOAA, ECCC and DWD.
 
 ## 2026-11-15, night (Apple TV 1.0.33 (58): CH 299 LOCAL WEATHER, live channel rules)
 

@@ -71,6 +71,9 @@ const collectionInputs = { raw: [...rawCollections.values()], indexByServer: col
 const dynamic = packageOn ? franchises.build({ definitions, packageOn, enabledIDs, disabledIDs, items: indexed, bundleChannelIDs,
   stockChannels: supported.filter(entry => entry.channel.stock && canAir(entry) && bundleChannelIDs.includes(entry.channel.id))
     .map(({ channel, pool }) => ({ ...channel, itemPool: pool })),
+  // Published shared lineups predate the browser's franchise-number freeze.
+  // Keep their established admission rules when rebuilding from the index.
+  keepAll: true,
   itemKey, manifest: membership, exclusiveRules: catalog.exclusiveRules, collections: collectionInputs,
 }) : collections.materialize(collections.buildCandidates(collectionInputs.raw, collectionInputs.indexByServer, {
   classify: true, staticChannels, enabledKeys: selectedCollections, itemKey, manifest: membership,

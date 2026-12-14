@@ -25,6 +25,8 @@ class AppState {
         #endif
         self.preferenceSync.applier = self
         self.iCloudSyncEnabled = self.preferenceSync.isEnabled
+        // Unit tests call it themselves with a suite of their own.
+        if !Self.underUnitTests { migrateFranchiseDefaultsIfNeeded() }
 
         // UI tests run in a shared simulator environment; allow a launch argument to reset
         // persisted credentials so tests don't leak state across runs.
@@ -273,10 +275,11 @@ class AppState {
 
     var isConnected: Bool = false
     var isLoading: Bool = false
-    /// The one answer `RootView` writes to tvOS's idle timer: playback or a load the viewer is
-    /// watching holds the TV awake. See `ScreenAwakePolicy`.
+    /// The one answer `RootView` writes to tvOS's idle timer: playback, the weather channel on
+    /// screen, or a load the viewer is watching holds the TV awake. See `ScreenAwakePolicy`.
     var keepsScreenAwake: Bool {
-        ScreenAwakePolicy.keepsAwake(playbackState: playbackState, isLoading: isLoading, hasCredentials: hasCredentials)
+        ScreenAwakePolicy.keepsAwake(playbackState: playbackState, isLoading: isLoading, hasCredentials: hasCredentials,
+                                     weatherOnScreen: WeatherController.shared.holdsScreenAwake)
     }
 
     /// False until launch has finished reading the Keychain. RootView gates on this so a
@@ -287,6 +290,20 @@ class AppState {
     /// transient refusal) that the connect screen was on screen long enough to press,
     /// and the press appeared to "go straight through" when hydration landed underneath.
     var didAttemptCredentialHydration: Bool = false
+
+    /// First loads still running with nothing on screen yet (N-107): the launch's saved guide read
+    /// (or its full library load when there is none), TRY AGAIN, and the library read and first load
+    /// after a sign-in. None of those set `isLoading` for their whole length: reading the saved guide
+    /// never does (about four seconds on an Apple TV 4K, 1st gen, about 20 on an Apple TV HD), and a
+    /// sign-in reads the server's libraries before its load starts. While any is running, an empty
+    /// lineup means "not loaded yet", not "no channels". A count, not a flag, so a load started inside
+    /// another (a library pick resumed at launch) cannot end the outer one's wait.
+    var firstLoadHolds: Int = 0
+    var isAwaitingFirstLoad: Bool { firstLoadHolds > 0 }
+
+    /// "NO CHANNELS FOUND" (or CONNECTION FAILED) is for a load that has finished with no
+    /// channels, never for the time a first load is still on its way (N-107).
+    var showsEmptyChannels: Bool { channels.isEmpty && !isAwaitingFirstLoad }
 
     /// Bumped whenever a seasonal invite is answered. `seasonalBundleOnOffer` reads it so
     /// @Observable re-evaluates the guide: the silencing itself lives in UserDefaults,
@@ -452,6 +469,13 @@ class AppState {
     /// login screen say "finding your servers" instead of leaving the "waiting for
     /// authorization" message up during the (network-bound) discovery step.
     var isDiscoveringServers: Bool = false
+    /// Set when a Plex sign-in worked but no server could be reached (or plex.tv didn't send
+    /// the server list). The connect screen shows it in place of the backend picker, with
+    /// TRY AGAIN (`retryPlexDiscovery`). Cleared by a new sign-in, a success, or BACK.
+    var plexConnectHelp: ConnectHelp? = nil
+    /// The Plex token from that sign-in, so TRY AGAIN looks for servers again without a new
+    /// code at plex.tv/link. Memory only, never stored; gone with `plexConnectHelp`.
+    var pendingPlexDiscoveryToken: String? = nil
     /// Jellyfin Quick Connect code the user enters/approves in their dashboard.
     /// Displayed by the login screen while polling, analogous to `pinCode`.
     var jellyfinQuickConnectCode: String = ""
@@ -562,8 +586,8 @@ class AppState {
     /// Franchises the builder found in the library, stock folds included. Rebuilt after
     /// every enrichment pass and restored from the snapshot in between.
     var foundFranchises: [FoundFranchise] = []
-    /// Stable franchise ids the viewer switched on. Found franchises default OFF, except
-    /// the few the dictionary marks `defaultOn`. Kept as a plain string array in
+    /// Stable franchise ids the viewer switched on. Found franchises default OFF (since
+    /// 1.0.36 every one; `migrateFranchiseDefaultsIfNeeded` kept the old defaults on). Kept as a plain string array in
     /// UserDefaults so iCloud sync can carry it as-is.
     var enabledFranchiseIDs: Set<String> = Set(
         AppDefaults.standard.stringArray(forKey: AppState.enabledFranchisesKey) ?? []
@@ -573,6 +597,31 @@ class AppState {
     var disabledFranchiseIDs: Set<String> = Set(
         AppDefaults.standard.stringArray(forKey: AppState.disabledFranchisesKey) ?? []
     )
+    /// Ids the one-time former-defaults freeze (`migrateFranchiseDefaultsIfNeeded`) wrote into `enabledFranchiseIDs`,
+    /// not the viewer. They keep a found franchise on, but never switch on a short stock classic: only the viewer's
+    /// own switch does (2026-12-09). A viewer's choice for an id drops it from here. Synced with the switches
+    /// (`PreferenceSync.franchiseFreezeOnKey`), so a second Apple TV reads the freeze's ons the same way.
+    var franchiseFreezeOnIDs: Set<String> = AppState.underUnitTests ? [] : Set(
+        AppDefaults.standard.stringArray(forKey: AppState.franchiseFreezeOnKey) ?? []
+    )
+    /// Franchise pool key -> its static channel number (`FranchiseNumbering`), synced like the switches.
+    /// Unit tests start every AppState with no remembered numbers, so one test's map never numbers another's pool.
+    var franchiseNumberMap: [String: Int] = AppState.underUnitTests ? [:] : FranchiseNumbering.decode(
+        AppDefaults.standard.stringArray(forKey: PreferenceSync.franchiseNumbersKey) ?? []
+    )
+    nonisolated static let underUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    /// An install from before 1.0.36 that has not frozen its franchise numbers yet. Until the first build that
+    /// knows its franchises freezes them, every franchise keeps the old gate (3+ films), so the 12 hour rule never
+    /// takes away a channel the viewer already has. Cleared by `materializeDynamicChannels`.
+    var franchiseNumbersAwaitFreeze: Bool = !AppState.underUnitTests
+        && AppDefaults.standard.object(forKey: PreferenceSync.franchiseNumbersKey) == nil
+        && AppDefaults.standard.object(forKey: PreferenceSync.enabledBundlesKey) != nil
+    /// True once `foundFranchises` holds a real answer (a builder pass or a restored snapshot), so the freeze above
+    /// never happens on a lineup that has not found its franchises yet.
+    var foundFranchisesResolved = false
+    /// `EnrichmentService.franchiseRowCount` when `foundFranchises` was last built (nil: unknown, a snapshot from
+    /// before 1.0.36). Saved with the snapshot; a restore whose enrichment holds more rebuilds the franchises.
+    var foundFranchisesEnrichmentRows: Int?
     /// Enabled items per category that did not get a channel because the category's
     /// display range was full (see `DynamicChannelBlock.displayNumberEnd`). Zero normally.
     var dynamicChannelsOverCap: [DynamicChannelBlock: Int] = [:]

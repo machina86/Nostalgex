@@ -214,7 +214,12 @@ extension AppState {
         Analytics.track(.connectServerPickerConfirmed(backend: .plex, serverCount: servers.count))
         completePlexSignIn(token: token, servers: servers)
         needsServerSelection = false
-        Task { await presentLibrarySelectionOrScan() }
+        // Held from here, not inside the task: the picker is gone this frame and the load has not started (N-107).
+        firstLoadHolds += 1
+        Task {
+            defer { firstLoadHolds -= 1 }
+            await presentLibrarySelectionOrScan()
+        }
     }
 
     // MARK: - Library selection (I-054)
@@ -226,6 +231,20 @@ extension AppState {
     /// Settings-time choice from here on, not something carried in from whatever was
     /// last connected on this device.
     func presentLibrarySelectionOrScan() async {
+        // Signed in, no channels and no load yet while the libraries are read: the loading splash,
+        // not NO CHANNELS FOUND (N-107; seen after a Jellyfin sign-in on the simulator).
+        firstLoadHolds += 1
+        defer { firstLoadHolds -= 1 }
+        // That splash needs a headline too: with one, the loading screen shows the step rail and START OVER from the
+        // first frame. Without one it is the bare logo, and a server that stops answering after sign-in (60 s per
+        // request for Emby and Jellyfin, a request per server for Plex) would leave the viewer no way out.
+        // START OVER and a disconnect move the library session on, so a read they abandoned can tell, when its server
+        // finally answers, that a later sign-in owns the screen now: it must not clear that sign-in's headline or act
+        // on its own stale list.
+        let session = librarySessionGeneration
+        let headline = "FINDING YOUR SERVERS..."
+        loadingMessage = headline
+        defer { if librarySessionGeneration == session, loadingMessage == headline { loadingMessage = "" } }
         // Owed from here: the sign-in is already saved, so a relaunch before the choice is made must come back here.
         LibrarySectionSelectionStore.pickOwed = true
         // A relaunch that resumes an owed pick is not a new sign-in: whatever is saved stays (a viewer may have
@@ -238,8 +257,9 @@ extension AppState {
         }
 
         let sections = await loadAllLibrarySections()
-        // START OVER or a disconnect while the libraries were being read: nothing is signed in to choose for.
-        guard hasCredentials else { return }
+        // START OVER or a disconnect while the libraries were being read: nothing is signed in to choose for, or a
+        // newer sign-in is choosing for itself.
+        guard hasCredentials, librarySessionGeneration == session else { return }
         availableLibrarySections = sections
 
         // A hidden library is always worth a screen, even alone: it starts off, so without the
@@ -303,7 +323,11 @@ extension AppState {
         needsLibrarySelection = false
         pendingLibrarySections = []
         LibrarySectionSelectionStore.pickOwed = false
-        Task { await loadLibrary() }
+        firstLoadHolds += 1
+        Task {
+            defer { firstLoadHolds -= 1 }
+            await loadLibrary()
+        }
     }
 
     /// Launch, after the saved sign-in is read: a sign-in that ended at CHOOSE YOUR LIBRARIES (the app was closed
@@ -312,13 +336,9 @@ extension AppState {
     func resumeLibraryPickIfOwed() async -> Bool {
         guard hasCredentials, LibrarySectionSelectionStore.pickOwed else { return false }
         isResumingLibraryPick = true
-        // A headline puts the step rail and START OVER up straight away. With none, LoadingScreenMode shows the bare
-        // logo, and an unreachable server (60 s for Emby and Jellyfin) would leave no way out.
-        loadingMessage = "FINDING YOUR SERVERS..."
-        defer {
-            isResumingLibraryPick = false
-            loadingMessage = ""
-        }
+        // presentLibrarySelectionOrScan puts up the FINDING YOUR SERVERS... headline, so the step rail and START OVER
+        // show straight away, and clears it only while this sign-in still owns the screen.
+        defer { isResumingLibraryPick = false }
         await presentLibrarySelectionOrScan()
         return true
     }
@@ -576,6 +596,7 @@ extension AppState {
     func enterDemoMode() {
         // Wipe any half-finished auth state
         cancelPINAuth()
+        dismissPlexConnectHelp()
         errorMessage = nil
         authError = nil
         lastFailureDiagnostic = nil
@@ -789,10 +810,20 @@ extension AppState {
 
         pinPollTask?.cancel()
         authError = nil
+        dismissPlexConnectHelp()
         isAuthInProgress = true
         pinCode = ""
         currentAuthAttempt = (.plex, .pin)
         Analytics.track(.connectStarted(backend: .plex, method: .pin))
+        if Self.uiTestPlexDiscoveryFixture != nil {
+            // UI tests: no code to link, straight to the discovery the fixture answers.
+            pinPollTask = Task {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                await runPlexDiscovery(token: "ui-test-fixture")
+            }
+            return
+        }
         pinPollTask = Task {
             // An Apple TV that just woke up can have no route yet; that fails instantly
             // rather than timing out, so a single attempt flashed the PIN screen and bounced
@@ -946,6 +977,7 @@ extension AppState {
         playbackTracker = nil
         outgoing?.stop()
         cancelPINAuth()
+        dismissPlexConnectHelp()
         invalidatePlaybackAttempt()
         cancellables.removeAll()
         stopActiveTranscodeIfNeeded()
@@ -1015,55 +1047,7 @@ extension AppState {
                 }
                 do {
                     if let authToken = try await PlexAPIService.checkPIN(id: id) {
-                        isDiscoveringServers = true
-                        do {
-                            let result = try await PlexAPIService.discoverServers(token: authToken)
-                            isDiscoveringServers = false
-                            availableServers = result.reachable.map {
-                                ServerRef(machineIdentifier: $0.machineIdentifier, name: $0.name, baseURL: $0.bestReachableURI, owned: $0.owned, token: $0.token)
-                            }
-
-                            guard !availableServers.isEmpty else {
-                                // Differentiate "no server on the account" from "server(s)
-                                // exist but none reachable" — very different fixes for the user.
-                                let n = result.totalServers
-                                if n == 0 {
-                                    authError = "Signed in, but no Plex Media Server was found on your account. Set up Plex on a computer or NAS (with media), make sure it's running, then try again."
-                                } else if result.ownedServers == 0 {
-                                    // Shared-only user: they don't own the server, so "enable
-                                    // Remote Access" is the wrong advice — only the owner can.
-                                    authError = "Signed in, but the shared library you have access to isn't reachable right now (\(n) found, none reachable). Ask the server's owner to confirm it's online and Remote Access is on, then try again."
-                                } else {
-                                    authError = "Signed in, but couldn't reach your Plex server from this network (\(n) found, none reachable). Make sure the server is running and Remote Access is enabled, then try again."
-                                }
-                                Analytics.track(.connectFailed(backend: .plex, reason: "no_reachable_server"))
-                                isAuthInProgress = false
-                                currentAuthAttempt = nil
-                                break
-                            }
-
-                            isAuthInProgress = false
-                            currentAuthAttempt = nil
-                            pinCode = ""
-                            justAuthenticated = true
-                            lastFailureDiagnostic = nil
-                            Analytics.track(.connectCompleted(backend: .plex, serverCount: availableServers.count))
-                            if availableServers.count == 1 {
-                                completePlexSignIn(token: authToken, servers: availableServers)
-                                await presentLibrarySelectionOrScan()
-                            } else {
-                                // Held in memory until the picker confirms; the token is
-                                // persisted together with the chosen servers.
-                                token = authToken
-                                needsServerSelection = true
-                            }
-                        } catch {
-                            isDiscoveringServers = false
-                            Analytics.track(.connectFailed(backend: .plex, reason: "server_discovery_failed"))
-                            authError = "Signed in, but couldn't reach plex.tv to find your servers. Check your connection and try again."
-                            isAuthInProgress = false
-                            currentAuthAttempt = nil
-                        }
+                        await runPlexDiscovery(token: authToken)
                         break
                     }
                 } catch PlexAPIService.PINError.expired {
@@ -1076,6 +1060,110 @@ extension AppState {
                 }
             }
         }
+    }
+
+    /// Finds the account's servers once the code is approved, or again from TRY AGAIN on the
+    /// "can't reach" screen. Nothing reachable keeps the token in memory and puts up that
+    /// screen (`plexConnectHelp`); the analytics reasons are the same ones as before it.
+    func runPlexDiscovery(token authToken: String) async {
+        isDiscoveringServers = true
+        do {
+            let result = try await Self.discoverPlexServers(token: authToken)
+            isDiscoveringServers = false
+            guard !Task.isCancelled else { return }
+            availableServers = result.reachable.map {
+                ServerRef(machineIdentifier: $0.machineIdentifier, name: $0.name, baseURL: $0.bestReachableURI, owned: $0.owned, token: $0.token)
+            }
+
+            guard !availableServers.isEmpty else {
+                // "No server on the account", "only shared servers" and "your server didn't
+                // answer" have different fixes, so each gets its own steps.
+                plexDiscoveryFailed(token: authToken,
+                                    problem: ConnectHelp.plexProblem(totalServers: result.totalServers,
+                                                                     ownedServers: result.ownedServers),
+                                    reason: "no_reachable_server")
+                return
+            }
+
+            dismissPlexConnectHelp()
+            isAuthInProgress = false
+            currentAuthAttempt = nil
+            pinCode = ""
+            justAuthenticated = true
+            lastFailureDiagnostic = nil
+            Analytics.track(.connectCompleted(backend: .plex, serverCount: availableServers.count))
+            if availableServers.count == 1 {
+                completePlexSignIn(token: authToken, servers: availableServers)
+                await presentLibrarySelectionOrScan()
+            } else {
+                // Held in memory until the picker confirms; the token is
+                // persisted together with the chosen servers.
+                token = authToken
+                needsServerSelection = true
+            }
+        } catch {
+            isDiscoveringServers = false
+            guard !Task.isCancelled else { return }
+            plexDiscoveryFailed(token: authToken, problem: .plexTVUnreachable, reason: "server_discovery_failed")
+        }
+    }
+
+    private func plexDiscoveryFailed(token authToken: String, problem: ConnectHelp.Problem, reason: String) {
+        Analytics.track(.connectFailed(backend: .plex, reason: reason))
+        authError = nil
+        plexConnectHelp = ConnectHelp(problem)
+        pendingPlexDiscoveryToken = authToken
+        isAuthInProgress = false
+        currentAuthAttempt = nil
+        pinCode = ""
+    }
+
+    /// TRY AGAIN on the "can't reach" screen: the same sign-in, servers looked for again.
+    /// Counted as a new connect attempt (started, then completed or failed), as before.
+    func retryPlexDiscovery() {
+        guard let authToken = pendingPlexDiscoveryToken, !isAuthInProgress else { return }
+        pinPollTask?.cancel()
+        authError = nil
+        isAuthInProgress = true
+        // Set now, not in the task, so the code screen never shows for a frame.
+        isDiscoveringServers = true
+        pinCode = ""
+        currentAuthAttempt = (.plex, .pin)
+        Analytics.track(.connectStarted(backend: .plex, method: .pin))
+        pinPollTask = Task { await runPlexDiscovery(token: authToken) }
+    }
+
+    /// BACK on that screen, a new sign-in, or a success: the held token goes too.
+    func dismissPlexConnectHelp() {
+        plexConnectHelp = nil
+        pendingPlexDiscoveryToken = nil
+    }
+
+    private static func discoverPlexServers(token: String) async throws -> PlexAPIService.DiscoveryResult {
+        if let fixture = uiTestPlexDiscoveryFixture {
+            try? await Task.sleep(for: .seconds(1))
+            switch fixture {
+            case "shared": return .init(reachable: [], totalServers: 2, ownedServers: 0)
+            case "none": return .init(reachable: [], totalServers: 0, ownedServers: 0)
+            case "plextv": throw URLError(.notConnectedToInternet)
+            default: return .init(reachable: [], totalServers: 1, ownedServers: 1)
+            }
+        }
+        return try await PlexAPIService.discoverServers(token: token)
+    }
+
+    /// `-uiTestPlexDiscovery owned|shared|none|plextv`: a Plex sign-in whose discovery fails
+    /// that way, with no code to link, so the "can't reach" screen can be walked and shot.
+    /// Debug builds under a harness root only; a viewer's Apple TV never fakes a sign-in.
+    static var uiTestPlexDiscoveryFixture: String? {
+        #if DEBUG
+        guard TestLaunchFlags.isolationActive else { return nil }
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-uiTestPlexDiscovery"), flag + 1 < arguments.count else { return nil }
+        return arguments[flag + 1]
+        #else
+        return nil
+        #endif
     }
 
     // MARK: - Jellyfin Auth
