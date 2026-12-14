@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-13 (Align bundle labels with the web guide rows)
+
+**Found.** The bundle labels sat one status-bar height above the channel rows in the shared guide. The browser fixture measured a 34 px offset on desktop, 24 px at TV width, and 30 px at phone width.
+
+**Changed.** The bundle labels are positioned over the scrollable rows and clipped at the same edges. They update when the row area resizes, including when the shared-guide status bar changes height.
+
 ## 2026-12-13 (Give Plex HLS startup time to fetch its first segment)
 
 **Found.** A browser trace showed HTTP 200 for the Plex decision and both playlists, followed by a canceled video segment and the tuner retrying at 1080p. Later segment responses were blocked by CORS. The web tune fixture reproduced an eight-second startup deadline, even before the player reached `playing`.

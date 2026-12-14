@@ -3874,11 +3874,12 @@
   :root { --g-stripe: 20px; }
   @media (max-width: 1024px) and (orientation: portrait), (max-width: 1024px) and (pointer: coarse), (orientation: landscape) and (max-height: 500px) { :root { --g-stripe: 14px; } }
   .guide-grid { position: relative; }
+  .grid-rows { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .grid-body { position: relative; }
   .grid-header { padding-left: var(--g-stripe); position: relative; }
   .grid-stripe-cell { width: var(--g-stripe); flex-shrink: 0; background: var(--stripe, rgba(255,255,255,0.10)); }
   .grid-stripe-cell.starts { box-shadow: inset 0 2px 0 #0a0a2a; }
-  .grid-stripe-overlay { position: absolute; left: 0; top: calc(var(--g-head) * var(--gt-header)); bottom: 0; width: calc(var(--g-stripe) + 10px); pointer-events: none; overflow: hidden; z-index: 3; }
+  .grid-stripe-overlay { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--g-stripe) + 10px); pointer-events: none; overflow: hidden; z-index: 3; }
   .grid-stripe-label {
     position: absolute; left: 0; width: var(--g-stripe); display: flex; align-items: center; justify-content: flex-start;
     writing-mode: vertical-rl; transform: rotate(180deg);
@@ -4294,11 +4295,13 @@
       <div class="grid-channel-col">CHANNEL</div>
       <div class="grid-time-slots" id="grid-time-slots"></div>
     </div>
-    <!-- The package stripe's names, written up the stripe (GuideStripeViews.swift); placed from the scroll. -->
-    <div class="grid-stripe-overlay" id="grid-stripe-overlay" aria-hidden="true"></div>
     <!-- The package list (the Apple TV's BundleJumpSidebar): Left at the start of the guide. -->
     <div class="pkg-list" id="pkg-list" role="dialog" aria-modal="true" aria-label="Bundles"></div>
-    <div class="grid-body" id="grid-body" tabindex="0" aria-label="Channel guide. Up and Down browse, Enter tunes in."></div>
+    <div class="grid-rows">
+      <div class="grid-body" id="grid-body" tabindex="0" aria-label="Channel guide. Up and Down browse, Enter tunes in."></div>
+      <!-- The package stripe's names stay over the visible rows as the body scrolls. -->
+      <div class="grid-stripe-overlay" id="grid-stripe-overlay" aria-hidden="true"></div>
+    </div>
     <!-- The empty guide area while a load runs with the guide on screen (scripts/nostalgex-library-load.js). -->
     <div class="guide-loading" id="guide-loading" role="status" aria-live="polite">
       <div class="guide-loading-title" id="guide-loading-title"></div>
@@ -15019,7 +15022,9 @@
   }
   document.addEventListener('DOMContentLoaded', () => {
     const b = document.getElementById('grid-body');
-    if (b) b.addEventListener('scroll', () => requestAnimationFrame(updateStripeLabels), { passive: true });
+    if (!b) return;
+    b.addEventListener('scroll', () => requestAnimationFrame(updateStripeLabels), { passive: true });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(updateStripeLabels).observe(b);
   });
 
   // Left at the start of the guide: onto the stripe, on the package of the row the cursor was on.

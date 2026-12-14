@@ -117,6 +117,39 @@ async function flow(label, width, height, dpr = 1) {
   const groups = await page.evaluate(() => guideStripeGroups().map((g) => ({ pkg: g.pkg && g.pkg.name, first: g.first, count: g.count })));
   check(`${label}: one bundle stripe covers the first two channels`, groups.length === 2 && !!groups[0].pkg && groups[0].first === 0 && groups[0].count === 2, JSON.stringify(groups));
 
+  const bounds = await page.evaluate(() => {
+    const statusBar = document.getElementById('guide-source-bar');
+    document.getElementById('guide-source').textContent = 'Shared TV guide';
+    const body = document.getElementById('grid-body');
+    const rows = body.querySelectorAll('[data-channel-id]');
+    const measure = () => {
+      updateStripeLabels();
+      const stripe = document.querySelector('.grid-stripe-label').getBoundingClientRect();
+      return {
+        top: stripe.top - Math.max(body.getBoundingClientRect().top, rows[0].getBoundingClientRect().top),
+        bottom: stripe.bottom - Math.min(body.getBoundingClientRect().bottom, rows[1].getBoundingClientRect().bottom),
+      };
+    };
+    const standalone = measure();
+    statusBar.hidden = false;
+    const shared = measure();
+    // Add enough content below these fixture channels to scroll at every viewport size.
+    const spacer = document.createElement('div');
+    spacer.style.height = body.clientHeight + 'px';
+    body.appendChild(spacer);
+    body.scrollTop = rows[0].offsetHeight / 4;
+    const scrolled = { ...measure(), scrollTop: body.scrollTop };
+    spacer.remove();
+    body.scrollTop = 0;
+    statusBar.hidden = true;
+    updateStripeLabels();
+    return { standalone, shared, scrolled };
+  });
+  for (const [mode, edge] of Object.entries(bounds)) {
+    check(`${label}: the ${mode} bundle label aligns with both channel row edges`, Math.abs(edge.top) < 1.5 && Math.abs(edge.bottom) < 1.5, JSON.stringify(edge));
+  }
+  check(`${label}: the shared guide scrolled through the bundle`, bounds.scrolled.scrollTop > 0);
+
   const start = await shown(page);
   check(`${label}: at the start the cursor, the info panel and the playing channel are one channel`, start.focus === start.playing && start.tag.includes(start.playing), JSON.stringify(start));
 
