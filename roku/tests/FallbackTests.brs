@@ -128,6 +128,10 @@ function NxRunFallbackTests() as Integer
     NxCheck(r, "empty playlist", NxFirstMediaUrl("#EXTM3U" + Chr(10), "http://h/a.m3u8"), "")
 
     ' What each rung asks of the server.
+    plexBase = "https://plex.example.test/video/:/transcode/universal/"
+    plexQuery = "?path=%2Flibrary%2Fmetadata%2F123&session=session-1&offset=678&X-Plex-Client-Profile-Extra=a%2Bb"
+    NxCheck(r, "Plex decision preserves the manifest query", NxPlexDecisionUrl(plexBase + "start.m3u8" + plexQuery), plexBase + "decision" + plexQuery)
+    NxCheck(r, "Plex decision is only for Plex transcodes", NxPlexDecisionUrl("https://plex.example.test/library/parts/123/file.mp4"), "")
     NxCheck(r, "Plex server stream adds nothing", NxPlexRungQuery("server"), "")
     NxCheck(r, "Plex 1080p", NxPlexRungQuery("capped"), "&maxVideoBitrate=12000&videoQuality=90&videoResolution=1920x1080")
     NxCheck(r, "Jellyfin/Emby 1080p", NxMbVideoQuery(29000, "capped"), "&VideoBitrate=8000000&MaxWidth=1920&AllowVideoStreamCopy=false")

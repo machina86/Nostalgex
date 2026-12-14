@@ -57,8 +57,25 @@ sub Main()
     m.sharedGuideValidUntil = nowSec() + 60
     closeExpiredSharedGuide()
     checkPlayback(m.video.control = "stop" and m.top.action = "serverGuideExpired", "explicit loss of guide authorization still stops playback")
+
+    preparePlayback("stopped")
+    m.video.control = "stop"
+    m.preparing = { task: { testId: "current" } }
+    onStartDecision(decisionEvent("superseded"))
+    checkPlayback(m.preparing.task.testId = "current", "an old Plex decision cannot take over a newer tune")
+    onStartDecision(decisionEvent("current"))
+    checkPlayback(m.preparing = invalid and m.video.control = "stop", "a Plex decision cannot start a tune after the guide expires")
+    checkPlayback(m.resumeSharedTune and m.playing = invalid, "the refreshed guide can retry from its live position")
     print "SHARED GUIDE PLAYBACK SMOKE PASSED"
 end sub
+
+function decisionEvent(id as String) as Object
+    return { node: { testId: id, IsSameNode: function(other as Object) as Boolean
+        return m.testId = other.testId
+    end function }, GetRoSGNode: function() as Object
+        return m.node
+    end function }
+end function
 
 sub preparePlayback(state as String)
     GetGlobalAA().guideNodes = { sharedGuideWait: { visible: false }, info: { visible: true },

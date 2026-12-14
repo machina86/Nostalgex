@@ -28,7 +28,9 @@ const movies = Array.from({ length: 56 }, (_, i) => ({ ratingKey: String(i + 1),
   duration: 9012345, Guid: [{ id: 'tmdb://42' }], Media: [{ Part: [{ key: '/fixture-private-media-path' }] }], token: 'fixture-raw-token' }));
 const shows = [{ ratingKey: '500', type: 'show', title: 'Fixture Show', Genre: [{ tag: 'Comedy' }], Guid: [{ id: 'tmdb://999' }] }];
 const episodes = [{ ratingKey: '501', type: 'episode', grandparentRatingKey: '500', parentIndex: 1, index: 2,
-  duration: 1234567, title: 'Fixture Episode' }];
+  duration: 17 * 60 * 60_000, title: 'Fixture Episode', Media: [
+    { duration: 2878345, Part: [{ duration: 2878345 }] }, { duration: 3000000 },
+  ] }];
 async function fetch(url, options) {
   const parsed = new URL(url), path = parsed.pathname, query = parsed.searchParams;
   requests.push({ path, query, token: options.headers['X-Plex-Token'], redirect: options.redirect });
@@ -56,7 +58,9 @@ async function fetch(url, options) {
   else if (path.endsWith('/collections/700/children')) rows = [
     ...movies.map(movie => ({ ratingKey: movie.ratingKey, librarySectionID: 1 })), { ratingKey: '888', librarySectionID: 3 },
   ];
-  else rows = path.includes('/sections/1/') ? movies : query.get('type') === '2' ? shows
+  else if (mode === 'fallback' && path.endsWith('/allLeaves')) {
+    rows = episodes.map(row => ({ ...row, duration: 1234567, Media: [{ Part: [{ duration: 1000 }, {}] }] }));
+  } else rows = path.includes('/sections/1/') ? movies : query.get('type') === '2' ? shows
     : mode === 'fallback' && query.get('type') === '4' ? shows : episodes;
   const windowStart = mode === 'duplicate' ? 0 : start;
   return json({ MediaContainer: { offset: start, totalSize: rows.length, Metadata: rows.slice(windowStart, windowStart + size) } });
@@ -80,6 +84,7 @@ try {
   equal(rows[0].duration, 150); equal(rows[0].exactDurationSeconds, 9012.345); equal(rows[0].tmdbID, 42);
   equal(rows.at(-1).seTag, 'S01E02'); equal(rows.at(-1).title, 'Fixture Show'); equal(rows.at(-1).tmdbID, 999);
   equal(rows.at(-1).genres, ['Comedy']);
+  equal(rows.at(-1).duration, 47); equal(rows.at(-1).exactDurationSeconds, 2878.345);
   const original = await readFile(file, 'utf8');
   for (const hidden of ['fixture-account-token', 'fixture-resource-token', 'fixture-raw-token', 'fixture-private-media-path', serverUrl]) {
     equal(original.includes(hidden), false);
@@ -125,6 +130,7 @@ try {
   verified = true; mode = 'fallback'; await index.update();
   equal(requests.some(r => r.path === '/library/metadata/500/allLeaves'), true);
   equal((await read()).at(-1).title, 'Fixture Show');
+  equal((await read()).at(-1).exactDurationSeconds, 1234.567);
   equal(index.status().items, 57);
   base = scope(); mode = 'ok';
   draft.lineup.collections.push({ providerServerId: grant.providerServerId, collectionId: '700' });

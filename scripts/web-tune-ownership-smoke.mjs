@@ -98,6 +98,7 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
     console: { log() {}, warn() {}, error() {} }, URL: FixtureURL, URLSearchParams, AbortController,
     Blob: class { constructor(parts) { this.parts = parts; } }, crypto: { randomUUID: () => `generated-${++seq}` },
     currentChannel: null, isDemoMode: false, mediaBackend: backend, plexServerUrl: 'https://fixture.invalid', plexToken: 'fixture-token', jellyfinUserId: 'fixture-user',
+    selectedSharedPlexServer: async () => ({ url: context.plexServerUrl, token: context.plexToken }),
     jellyfinAuthHeader: () => `fixture-auth-${context.plexToken}`, getClientId: () => 'fixture-device',
     playbackTracker: null, currentPlayingItem: null, hlsInstance: null, syncPlexActivity: reporting,
     videoMuted: false, consecutivePlaybackFailures: 0,
@@ -127,7 +128,7 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
     // Open on last channel: remembering the tuned channel is storage, driven for real by scripts/open-last-channel-browser-smoke.mjs.
     rememberLastChannel() {},
     buildSubtitleUrl: item => `https://fixture.invalid/subtitles/${item.ratingKey}`,
-    clearVideoError() {}, showVideoError: error => failures.push(error), showPlaybackFailure: error => failures.push(error), classifyPlaybackFailure: details => details,
+    clearVideoError() {}, showVideoError: error => failures.push(error), showPlaybackFailure: error => failures.push(error),
     document: {
       fullscreenElement: null,
       getElementById: id => id === 'plex-video' ? video : element(id),
@@ -159,6 +160,7 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
   context.window = context;
   vm.createContext(context);
   const production = urls + streamQualityModule + playbackInfoModule + recoveryModule
+    + between('  const BACKEND_NAMES =', '  function showPlaybackFailure(')
     + between('  let activeTranscodeSession = null;', "  let appState = 'connect'")
     + between('  function switchChannel(', '  async function getJellyfinTranscodeUrl(')
     + between('  async function getJellyfinTranscodeUrl(', '  // ── Playback tracking')
@@ -170,7 +172,7 @@ function fixture({ hls = false, backend = 'jellyfin', subtitles = false, reporti
   let ended = 0;
   // Observe advancement without synthesizing another schedule; failure/timer handlers remain production.
   if (!realAdvancement) context.onItemEnded = () => { ended++; };
-  function tune(item, channelId = 1) { context.currentChannel = channelId; return context.playCurrentItem(item, { id: channelId }); }
+  function tune(item, channelId = 1, shared = false) { context.currentChannel = channelId; return context.playCurrentItem(item, { id: channelId, shared }); }
   function select(item, channelId = 1) {
     let channel = context.CHANNELS.find(ch => ch.id === channelId);
     if (!channel) {
@@ -263,6 +265,68 @@ await test('Plex manifest starts follow the matching decision on first tune and 
     assert.equal(new URL(instance.src).search, f.decisions[index].url.search);
   }
   assert.notEqual(f.decisions[0].url.searchParams.get('session'), f.decisions[1].url.searchParams.get('session'));
+});
+await test('the shared Plex tune waits for its first HLS segment and restores the normal stall timeout once playing', async () => {
+  const f = fixture({ backend: 'plex', hls: true });
+  await f.tune({ ...transcode('A'), offsetSeconds: 900 }, 1, true);
+  f.hlsInstances[0].events.manifest();
+  f.video.onwaiting();
+  const [startupId, startup] = [...f.timers][0];
+  assert.equal(startup.delay, 20000);
+  f.video.ontimeupdate();
+  f.video.onwaiting();
+  assert.equal(f.timers.get(startupId), startup, 'repeat startup events cannot postpone the deadline');
+  assert.equal(f.hlsInstances[0].destroyed, false);
+  f.video.onplaying();
+  assert.equal(f.timers.has(startupId), false);
+  assert.equal([...f.timers.values()][0].delay, 8000);
+});
+await test('a shared Plex startup timeout still retries only the current tune', async () => {
+  const f = fixture({ backend: 'plex', hls: true });
+  await f.tune({ ...transcode('A'), offsetSeconds: 900 }, 1, true);
+  f.hlsInstances[0].events.manifest();
+  f.video.onwaiting();
+  const startup = [...f.timers.values()][0];
+  startup.fn();
+  await flush();
+  assert.equal(f.hlsInstances[0].destroyed, true);
+  assert.equal(new URL(f.hlsInstances[1].src).searchParams.get('offset'), '900');
+  assert.equal(new URL(f.hlsInstances[1].src).searchParams.get('videoResolution'), '1920x1080');
+  await f.tune(transcode('B'), 2);
+  startup.fn();
+  assert.equal(f.hlsInstances.length, 3);
+  f.hlsInstances[2].events.manifest();
+  f.video.onwaiting();
+  assert.equal([...f.timers.values()][0].delay, 8000);
+});
+await test('Plex decision and HLS status distinguish a failed stream from a refusal', async () => {
+  for (const [status, kind] of [[0, 'streamUnavailable'], [400, 'serverRefused']]) {
+    const f = fixture({ backend: 'plex', hls: true });
+    await f.tune({ ...transcode('A'), _cappedRetry: true });
+    f.hlsInstances[0].events.error('error', {
+      fatal: true, details: 'manifestLoadError', type: 'network', response: { code: status },
+    });
+    assert.equal(f.failures[0].kind, kind);
+  }
+});
+await test('a Plex decision that receives no response preserves a status-less connection failure', async () => {
+  const f = fixture({ backend: 'plex', hls: true, holdPlexDecision: true });
+  const pending = f.tune({ ...transcode('A'), _cappedRetry: true });
+  await flush();
+  f.decisions[0].reject(new Error('fixture network failure'));
+  await pending;
+  f.hlsInstances[0].events.error('error', { fatal: true, details: 'manifestLoadError', type: 'network' });
+  assert.equal(f.failures[0].kind, 'serverUnreachable');
+});
+await test('a profile 5 decision still explains an actual Plex HTTP 400', async () => {
+  const f = fixture({ backend: 'plex', hls: true, holdPlexDecision: true });
+  const pending = f.tune(transcode('A'));
+  await flush();
+  f.decisions[0].resolve({ ok: true, json: async () => ({ MediaContainer: { transcodeDecisionText: 'DoVi (Profile 5)' } }) });
+  await pending;
+  f.hlsInstances[0].events.error('error', { fatal: true, details: 'manifestLoadError', type: 'network', response: { code: 400 } });
+  assert.equal(f.failures[0].kind, 'dolbyVision5');
+  assert.equal(f.decisions.length, 1);
 });
 await test('changing channels aborts the old Plex decision before any old manifest starts', async () => {
   const f = fixture({ backend: 'plex', hls: true, holdPlexDecision: true });

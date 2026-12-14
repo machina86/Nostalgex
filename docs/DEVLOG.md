@@ -3,6 +3,20 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-13 (Give Plex HLS startup time to fetch its first segment)
+
+**Found.** A browser trace showed HTTP 200 for the Plex decision and both playlists, followed by a canceled video segment and the tuner retrying at 1080p. Later segment responses were blocked by CORS. The web tune fixture reproduced an eight-second startup deadline, even before the player reached `playing`.
+
+**Changed.** A shared Plex HLS tune can wait 20 seconds for playback to start. Repeated waiting and seek events cannot push that deadline back. After playback starts, the existing eight-second stall timeout applies. The capped retry still uses the current tune's offset. The cause of the later CORS responses remains unverified.
+
+## 2026-12-13 (Shared Plex episode runtimes and Roku stream startup)
+
+**Found.** A Plex index fixture scheduled a 17-hour airing from an episode record even though the first media version reported 47 minutes. The shared Roku tuner also requested the HLS manifest without the playback decision that the web tuner already makes.
+
+**Changed.** The shared index uses the first media version's duration when Plex provides it for an episode. Shared Roku tunes ask Plex for a playback decision before starting the matching HLS request. The request is bounded to five seconds and abandoned tunes cannot start playback when their decision arrives. The web tuner uses the setup response to distinguish a stream load failure with no readable HTTP status from a connection failure.
+
+**Half-done.** The changes are on `feature/server-sync`. The index, shared guide, Roku interpreter and web tuner fixtures cover the duration mismatch, tune ownership and browser error classification. The reported Plex responses and playback on physical Roku still need verification.
+
 ## 2026-12-09 (Show TV posters in the web and Roku guides)
 
 **Found.** The shared guide supplied the episode's playback ID but omitted the series ID already in the Plex index. The web and Roku poster chains also tried the episode still when the season and series posters failed.

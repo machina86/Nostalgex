@@ -32,7 +32,12 @@ function itemMetadata(row) {
 }
 
 function program(row, library, source, show) {
-  const duration = minutesFromPlexMs(number(row.duration));
+  // Shared Plex playback selects mediaIndex=0. Use that episode's runtime
+  // when Plex supplies it, since the episode-level duration can disagree.
+  const media = show ? row.Media?.[0] : null;
+  const durationMs = number(media?.duration) ||
+    (media?.Part?.length === 1 ? number(media.Part[0]?.duration) : 0) || number(row.duration);
+  const duration = minutesFromPlexMs(durationMs);
   if (duration <= 0) return null;
   const metadata = show ?? itemMetadata(row);
   const musicSection = /music.?video|^music$|^mv[s]?$/i.test(library.name.trim());
@@ -42,7 +47,7 @@ function program(row, library, source, show) {
     providerKind: source.providerKind, providerServerId: source.providerServerId, libraryId: library.id, ratingKey: String(row.ratingKey),
     librarySource: musicVideo ? 'musicVideo' : show ? 'tv' : 'movie', duration,
     genres: musicSection && !metadata.genres.some(genre => /music/i.test(genre)) ? [...metadata.genres, 'Music Video'] : metadata.genres,
-    exactDurationSeconds: exactSecondsFromPlexMs(row.duration), viewCount: number(row.viewCount), addedAt: number(row.addedAt),
+    exactDurationSeconds: exactSecondsFromPlexMs(durationMs), viewCount: number(row.viewCount), addedAt: number(row.addedAt),
     summary: text(row.summary, 1024), ...(show ? { showKey: String(row.grandparentRatingKey), episodeTitle: text(row.title, 256),
       season, episode, tmdbID: metadata.tmdbID ?? tmdbId(row),
       seTag: `${season ? 'S' + String(season).padStart(2, '0') : ''}${episode ? 'E' + String(episode).padStart(2, '0') : ''}`,

@@ -280,6 +280,7 @@ sub onGuide()
         setSharedGuideWaiting(false)
         if shared.cacheTag <> invalid and shared.cacheTag = m.sharedGuideCacheTag then
             if wasWaiting and not m.fullscreen then renderGrid()
+            if m.resumeSharedTune = true then tune(m.tuned)
             return
         end if
         m.sharedGuideCacheTag = shared.cacheTag
@@ -1382,6 +1383,8 @@ end sub
 ' stop has gone through. Only the latest press starts (source/guide/TuneQueue.brs).
 sub tune(idx as Integer, nextAiring = invalid as Dynamic)
     if sharedGuideExpired() then return
+    m.preparing = invalid
+    m.resumeSharedTune = false
     ' From the press to the picture, stop included: the maintainer's bar is
     ' under 10 s for a converted channel, mid-programme too.
     ' A step down the fallback ladder keeps the clock running.
@@ -1527,6 +1530,42 @@ sub startTune(idx as Integer)
         m.piAttempt = NxPiBeginAttempt(m.pi, m.piGen, NxPiDeliveryFor(m.attempt.rung), NxPiFirstReason(m.attempt.rung))
     end if
     m.tuneOffset = offset&
+    if m.top.serverPreview and stream.content.streamFormat = "hls" then
+        decisionUrl = NxPlexDecisionUrl(stream.content.url)
+        if decisionUrl <> "" then
+            ' Match the shared web tuner's Plex negotiation. An older Plex
+            ' server or a timeout still gets the normal manifest request.
+            task = CreateObject("roSGNode", "StreamProbeTask")
+            task.url = decisionUrl
+            task.serverIndex = b.serverIndex
+            task.decision = true
+            task.ObserveField("code", "onStartDecision")
+            m.preparing = { task: task, stream: stream }
+            task.control = "run"
+            return
+        end if
+    end if
+    playStream(stream)
+end sub
+
+sub onStartDecision(ev as Object)
+    if m.preparing = invalid or not ev.GetRoSGNode().IsSameNode(m.preparing.task) then return
+    stream = m.preparing.stream
+    m.preparing = invalid
+    if m.leaving = true then return
+    if sharedGuideExpired() then
+        ' Start from the refreshed guide's live position when its lease returns.
+        m.resumeSharedTune = true
+        m.playing = invalid
+        m.attempt = invalid
+        return
+    end if
+    print "player: Plex decision HTTP result "; ev.GetData()
+    playStream(stream)
+end sub
+
+sub playStream(stream as Object)
+    b = m.playing
     ' For NxProbeStream only; never printed (it can carry a session).
     m.streamUrl = stream.content.url
     m.stopUrl = stream.stopUrl
@@ -1548,7 +1587,7 @@ sub startTune(idx as Integer)
     ' Each start watched afresh, so an old stream's stalls never count here.
     m.starve = NxStarvation()
     m.starveTimer.control = "start"
-    print "player: tuned channel "; ch.id; ", "; stream.content.streamFormat; " stream over "; stream.route; ", "; offset&; " s into the airing ("; m.attempt.rung; ", "; m.deadlineTimer.duration; " s for a picture)"
+    print "player: tuned channel "; tunedChannelId(); ", "; stream.content.streamFormat; " stream over "; stream.route; ", "; m.tuneOffset; " s into the airing ("; m.attempt.rung; ", "; m.deadlineTimer.duration; " s for a picture)"
     refreshNowPlaying()
 end sub
 
@@ -1728,6 +1767,7 @@ end sub
 sub closeServerPreview()
     if not m.top.serverPreview or m.leaving = true then return
     m.leaving = true
+    m.preparing = invalid
     m.tick.control = "stop"
     m.deadlineTimer.control = "stop"
     m.starveTimer.control = "stop"
@@ -1840,6 +1880,7 @@ end sub
 
 sub onVideoState()
     if m.top.serverPreview and m.leaving = true then return
+    if m.preparing <> invalid then return
     state = m.video.state
     if (state = "finished" or state = "error") and sharedGuideExpired() then
         if m.fullscreen then

@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Asks the server about a stream that didn't play (NxProbeStream), off
-     the render thread. The token is read from the registry here, never
-     passed on a field. -->
+<!-- Asks for a Plex playback decision or probes a failed stream off the
+     render thread. The task reads the provider token from the registry. -->
 <component name="StreamProbeTask" extends="Task">
   <interface>
     <field id="url" type="string" />
     <field id="serverIndex" type="integer" />
+    <field id="decision" type="boolean" />
     <field id="code" type="integer" alwaysNotify="true" />
   </interface>
   <script type="text/brightscript" uri="pkg:/source/util/Values.brs" />

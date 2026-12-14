@@ -120,6 +120,15 @@ function NxPlexStreamContent(b as Object, offsetSec as LongInteger, rung = "auto
     return { content: content, stopUrl: stopUrl, route: route, rung: rung }
 end function
 
+' The manifest and decision must share all playback parameters, including
+' session, profile and seek offset. The token is sent in the request header.
+function NxPlexDecisionUrl(manifest as String) as String
+    endpoint = "/video/:/transcode/universal/start.m3u8?"
+    at = Instr(1, manifest, endpoint)
+    if at = 0 then return ""
+    return Left(manifest, at - 1) + "/video/:/transcode/universal/decision?" + Mid(manifest, at + Len(endpoint))
+end function
+
 ' The server stream's audio, as upstream's Plex client profile keeps AC3 and
 ' E-AC-3 (PlexAPIService.clientProfileExtra, CodecSupport
 ' .transcodeAudioCodecs) with E-AC-3 capped at 6 channels (eac3ChannelCap),
