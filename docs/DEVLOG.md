@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-20 (Keep published slots through shared guide refreshes)
+
+**Changed.** Routine Plex re-indexing and midnight rollover retain published airings and use the current library to extend the schedule. A movie that crosses midnight keeps its original start and end. Programs removed from Plex leave gaps at their original times while other airings keep their slots. A deliberate lineup or source-access change can replace the schedule.
+
+**Validation.** The server fixture covers re-indexing with additions, removals and runtime corrections, restart with an existing schedule, overnight extension, and a new collection joining the published lineup. Physical Roku playback still needs verification.
+
 ## 2026-12-13 (Integrate upstream guide and sign-in changes into Server Sync)
 
 **Changed.** Merged upstream at `95d8a181` into the Server Sync branch. The web sign-in keeps the provider selection reset and adds the upstream connection help. Roku keeps the local weather launch preference in standalone mode and the existing Server Sync flow on paired devices. The web guide uses published bundle membership for shared franchises and collections, and the scheduler keeps short franchises in an existing shared lineup while using upstream's channel range starting at 311.

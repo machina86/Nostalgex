@@ -480,7 +480,7 @@
       const raw = localStorage.getItem(storageKey(serverKey, channelId, dayKey));
       if (!raw) return null;
       const manifest = JSON.parse(raw);
-      if (manifest.schemaVersion !== SCHEMA_VERSION || manifest.poolFingerprint !== poolFP) return null;
+      if (manifest.schemaVersion !== SCHEMA_VERSION || (poolFP !== undefined && manifest.poolFingerprint !== poolFP)) return null;
       return manifest;
     } catch {
       return null;
@@ -734,9 +734,9 @@
    * `entries`: [{ channel, pool }] with pools already valid (duration > 0, non-empty).
    * `extra`: one more { channel, pool } that is not in the guide, packed after the lineup
    * against it and seen by nothing, or null. Returns channel id -> its day's blocks, stored
-   * or packed now.
+   * or packed now. Server Sync can freeze persisted days across library changes.
    */
-  function packLineupDay(entries, extra, atMs, serverKey) {
+  function packLineupDay(entries, extra, atMs, serverKey, { preservePublished = false } = {}) {
     const dayStartSec = Math.floor(startOfLocalDayMs(atMs) / 1000);
     const dayKey = localDayKey(atMs);
     const dayNumber = localDayNumber(atMs);
@@ -772,13 +772,13 @@
       if (entry !== extra) for (const b of prev) if (b.endSec > dayStartSec) occupancy.add(id, b.ratingKey, b.startSec, b.endSec, isGated(entry));
     }
     for (const entry of all) {
-      const fp = poolFingerprint(entry.pool);
+      const fp = preservePublished ? undefined : poolFingerprint(entry.pool);
       const cached = loadManifest(serverKey, entry.channel.id, dayKey, fp);
       if (cached) {
         if (entry !== extra) for (const b of cached.blocks) occupancy.add(entry.channel.id, b.ratingKey, b.startSec, b.endSec, isGated(entry));
         packedBy.set(entry.channel.id, cached.blocks);
       } else {
-        toPack.push({ entry, fp });
+        toPack.push({ entry, fp: fp ?? poolFingerprint(entry.pool) });
       }
     }
     for (const { entry, fp } of toPack) {

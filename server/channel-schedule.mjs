@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 const worker = fileURLToPath(new URL('./channel-schedule-worker.mjs', import.meta.url));
 const maxBytes = 24 * 1024 * 1024;
-const sameInput = (a, b) => !!a && !!b && ['configRevision', 'scopeEpoch', 'indexGeneration'].every(key => a[key] === b[key]);
+const sameLineup = (a, b) => !!a && !!b && a.configRevision === b.configRevision && a.scopeEpoch === b.scopeEpoch;
+const sameInput = (a, b) => sameLineup(a, b) && a.indexGeneration === b.indexGeneration;
 
 async function pack(draft, nowMs, history, items, signal) {
   const child = spawn(process.execPath, ['--max-old-space-size=384', worker], {
@@ -80,7 +81,8 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
       const verified = canonical.getVerifiedLineup();
       if (!verified || !sameInput(currentInput(), input)) return;
       const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(60000)]);
-      const history = sameInput(saved, input) ? saved.manifests : null;
+      // A new index supplies future programming. Only an explicit lineup or scope change replaces it.
+      const history = sameLineup(saved, input) ? { channels: saved.channels, manifests: saved.manifests } : null;
       const result = await pack(verified.draft, now(), history, libraryIndex.readItems(input, { includeCollections: true }), signal);
       const next = { version: 5, generation: randomUUID(), ...input, ...result };
       const text = JSON.stringify(next) + '\n';
@@ -128,13 +130,14 @@ export async function openChannelSchedule({ dataDirectory, canonical, libraryInd
       if (!isCurrent() || fromSec * 1000 < snapshot.from || toSec * 1000 > snapshot.windowUntil) return null;
       return { generation: snapshot.generation, scope, isCurrent, validUntil: snapshot.until / 1000,
         *airings(channelIds) {
+          const unavailable = new Set(snapshot.unavailable);
           for (const channel of snapshot.channels) {
             if (channelIds && !channelIds.has(channel.id)) continue;
             // Include the prior day's tail to preserve an airing across midnight.
             for (const day of snapshot.dayKeys) {
               const { blocks } = JSON.parse(snapshot.manifests[`plex90_manifest_canonical_${channel.id}_${day}`]);
               for (const { ratingKey, startSec, endSec } of blocks) {
-                if (endSec > fromSec && startSec < toSec) yield { channel, ratingKey, startSec, endSec };
+                if (endSec > fromSec && startSec < toSec && !unavailable.has(ratingKey)) yield { channel, ratingKey, startSec, endSec };
               }
             }
           }

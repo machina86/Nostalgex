@@ -20,6 +20,8 @@ const stock = new Map(catalog.channels.map(channel => [channel.id, channel]));
 const libraryKey = row => sourcesKey(row.providerServerId, row.libraryId);
 const collectionKey = row => sourcesKey(row.providerServerId, row.collectionId);
 const indexed = [], rawCollections = new Map();
+const historyByChannel = new Map(), unavailable = new Set();
+let days, dayKeys;
 
 let job, supported, packageOn, selectedCollections, matches = 0;
 for await (const line of lines) {
@@ -27,6 +29,16 @@ for await (const line of lines) {
   if (!job) {
     job = row;
     const policy = job.lineup;
+    const current = engine.startOfLocalDayMs(job.nowMs);
+    days = [engine.startOfLocalDayMs(current - 1), current, engine.startOfNextLocalDayMs(current)];
+    dayKeys = days.map(engine.localDayKey);
+    for (const [key, text] of Object.entries(job.history?.manifests ?? {})) {
+      const manifest = JSON.parse(text);
+      if (!dayKeys.includes(manifest.dayKey)) continue;
+      if (!historyByChannel.has(manifest.channelId)) historyByChannel.set(manifest.channelId, []);
+      historyByChannel.get(manifest.channelId).push({ key, text, blocks: manifest.blocks });
+      for (const { ratingKey } of manifest.blocks) unavailable.add(ratingKey);
+    }
     if (policy.catalogVersion !== catalog.version) throw new Error('schedule_catalog_mismatch');
     packageOn = policy.enabledBundleIds?.includes('franchises') === true;
     selectedCollections = new Set(policy.collections.map(collectionKey));
@@ -44,6 +56,7 @@ for await (const line of lines) {
     collection.childKeys.push(...row.childKeys);
     continue;
   }
+  if (unavailable.size) unavailable.delete(itemKey(row));
   if (packageOn || selectedCollections.size) indexed.push(row);
   for (const entry of supported) {
     if (filter.itemPasses(row, entry.channel, { manifest: membership, exclusiveRules: catalog.exclusiveRules,
@@ -55,8 +68,7 @@ for await (const line of lines) {
 }
 if (!job) throw new Error('schedule_input_missing');
 
-const history = new Map(Object.entries(job.history ?? {}));
-const stored = new Map(history);
+const stored = new Map();
 globalThis.localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, text) => stored.set(key, text) };
 engine.setEpisodeOrder(job.lineup.schedule.episodeOrder);
 const bundleChannelIDs = catalog.bundles.find(bundle => bundle.id === 'franchises')?.channelIDs ?? [];
@@ -79,15 +91,76 @@ const dynamic = packageOn ? franchises.build({ definitions, packageOn, enabledID
   classify: true, staticChannels, enabledKeys: selectedCollections, itemKey, manifest: membership,
 }));
 
+const publishedChannels = job.history?.channels ?? [];
+const hasRemainingSlots = id => historyByChannel.get(id)?.some(({ blocks }) => blocks.some(block => block.endSec * 1000 > job.nowMs));
+const reservedNumbers = new Map(publishedChannels.filter(channel => hasRemainingSlots(channel.id))
+  .map(channel => [channel.number, channel]));
 const airing = supported.map(({ channel, pool }) => ({ channel, pool: dynamic.stockAdditions?.has(channel.id)
-  ? [...pool, ...dynamic.stockAdditions.get(channel.id)] : pool })).filter(canAir);
+  ? [...pool, ...dynamic.stockAdditions.get(channel.id)] : pool })).filter(entry => {
+  const reserved = reservedNumbers.get(entry.channel.number ?? entry.channel.id);
+  return canAir(entry) && (!reserved || (reserved.id === entry.channel.id && reserved.dynamicKey === undefined));
+});
 const channelIds = new Set(airing.map(({ channel }) => channel.id)), channelNumbers = new Set(airing.map(({ channel }) => channel.number ?? channel.id));
+const configuredIds = new Set(channelIds), configuredNumbers = new Set(channelNumbers);
+const retain = id => {
+  for (const { key, text } of historyByChannel.get(id) ?? []) stored.set(key, text);
+};
+for (const { channel } of airing) retain(channel.id);
+
+const candidates = dynamic.channels.map(channel => ({ channel, pool: channel.itemPool })).filter(canAir);
+const dynamicKey = channel => channel.collection ? 'c:' + channel.collectionID : 'f:' + channel.franchiseID;
+function dynamicIdBase(id) {
+  if (id >= collections.ID_BASE) return collections.ID_BASE;
+  if (id >= collections.FRANCHISE_COLLECTION_ID_BASE) return collections.FRANCHISE_COLLECTION_ID_BASE;
+  return collections.FOUND_ID_BASE;
+}
+function addChannel(channel, pool, description) {
+  channelIds.add(channel.id);
+  channelNumbers.add(description?.number ?? channel.number ?? channel.id);
+  airing.push({ channel, pool, description });
+}
+
+// A scan can change which collections qualify and shift generated IDs and numbers.
+// Reserve published identities before allocating positions to new channels.
+for (const published of publishedChannels) {
+  if (channelIds.has(published.id)) continue;
+  let possible = [];
+  if (published.dynamicKey !== undefined) {
+    possible = candidates.filter(({ channel }) => published.dynamicKey === dynamicKey(channel));
+  } else if (published.id >= collections.DYNAMIC_BASE) {
+    // Older schedules only stored the generated ID and guide label. Match within the same ID range.
+    possible = candidates.filter(({ channel }) => channel.name === published.name &&
+      dynamicIdBase(channel.id) === dynamicIdBase(published.id));
+  }
+  const match = possible.find(({ channel }) => channel.id === published.id) ?? (possible.length === 1 ? possible[0] : undefined);
+  if (match && !channelNumbers.has(published.number)) {
+    retain(published.id);
+    addChannel({ ...match.channel, id: published.id }, match.pool, { ...published, dynamicKey: dynamicKey(match.channel) });
+    candidates.splice(candidates.indexOf(match), 1);
+  } else if (hasRemainingSlots(published.id)) {
+    retain(published.id);
+    addChannel(published, [], published);
+  }
+}
+
+function allocate(value, used, first, capacity) {
+  if (!used.has(value)) return value;
+  for (let candidate = first; candidate < first + capacity; candidate++) {
+    if (!used.has(candidate)) return candidate;
+  }
+  return null;
+}
 let dynamicConflicts = 0;
-for (const channel of dynamic.channels) {
-  if (!canAir({ channel, pool: channel.itemPool })) continue;
-  if (channelIds.has(channel.id) || channelNumbers.has(channel.number)) { dynamicConflicts++; continue; }
-  channelIds.add(channel.id); channelNumbers.add(channel.number);
-  airing.push({ channel, pool: channel.itemPool });
+for (const { channel, pool } of candidates) {
+  if (configuredIds.has(channel.id) || configuredNumbers.has(channel.number)) { dynamicConflicts++; continue; }
+  const franchise = channel.category === 'franchises';
+  const capacity = franchise ? collections.FRANCHISE_CAPACITY : collections.CAPACITY;
+  const firstNumber = franchise ? collections.FRANCHISE_NUMBER_BASE : collections.NUMBER_BASE;
+  const firstId = dynamicIdBase(channel.id);
+  const id = allocate(channel.id, channelIds, firstId, capacity);
+  const number = allocate(channel.number, channelNumbers, firstNumber, capacity);
+  if (id === null || number === null) { dynamicConflicts++; continue; }
+  addChannel({ ...channel, id, number }, pool);
 }
 // Collection resolution above uses native keys. Namespace each shared item once for scheduling.
 const keyed = new WeakSet();
@@ -97,11 +170,7 @@ for (const { pool } of airing) for (const row of pool) {
   row.ratingKey = itemKey(row);
   if (row.showKey) row.showKey = sourcesKey(row.providerServerId, row.libraryId, row.showKey);
 }
-const current = engine.startOfLocalDayMs(job.nowMs);
-const yesterday = engine.startOfLocalDayMs(current - 1);
-const tomorrow = engine.startOfNextLocalDayMs(current);
-const days = [yesterday, current, tomorrow];
-const dayKeys = days.map(engine.localDayKey);
+const [yesterday, current, tomorrow] = days;
 
 // Walk actual elapsed minutes in the worker's local timezone. Repeated hours
 // keep their policy and skipped hours never introduce a window on DST days.
@@ -146,19 +215,21 @@ for (const entry of airing) {
 }
 let blocks = 0;
 for (const day of days) {
-  for (const blockList of engine.packLineupDay(airing, null, day, 'canonical').values()) blocks += blockList.length;
+  for (const blockList of engine.packLineupDay(airing, null, day, 'canonical', { preservePublished: true }).values()) blocks += blockList.length;
   if (blocks > 170000) throw new Error('schedule_capacity');
 }
 const manifests = Object.fromEntries([...stored].filter(([key]) => dayKeys.some(day => key.endsWith('_' + day))));
 const visibleBundles = catalog.bundles.filter(bundle => policy.enabledBundleIds?.includes(bundle.id));
-const channels = airing.map(({ channel }) => {
+const channels = airing.map(({ channel, description }) => {
+  if (description) return description;
   const bundled = visibleBundles.find(bundle => bundle.channelIDs.includes(channel.id) ||
     (bundle.id === 'franchises' && (channel.foundFranchise || channel.collection && channel.category === 'franchises')));
   const bundle = bundled ? { id: bundled.id, name: bundled.name } :
     channel.collection ? { id: 'other-collections', name: 'OTHER COLLECTIONS' } : undefined;
-  return { id: channel.id, number: channel.number ?? channel.id, name: channel.name, ...(bundle && { bundle }) };
+  return { id: channel.id, number: channel.number ?? channel.id, name: channel.name, ...(bundle && { bundle }),
+    ...(channel.collection || channel.foundFranchise ? { dynamicKey: dynamicKey(channel) } : {}) };
 });
 process.stdout.write(JSON.stringify({ from: current, until: tomorrow, windowUntil: engine.startOfNextLocalDayMs(tomorrow),
-  dayKeys, channels, blocks, manifests,
+  dayKeys, channels, blocks, manifests, unavailable: [...unavailable],
   limitations: { timedChannels,
     unavailableCollections: selectedCollections.size - rawCollections.size, dynamicConflicts, dynamicOverCap: dynamic.overCap + dynamic.overCapFound } }));
