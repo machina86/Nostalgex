@@ -2283,9 +2283,9 @@ sub layoutVideo()
     scan = m.top.FindNode("scanlines")
     vig = m.top.FindNode("vignette")
     if m.fullscreen then
-        m.video.translation = [0, 0]
-        m.video.width = 1920
-        m.video.height = 1080
+        ' Submit the whole video rectangle together in both directions. Moving
+        ' a full-size video to the preview origin first puts most of it offscreen.
+        m.video.SetFields({ translation: [0, 0], width: 1920, height: 1080 })
         crt.translation = [0, 0]
         crt.clippingRect = [0, 0, 1920, 1080]
         scan.uri = "pkg:/images/look/scanlines_full.png"
@@ -2296,13 +2296,10 @@ sub layoutVideo()
         vig.height = 1080
     else
         if m.retro then
-            m.video.translation = [1056.67, 0]
-            m.video.width = 986.67
+            m.video.SetFields({ translation: [1056.67, 0], width: 986.67, height: 555 })
         else
-            m.video.translation = [1180, 0]
-            m.video.width = 740
+            m.video.SetFields({ translation: [1180, 0], width: 740, height: 555 })
         end if
-        m.video.height = 555
         crt.translation = [1180, 0]
         crt.clippingRect = [0, 0, 740, 555]
         scan.uri = "pkg:/images/look/scanlines.png"

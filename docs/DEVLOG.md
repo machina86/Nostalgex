@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-25 (Roku preview and fullscreen)
+
+**Half-done.** On feature/server-sync, a report of a black picture with continuing audio prompted a check of the Video node. Returning to preview with Retro Mode off moved the 1920-wide picture to x=1180 before reducing its width. Both directions now submit position and size in one SetFields call. The interpreter checks the request and final dimensions in both modes. It cannot verify what the TV displays.
+
+**Next.** Repeat OK and Back on the same playing channel on a TCL Roku TV with Retro Mode off. Verify picture and audio continue without a channel change.
+
 ## 2026-12-25 (Server Sync and catalog v52)
 
 **Changed.** Integrated upstream through c11f64ca on feature/server-sync. Preserved the catalog version when expanding add-ons so the web tuner can submit shared lineups. Both Roku playback paths use the same Plex decision URL helper.

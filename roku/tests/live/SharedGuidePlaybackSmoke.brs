@@ -1,6 +1,7 @@
 ' Copyright (c) 2026 nostalgex-roku contributors, MIT License.
 ' Run with source/guide/TuneQueue.brs and components/GuideView.brs.
 sub Main()
+    checkVideoLayout()
     preparePlayback("playing")
     onTick()
     checkPlayback(m.video.control = "play" and not m.leaving, "expiry leaves fullscreen playback running")
@@ -67,6 +68,42 @@ sub Main()
     checkPlayback(m.preparing = invalid and m.video.control = "stop", "a Plex decision cannot start a tune after the guide expires")
     checkPlayback(m.resumeSharedTune and m.playing = invalid, "the refreshed guide can retry from its live position")
     print "SHARED GUIDE PLAYBACK SMOKE PASSED"
+end sub
+
+sub checkVideoLayout()
+    preparePlayback("playing")
+    nodes = GetGlobalAA().guideNodes
+    nodes.crt = {}
+    nodes.scanlines = {}
+    nodes.vignette = {}
+    m.weather = {}
+    m.flicker = {}
+    m.video.content = { id: "same-stream" }
+    m.video.updates = 0
+    m.video.SetFields = function(rect as Object) as Boolean
+        m.updates++
+        m.rect = rect
+        return true
+    end function
+    for each retro in [false, true]
+        m.retro = retro
+        for each full in [false, true, false, true]
+            m.fullscreen = full
+            before = m.video.updates
+            layoutVideo()
+            checkPlayback(m.video.updates = before + 1, "one video rectangle per layout")
+            rect = m.video.rect
+            checkPlayback(rect.translation[1] = 0, "video stays at the top")
+            if full then
+                checkPlayback(rect.translation[0] = 0 and rect.width = 1920 and rect.height = 1080, "fullscreen dimensions")
+            else if retro then
+                checkPlayback(rect.translation[0] = 1056.67 and rect.width = 986.67 and rect.height = 555, "retro crop")
+            else
+                checkPlayback(rect.translation[0] = 1180 and rect.width = 740 and rect.height = 555, "preview dimensions")
+            end if
+            checkPlayback(rect.Count() = 3 and m.video.control = "play" and m.video.content.id = "same-stream", "resize keeps the playing stream")
+        end for
+    end for
 end sub
 
 function decisionEvent(id as String) as Object
