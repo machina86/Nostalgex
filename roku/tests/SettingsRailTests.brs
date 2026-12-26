@@ -25,7 +25,7 @@ function NxRunSettingsRailTests() as Integer
 
     ' ── Which tab a row kind sits in ────────────────────────────────────────
     NxCheck(r, "tab of: the QR card", NxSettingsTabOf("support"), "support")
-    for each kind in ["retro", "guideText", "quality", "qualityChoice", "subtitles", "language", "languageChoice"]
+    for each kind in ["retro", "videoResize", "guideText", "quality", "qualityChoice", "subtitles", "language", "languageChoice"]
         NxCheck(r, "tab of: " + kind, NxSettingsTabOf(kind), "playback")
     end for
     NxCheck(r, "tab of: SHOW NOW PLAYING moves from CONNECTION to PLAYBACK & PICTURE", NxSettingsTabOf("reportNowPlaying"), "playback")

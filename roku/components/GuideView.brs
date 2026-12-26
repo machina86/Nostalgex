@@ -117,6 +117,7 @@ sub init()
     m.reportClock = CreateObject("roTimespan")
 
     m.video = m.top.FindNode("video")
+    m.resizeMode = "normal"
     ' LOCAL WEATHER (CH 299): the channel's picture and music, WeatherView. weatherOn is true while it is tuned.
     m.weather = m.top.FindNode("weather")
     m.weather.ObserveField("summary", "onWeatherInfo")
@@ -1600,6 +1601,7 @@ sub playStream(stream as Object)
     NxApplyStreamAuth(m.video, b)
     ' Only one video plays on the stick: the hold clip goes before the channel starts (#190).
     stopKeepAlive()
+    applyVideoResizeMode()
     m.video.content = stream.content
     m.video.control = "play"
     m.tuneFormat = stream.content.streamFormat
@@ -2243,7 +2245,31 @@ sub stopRetry()
     m.retryTimer = invalid
 end sub
 
+' Change strategy only on a tune, so selecting SCALE never resizes a
+' playing preview. The next stream opens at the fixed full-screen size.
+sub applyVideoResizeMode()
+    mode = "normal"
+    if m.top.serverPreview then mode = NxVideoResizeMode()
+    if mode = m.resizeMode then return
+    previous = m.resizeMode
+    m.resizeMode = mode
+    if mode = "scale" then
+        m.video.SetFields({ translation: [0, 0], width: 1920, height: 1080 })
+    else if previous = "scale" then
+        m.top.FindNode("videoFrame").SetFields({ translation: [0, 0], scale: [1, 1] })
+    end if
+    layoutVideoWindow()
+end sub
+
+function reloadForResize(on as Boolean) as Boolean
+    if not m.top.serverPreview or on = m.fullscreen or m.leaving = true or m.switching = true then return false
+    if m.playing = invalid or m.stopped or m.weatherOn or not m.sawPlaying then return false
+    if m.tuneQueue.stopping or m.preparing <> invalid or sharedGuideExpired() then return false
+    return m.video.state = "playing" and m.resizeMode = "reload"
+end function
+
 sub setFullscreen(on as Boolean)
+    reload = reloadForResize(on)
     if not on then
         closeStrip()
         closeNowPlaying()
@@ -2267,9 +2293,36 @@ sub setFullscreen(on as Boolean)
     positionCard()
     applySubtitles()
     if not on and m.gridStale = true and m.channels <> invalid then renderGrid()
+    if reload then
+        ' Direct play has no Plex stop request. Release the old picture here.
+        ' For transcodes tune() waits for stopPrevious before opening a new stream.
+        if m.stopUrl = invalid or m.stopUrl = "" then m.video.control = "stop"
+        tune(m.tuned)
+    end if
 end sub
 
 ' ── RETRO MODE ──────────────────────────────────────────────────────────────
+
+sub layoutVideoWindow()
+    if m.resizeMode = "scale" then
+        frame = m.top.FindNode("videoFrame")
+        if m.fullscreen then
+            frame.SetFields({ translation: [0, 0], scale: [1, 1] })
+        else
+            ' Fit a 16:9 picture inside the 740 x 555 preview. Retro fills
+            ' its height and lets the panel mask the horizontal overflow.
+            factor = 740.0 / 1920
+            if m.retro then factor = 555.0 / 1080
+            frame.SetFields({ translation: [1550 - 960 * factor, 277.5 - 540 * factor], scale: [factor, factor] })
+        end if
+    else if m.fullscreen then
+        m.video.SetFields({ translation: [0, 0], width: 1920, height: 1080 })
+    else if m.retro then
+        m.video.SetFields({ translation: [1056.67, 0], width: 986.67, height: 555 })
+    else
+        m.video.SetFields({ translation: [1180, 0], width: 740, height: 555 })
+    end if
+end sub
 
 ' Where the video and the CRT overlay go. In the guide, RETRO MODE crops the
 ' picture to the 4:3 box as the Apple TV app's .resizeAspectFill does: Roku's
@@ -2282,10 +2335,8 @@ sub layoutVideo()
     crt = m.top.FindNode("crt")
     scan = m.top.FindNode("scanlines")
     vig = m.top.FindNode("vignette")
+    layoutVideoWindow()
     if m.fullscreen then
-        ' Submit the whole video rectangle together in both directions. Moving
-        ' a full-size video to the preview origin first puts most of it offscreen.
-        m.video.SetFields({ translation: [0, 0], width: 1920, height: 1080 })
         crt.translation = [0, 0]
         crt.clippingRect = [0, 0, 1920, 1080]
         scan.uri = "pkg:/images/look/scanlines_full.png"
@@ -2295,11 +2346,6 @@ sub layoutVideo()
         vig.width = 1920
         vig.height = 1080
     else
-        if m.retro then
-            m.video.SetFields({ translation: [1056.67, 0], width: 986.67, height: 555 })
-        else
-            m.video.SetFields({ translation: [1180, 0], width: 740, height: 555 })
-        end if
         crt.translation = [1180, 0]
         crt.clippingRect = [0, 0, 740, 555]
         scan.uri = "pkg:/images/look/scanlines.png"
@@ -3534,10 +3580,6 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
         return false
     end if
-    if m.top.serverPreview and key = "back" then
-        closeServerPreview()
-        return true
-    end if
     if key = "options" then
         if m.top.serverPreview then
             m.top.action = "serverSyncOptions"
@@ -3552,7 +3594,10 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
         return true
     end if
-    if sharedGuideExpired() then return true
+    if sharedGuideExpired() then
+        if key = "back" then openExitPrompt()
+        return true
+    end if
     ' Above the grid: the invite row, then SETTINGS, as ChannelGuideView
     ' moves focus up off its first row.
     if m.nav = "stripe" then return stripeKey(key)
@@ -3662,6 +3707,10 @@ end function
 ' app no such chance, and that case is put back on the next launch. A stream the server is encoding is
 ' stopped first (#81), a reported programme gets its stop, then the app closes.
 sub leaveApp()
+    if m.top.serverPreview then
+        closeServerPreview()
+        return
+    end if
     stopping = m.tuneQueue.stopping = true
     action = NxGuideBack(m.tuned, m.tuned, 0, encodingNow(), true)
     restoreCaptionMode()

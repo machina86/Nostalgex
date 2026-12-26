@@ -14,3 +14,24 @@ sub NxSaveRetroMode(on as Boolean)
     if on then reg.Write("retro", "1") else reg.Write("retro", "0")
     reg.Flush()
 end sub
+
+' Preserve the original per-TV reload switch. Only shared playback reads this.
+function NxVideoResizeMode() as String
+    value = NxRegSection("player").Read("reloadOnResize")
+    if value = "1" then return "reload"
+    if value = "scale" then return "scale"
+    return "normal"
+end function
+
+sub NxCycleVideoResizeMode()
+    reg = NxRegSection("player")
+    mode = NxVideoResizeMode()
+    if mode = "normal" then
+        reg.Write("reloadOnResize", "scale")
+    else if mode = "scale" then
+        reg.Write("reloadOnResize", "1")
+    else
+        reg.Delete("reloadOnResize")
+    end if
+    reg.Flush()
+end sub

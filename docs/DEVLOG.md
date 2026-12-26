@@ -3,6 +3,16 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-25 (Shared Roku exit and video resize settings)
+
+**Changed.** On feature/server-sync, Back on the live shared guide now asks whether to exit. STAY is selected by default. Confirming EXIT runs the shared stream cleanup. The shared guide previously intercepted Back before the confirmation could open.
+
+**Changed.** Playback & Picture now offers three VIDEO RESIZE choices per TV. NORMAL resizes the player, SCALE transforms its parent group, and RELOAD retunes the current channel. Changes apply on the next tune. Existing reload preferences carry over.
+
+**Half-done.** A viewer reported that NORMAL worked on a Roku Ultra. On a TCL Roku TV, SCALE still lost the picture and RELOAD restored it after about 30 seconds. The shared playback fixture and 383 targeted interpreter checks passed.
+
+**Next.** Investigate the reload delay on affected TVs and verify the exit prompt on hardware.
+
 ## 2026-12-25 (Roku preview and fullscreen)
 
 **Half-done.** On feature/server-sync, a report of a black picture with continuing audio prompted a check of the Video node. Returning to preview with Retro Mode off moved the 1920-wide picture to x=1180 before reducing its width. Both directions now submit position and size in one SetFields call. The interpreter checks the request and final dimensions in both modes. It cannot verify what the TV displays.

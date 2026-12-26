@@ -254,6 +254,7 @@ sub buildRows()
     add({ kind: "support" })
 
     add({ kind: "retro" })
+    if m.top.sharedGuide then add({ kind: "videoResize" })
     add({ kind: "guideText" })
     add({ kind: "guideTimeout" })
     pushQuality()
@@ -1162,6 +1163,13 @@ sub drawRow(page as Object, i as Integer, row as Object, y as Float)
             state = "ON"
             stateColor = m.accent + "FF"
         end if
+    else if row.kind = "videoResize" then
+        label = "VIDEO RESIZE"
+        state = UCase(NxVideoResizeMode())
+        detail = "Resize the player. Changes apply on the next tune."
+        if state = "SCALE" then detail = "Scale the picture without reloading. Tune a channel to apply."
+        if state = "RELOAD" then detail = "Restart playback on each switch. Tune a channel to apply."
+        stateColor = m.accent + "FF"
     else if row.kind = "retro" then
         label = "RETRO MODE"
         detail = "CRT scanlines, vignette, flicker, 4:3 aspect ratio"
@@ -1589,6 +1597,9 @@ sub pressRow()
         render()
     else if row.kind = "retro" then
         NxSaveRetroMode(not NxRetroMode())
+        render()
+    else if row.kind = "videoResize" then
+        NxCycleVideoResizeMode()
         render()
     else if row.kind = "lastChannel" then
         ' The library task reads it on its next re-check too, for the
