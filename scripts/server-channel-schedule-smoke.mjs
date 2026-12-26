@@ -165,6 +165,18 @@ try {
   equal(held[0].startSec, Date.parse('2025-11-03T02:00:00Z') / 1000);
   equal(held.every(block => block.endSec - block.startSec === 80 * 60), true);
   equal(held.at(-1).endSec <= autumn.until / 1000, true);
+  // THE TELLY uses the same country gate as standalone, including mixed productions.
+  draft.lineup.enabledBundleIds = ['telly'];
+  draft.lineup.channels = [{ id: 433, stock: true, enabled: true }];
+  items.splice(0, items.length, ...Array.from({ length: 7 }, (_, i) => ({
+    ...item('first', '1', String(i), 'Drama'), countries: i < 5 ? ['United Kingdom'] : i === 5 ? ['GB', 'US'] : [],
+  })));
+  base.configRevision = randomUUID();
+  generation = randomUUID(); await schedule.update();
+  const telly = JSON.parse(await readFile(target, 'utf8'));
+  equal(telly.channels[0].bundle.id, 'telly');
+  const pictures = JSON.parse(telly.manifests['plex90_manifest_canonical_433_2025-11-02']).blocks;
+  equal(pictures.length > 0 && pictures.every(block => Number(JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2]) < 5), true);
   console.log(`server channel schedule smoke: ${checks} checks passed (shared rules, DST, restart, refresh and runover)`);
 } finally {
   await schedule?.close(); await rm(dataDirectory, { recursive: true, force: true });

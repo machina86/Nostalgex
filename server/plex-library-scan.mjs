@@ -26,6 +26,7 @@ function itemMetadata(row) {
     title: text(row.title, 256), year: number(row.year), studio: text(row.studio, 128),
     rating: number(row.rating), userRating: number(row.userRating), contentRating: text(row.contentRating, 64),
     genres: Array.isArray(row.Genre) ? row.Genre.slice(0, 32).map(row => text(row?.tag, 96)).filter(Boolean) : [],
+    countries: Array.isArray(row.Country) ? row.Country.slice(0, 32).map(row => text(row?.tag, 96)).filter(Boolean) : [],
     tmdbID: tmdbId(row),
     originallyAvailableAt: text(row.originallyAvailableAt, 32),
   };

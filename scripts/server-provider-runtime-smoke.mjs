@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Real disposable vault/credentials/runtime; provider network replies are fixtures.
+import filter from '../scripts/nostalgex-channel-filter.cjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +27,7 @@ const equal = (a, b) => { assert.deepEqual(a, b); checks++; };
 const rejects = async (fn, codes) => { await assert.rejects(async () => fn(), (e) => !codes || codes.includes(e.code)); checks++; };
 function gate() { let release; const wait = new Promise((done) => { release = done; }); const g = { wait, release }; gates.push(g); return g; }
 const origin = 'http://nostalgex.example.test:8080';
-const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+const catalog = filter.withAddOns(JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8')), ['countries']);
 const bundle = catalog.bundles[0];
 const stockId = bundle.channelIDs[0];
 const draft = {
@@ -303,6 +304,20 @@ try {
   equal(reloaded.status().configRevision === winner.value.configRevision, false);
   equal((await reopenedStorage.read()).draft.lineup.schedule.watershed, false);
   equal(durableVault.readForRevalidation().grant.libraryIds, ['1']);
+  const saved = await reopenedStorage.read();
+  saved.draft.lineup.catalogVersion = 50;
+  const restored = await openCanonicalLineup({ storage: { read: async () => structuredClone(saved) }, validate, catalog });
+  equal(restored.status(), reloaded.status());
+  equal(restored.editor(), reloaded.editor());
+  await restored.close();
+  assert.throws(() => validate(saved.draft), { code: 'lineup_catalog_mismatch' }); checks++;
+  saved.draft.lineup.channels.find(channel => !channel.stock).id = 433;
+  const collision = await openCanonicalLineup({ storage: { read: async () => structuredClone(saved) }, validate, catalog });
+  equal(collision.status().state, 'catalog_mismatch');
+  await collision.close();
+  const telly = validate({ ...draft, lineup: { ...draft.lineup, enabledBundleIds: ['telly'],
+    channels: [{ id: 433, enabled: true, stock: true }] } });
+  equal(telly.lineup.enabledBundleIds, ['telly']);
   const upgradedCatalog = { ...catalog, version: catalog.version + 1 };
   const upgraded = await openCanonicalLineup({ storage: reopenedStorage,
     validate: createLineupDraftValidator({ catalog: upgradedCatalog, providerKind: 'plex' }), catalog: upgradedCatalog });

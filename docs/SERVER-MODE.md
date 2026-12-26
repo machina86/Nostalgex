@@ -177,6 +177,17 @@ still override their respective subdirectories, so deployments with keys in
 custom locations can keep those settings. Set `NOSTALGEX_ROKU_DISCOVERY=off`
 to silence discovery.
 
+Catalog v52 preserves the v50 base lineup. On startup, Server Sync validates a
+saved v50 lineup against v52 in memory. Compatible lineups keep their settings,
+published slots and pairings. The next saved edit uses v52. If a custom channel
+uses a new stock ID (426 through 433), the server reports `catalog_mismatch`
+and leaves the saved lineup intact. Resolve the ID conflict before republishing.
+
+THE TELLY is optional. The shared guide uses Plex country tags from films and
+shows. An existing index picks up those tags on its next successful refresh
+(normally within 24 hours). Titles without tags cannot qualify for this bundle.
+The server does not fetch extra country data from TMDB.
+
 When upgrading a deployment that already created the old fixed-subnet
 network, replace its Compose file and run `docker compose down` followed by
 `docker compose up -d --build` from the same deployment directory and with the

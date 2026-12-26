@@ -25,8 +25,8 @@ const requests = [];
 let accessFailures = 0, pageTimedOut = false;
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 const movies = Array.from({ length: 56 }, (_, i) => ({ ratingKey: String(i + 1), type: 'movie', title: 'Fixture Film', year: 2001,
-  duration: 9012345, Guid: [{ id: 'tmdb://42' }], Media: [{ Part: [{ key: '/fixture-private-media-path' }] }], token: 'fixture-raw-token' }));
-const shows = [{ ratingKey: '500', type: 'show', title: 'Fixture Show', Genre: [{ tag: 'Comedy' }], Guid: [{ id: 'tmdb://999' }] }];
+  duration: 9012345, Country: [{ tag: 'Ireland' }], Guid: [{ id: 'tmdb://42' }], Media: [{ Part: [{ key: '/fixture-private-media-path' }] }], token: 'fixture-raw-token' }));
+const shows = [{ ratingKey: '500', type: 'show', title: 'Fixture Show', Country: [{ tag: 'United Kingdom' }], Genre: [{ tag: 'Comedy' }], Guid: [{ id: 'tmdb://999' }] }];
 const episodes = [{ ratingKey: '501', type: 'episode', grandparentRatingKey: '500', parentIndex: 1, index: 2,
   duration: 17 * 60 * 60_000, title: 'Fixture Episode', Media: [
     { duration: 2878345, Part: [{ duration: 2878345 }] }, { duration: 3000000 },
@@ -84,6 +84,8 @@ try {
   equal(rows[0].duration, 150); equal(rows[0].exactDurationSeconds, 9012.345); equal(rows[0].tmdbID, 42);
   equal(rows.at(-1).seTag, 'S01E02'); equal(rows.at(-1).title, 'Fixture Show'); equal(rows.at(-1).tmdbID, 999);
   equal(rows.at(-1).genres, ['Comedy']);
+  equal(rows[0].countries, ['Ireland']);
+  equal(rows.at(-1).countries, ['United Kingdom']);
   equal(rows.at(-1).duration, 47); equal(rows.at(-1).exactDurationSeconds, 2878.345);
   const original = await readFile(file, 'utf8');
   for (const hidden of ['fixture-account-token', 'fixture-resource-token', 'fixture-raw-token', 'fixture-private-media-path', serverUrl]) {

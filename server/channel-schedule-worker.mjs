@@ -11,7 +11,7 @@ import '../scripts/nostalgex-franchise-lineup.js';
 
 const engine = globalThis.NostalgexDailyManifest;
 const membership = JSON.parse(await readFile(new URL('../channels-memberships.json', import.meta.url), 'utf8'));
-const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+const catalog = filter.withAddOns(JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8')), ['countries']);
 const definitions = JSON.parse(await readFile(new URL('../franchises.json', import.meta.url), 'utf8'));
 const collections = globalThis.NostalgexCollections;
 const franchises = globalThis.NostalgexFranchiseLineup;

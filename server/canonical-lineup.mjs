@@ -45,8 +45,16 @@ export async function openCanonicalLineup({ storage, validate, catalog, now = ()
           (state.indexRevision !== undefined && !uuid.test(state.indexRevision)) || !uuid.test(state.scopeEpoch) ||
           !uuid.test(state.consentId) || !state.draft || !Array.isArray(state.omittedPackagedStockIds) ||
           !state.omittedPackagedStockIds.every(id => Number.isSafeInteger(id) && id > 0)) throw unavailable();
-      try { state.draft = validate(state.draft); }
-      catch (error) { if (error.code !== 'lineup_catalog_mismatch') throw error; catalogMismatch = true; }
+      // v52 keeps the v50 base catalog and adds an opt-in bundle. Revalidate saved
+      // lineups in memory, preserving the published revision and rollback on disk.
+      const policy = state.draft.lineup;
+      const upgrade = policy?.catalogVersion === 50 && catalog.version === 52;
+      try {
+        state.draft = validate(upgrade ? { ...state.draft, lineup: { ...policy, catalogVersion: 52 } } : state.draft);
+      } catch (error) {
+        if (error.code !== 'lineup_catalog_mismatch' && !(upgrade && error instanceof LineupDraftError)) throw error;
+        catalogMismatch = true;
+      }
       if (state.consent === null) {
         if (!['disabled', 'authorization_required'].includes(state.retirement)) throw unavailable();
       } else {

@@ -267,6 +267,20 @@ try {
   await migrate.context.close();
 
   const { context, page, paths, errors, providerReady, expireSession, holdApproval, failApproval } = await fixture();
+  await page.waitForFunction(() => bundles.some(b => b.id === 'telly'));
+  equal(await page.evaluate(() => readLineupDraftPolicy().catalogVersion),
+    JSON.parse(await readFile(resolve(root, 'channels.json'), 'utf8')).version);
+  equal(await page.evaluate(() => {
+    const before = new Set(enabledBundleIDs);
+    try {
+      enabledBundleIDs.add('telly');
+      applyBundleFilter();
+      return readLineupDraftPolicy().channels.some(ch => ch.id === 433 && ch.stock);
+    } finally {
+      enabledBundleIDs = before;
+      applyBundleFilter();
+    }
+  }), true);
   const panel = page.locator('#cfg-device-pairing');
   await panel.waitFor(); checks++;
   equal(await panel.locator('.config-section-label').textContent(), 'SERVER SYNC');

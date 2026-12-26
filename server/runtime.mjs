@@ -1,5 +1,6 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
 // Provider-independent runtime. Never bootstrap credentials from a network call.
+import filter from '../scripts/nostalgex-channel-filter.cjs';
 import { lstat, readFile } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
 import { isIP } from 'node:net';
@@ -173,7 +174,7 @@ export async function createServerRuntime({ env = process.env, fetch = createPle
       const uiHandler = await createAdminUiHandler({ ingress: config.ingress });
       let providerHandler, setupHandler, lineupHandler, guideHandler, renewalHandler, pairingHandler, rokuHttpHandler;
       if (config.provider) {
-        const catalog = JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8'));
+        const catalog = filter.withAddOns(JSON.parse(await readFile(new URL('../channels.json', import.meta.url), 'utf8')), ['countries']);
         const validate = createLineupDraftValidator({ catalog, providerKind: config.provider.kind });
         const administratorAuthorization = createAdministratorAuthorizer({ credentials, sessions });
         await requireProvisionedFile(join(config.dataDirectory, 'provider-vault.json'),
