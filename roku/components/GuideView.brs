@@ -1301,6 +1301,10 @@ sub onTick()
     ' A channel that stopped trying stays stopped until the viewer tunes.
     ' A deep-linked item ends with its file, however long it stalled.
     linked = m.playing <> invalid and m.playing.linked = true
+    if m.stopped and m.card <> invalid and m.card.kind = "earlyFinish" and m.playing <> invalid and t >= m.playing.endSec then
+        pressTune(m.tuned)
+        return
+    end if
     if m.weatherOn then
         tickWeather(t)
     else if NxAiringEnded(m.playing, t, m.video.state) and not m.stopped and not linked then
@@ -1465,6 +1469,7 @@ sub moveCursorTo(b as Object)
 end sub
 
 sub pressTune(idx as Integer)
+    m.earlyFinish = invalid
     NxFailureReset(m.failRun)
     m.stopped = false
     tune(idx)
@@ -1512,6 +1517,15 @@ sub startTune(idx as Integer)
     else if b = invalid then
         b = blockAt(ch, t)
         if b <> invalid then offset& = t - b.startSec
+    end if
+    ' Resolve the live position after Plex releases the old session. A new
+    ' channel or a slot boundary while waiting cancels the compatibility retry.
+    if m.earlyFinish <> invalid then
+        if m.earlyFinish.channelId = ch.id and NxSameAiring(b, m.earlyFinish) then
+            if pending = invalid then rung = "capped"
+        else
+            m.earlyFinish = invalid
+        end if
     end if
     m.top.FindNode("notice").text = ""
     armHaze()
@@ -2000,7 +2014,35 @@ end sub
 ' window: whatever is on now.
 sub advance(natural as Boolean)
     if m.tuned < 0 or m.playing = invalid then return
-    p = NxAdvancePick(m.channels, m.tuned, m.playing.ratingKey, nowSec(), natural)
+    t = nowSec()
+    if m.top.serverPreview and (natural or m.earlyFinish <> invalid) then
+        if sharedGuideExpired() or m.tuneQueue.stopping or m.leaving = true then return
+        ch = m.channels[m.tuned]
+        live = blockAt(ch, t)
+        recovering = m.earlyFinish <> invalid and m.earlyFinish.channelId = ch.id and NxSameAiring(m.earlyFinish, m.playing)
+        action = NxSharedFinishAction(live, m.playing, t, natural and m.sawPlaying, recovering)
+        if action = "retry" then
+            print "player: early shared finish, "; live.endSec - t; " s remaining; retrying live"
+            m.earlyFinish = { channelId: ch.id, ratingKey: live.ratingKey, startSec: NxSlotStart(live) }
+            m.attempt = invalid
+            m.starveTimer.control = "stop"
+            tune(m.tuned)
+            return
+        else if action = "hold" then
+            m.stopped = true
+            m.attempt = invalid
+            m.starveTimer.control = "stop"
+            m.deadlineTimer.control = "stop"
+            stopTracker()
+            stopPrevious()
+            hideHaze()
+            showCard({ kind: "earlyFinish", serverSide: true, headline: "Playback ended early",
+                detail: "The current program could not resume. The next program will start at its scheduled time.",
+                nextStep: "Press OK to retry or choose another channel." })
+            return
+        end if
+    end if
+    p = NxAdvancePick(m.channels, m.tuned, m.playing.ratingKey, t, natural)
     if p = invalid or p.seek > 0 then
         tune(m.tuned)
         return

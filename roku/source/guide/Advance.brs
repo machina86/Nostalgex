@@ -56,6 +56,16 @@ function NxSameAiring(now as Dynamic, playing as Dynamic) as Boolean
     return now.ratingKey = playing.ratingKey and NxSlotStart(now) = NxSlotStart(playing)
 end function
 
+' Shared playback follows the published clock. Allow two minutes for runtime
+' rounding and normal end drift. A premature finish gets one live retry.
+function NxSharedFinishAction(live as Dynamic, playing as Dynamic, t as LongInteger, played as Boolean, recovering as Boolean) as String
+    if not NxSameAiring(live, playing) then return "advance"
+    if live.endSec - t <= 120 then return "advance"
+    if recovering then return "hold"
+    if played then return "retry"
+    return "advance"
+end function
+
 ' ── What airs: the guide's window, one title on two channels, the next pick ──
 ' After ChannelScheduleBuilder (Models/ChannelSchedule.swift) and
 ' AppState.advanceToNextItem, as the web tuner mirrors them in

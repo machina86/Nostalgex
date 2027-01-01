@@ -3,6 +3,14 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2026-12-25 (Shared Roku early finish)
+
+**Half-done.** On feature/server-sync, a shared stream reported finished well before the published slot ended. The player advanced into the next program while the guide still listed the first. If the same airing has more than two minutes left, the player now retries once using the compatibility stream at the live offset. A second early finish offers manual retry and waits for the scheduled boundary.
+
+**Tested.** A viewer reported that the playback fix worked on a TCL Roku TV. Synthetic playback covered both retry and hold. The cause of the early finish remains unknown.
+
+**Next.** Compare playback on a Roku Ultra when available. The role of RELOAD is still unconfirmed.
+
 ## 2026-12-25 (Shared Roku exit and video resize settings)
 
 **Changed.** On feature/server-sync, Back on the live shared guide now asks whether to exit. STAY is selected by default. Confirming EXIT runs the shared stream cleanup. The shared guide previously intercepted Back before the confirmation could open.

@@ -11,6 +11,19 @@ function NxRunAdvanceTests() as Integer
     c = { ratingKey: "c", startSec: 2320&, endSec: 2980& }
     blocks = [a, b, c]
 
+    ' A shared movie that reaches playing and finishes after a minute must
+    ' not start the next title while the published guide still lists it.
+    movie = { ratingKey: "film", startSec: 1000&, endSec: 7900& }
+    other = { ratingKey: "film", startSec: 7900&, endSec: 14800& }
+    NxCheck(r, "early finish after joining mid-film", NxSharedFinishAction(movie, movie, 4160&, true, false), "retry")
+    NxCheck(r, "second early finish", NxSharedFinishAction(movie, movie, 4220&, true, true), "hold")
+    NxCheck(r, "failed recovery cannot skip ahead", NxSharedFinishAction(movie, movie, 4220&, false, true), "hold")
+    NxCheck(r, "normal duration drift", NxSharedFinishAction(movie, movie, 7780&, true, false), "advance")
+    NxCheck(r, "normal end after retry", NxSharedFinishAction(movie, movie, 7899&, true, true), "advance")
+    NxCheck(r, "different slot, same title", NxSharedFinishAction(other, movie, 7900&, true, true), "advance")
+    NxCheck(r, "gap after movie", NxSharedFinishAction(invalid, movie, 7900&, true, false), "advance")
+    NxCheck(r, "initial startup failure", NxSharedFinishAction(movie, movie, 4160&, false, false), "advance")
+
     NxCheck(r, "inside the slot, not ended", NxAiringEnded(a, 1500&, "playing").ToStr(), "false")
     NxCheck(r, "past the slot, still playing", NxAiringEnded(a, 1685&, "playing").ToStr(), "false")
     NxCheck(r, "past the slot, buffering", NxAiringEnded(a, 1685&, "buffering").ToStr(), "true")
