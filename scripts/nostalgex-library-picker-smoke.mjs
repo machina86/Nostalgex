@@ -22,6 +22,7 @@ import { join } from "node:path";
 import "./nostalgex-jellyfin-urls.js";
 import "./nostalgex-daily-manifest.js";
 import "./nostalgex-music-brainz.js";
+import "./nostalgex-scan-gaps.js";
 import "./nostalgex-library-picker.js";
 import "./nostalgex-library-selection.js";
 import "./nostalgex-collections.js";
@@ -228,7 +229,7 @@ async function pageScanJellyfin(libraries, { backend = "jellyfin", hiddenAnswerF
     finalizeLibraryWithMusicBrainz: async (list) => list, CHANNELS: [], LL, channelFilter: () => ({ onChannels: (list) => list }),
     scanSignal: () => undefined, scanIsAbandoned: () => false, noteScanAnswer: () => {}, startScanWatch: () => {}, endScanWatch: () => {}, abandonedScanError: () => new Error("abandoned"),
   };
-  await runLifted([PLEX_FN("function pickBestVersion("), PLEX_FN("function formatDuration("), PLEX_FN("async function fetchJellyfinLibraryFromServer("), PLEX_FN("async function fetchJellyfinLibraryScan(")], "return fetchJellyfinLibraryFromServer({ background: true });", known);
+  await runLifted([PLEX_FN("function pickBestVersion("), PLEX_FN("function formatDuration("), PLEX_FN("function newScanGaps("), PLEX_FN("function readScanGapState("), PLEX_FN("function writeScanGapState("), PLEX_FN("function scanStopped("), PLEX_FN("async function settleScanGaps("), PLEX_FN("async function fetchJellyfinLibraryFromServer("), PLEX_FN("async function fetchJellyfinLibraryScan(")], "return fetchJellyfinLibraryFromServer({ background: true });", known);
   return { read: parents, asks };
 }
 for (const c of golden.reads.filter((x) => x.libraries.every((l) => l.id.startsWith("jelly::")))) {
@@ -282,7 +283,7 @@ for (const c of golden.serverDefaults.filter((x) => x.servers.length > 0)) {
     fetch: async () => ({ json: async () => c.servers.map((s) => ({ provides: "server", name: s.id, clientIdentifier: s.id, owned: s.owned, connections: [] })) }),
     plexHeaders: () => ({}), discoveredServers: [], selectedServerIndices: new Set(), confirmMultiServerSelection: () => { known.confirmed = [...known.selectedServerIndices]; }, showServerPicker: () => { known.picked = true; },
   };
-  await runLifted([PLEX_FN("async function discoverServers(")], "return discoverServers();", known);
+  await runLifted([PLEX_FN("function serversFromResources("), PLEX_FN("async function discoverServers(")], "return discoverServers();", known);   // the page's own list builder, not a stand-in
   const on = [...known.selectedServerIndices].map((i) => c.servers[i].id);
   check(`page, first-setup servers: ${c.name}`, same(on, c.on) && (c.servers.length === 1 ? known.confirmed !== undefined : known.picked === true), JSON.stringify(on));
 }

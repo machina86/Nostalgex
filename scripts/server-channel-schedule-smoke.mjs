@@ -77,10 +77,17 @@ try {
   items.filter(row => row.type === 'movie').forEach(row => { row.duration = 100; });
   items.push(item('first', '1', '101', 'Comedy'));
   generation = randomUUID();
-  await schedule.close(); schedule = await open();
+  await schedule.close();
+  // A server upgraded from schema 5 must keep its published slots through a rescan.
+  const prior = JSON.parse(await readFile(target, 'utf8'));
+  for (const [key, text] of Object.entries(prior.manifests)) {
+    prior.manifests[key] = JSON.stringify({ ...JSON.parse(text), schemaVersion: 5 });
+  }
+  await writeFile(target, JSON.stringify(prior));
+  schedule = await open();
   await schedule.update();
   const refreshed = JSON.parse(await readFile(target, 'utf8'));
-  equal(refreshed.manifests, manifest.manifests);
+  equal(refreshed.manifests, prior.manifests);
   equal(refreshed.unavailable.includes(removed.ratingKey), true);
   const airings = (from, to) => [...schedule.openWindow(from, to).airings(new Set([3]))];
   equal(airings(removed.startSec, removed.endSec), []);
@@ -92,7 +99,7 @@ try {
   await schedule.update();
   const extended = JSON.parse(await readFile(target, 'utf8'));
   equal(airings(manifest.until / 1000, manifest.until / 1000 + 60).map(({ channel, ...block }) => block), [runover]);
-  equal(extended.manifests['plex90_manifest_canonical_3_2025-03-10'], manifest.manifests['plex90_manifest_canonical_3_2025-03-10']);
+  equal(extended.manifests['plex90_manifest_canonical_3_2025-03-10'], prior.manifests['plex90_manifest_canonical_3_2025-03-10']);
   const ending = JSON.parse(extended.manifests['plex90_manifest_canonical_3_2025-03-10']).blocks.at(-1);
   const extension = JSON.parse(extended.manifests['plex90_manifest_canonical_3_2025-03-11']).blocks;
   equal(extension[0].startSec, Math.max(extended.until / 1000, ending.endSec));
@@ -120,7 +127,9 @@ try {
   equal(picks?.number, 400); equal(wick?.number, 311);
   equal(wick?.bundle, { id: 'franchises', name: 'FRANCHISES' });
   equal(picks?.bundle, { id: 'other-collections', name: 'OTHER COLLECTIONS' });
-  const pickBlocks = JSON.parse(dynamic.manifests[`plex90_manifest_canonical_${picks.id}_2025-03-09`]).blocks;
+  // Film rotation can defer a title already playing on the drama channel.
+  const pickBlocks = Object.values(dynamic.manifests).map(text => JSON.parse(text))
+    .filter(day => day.channelId === picks.id).flatMap(day => day.blocks);
   const pickKeys = [...new Set(pickBlocks.map(block => JSON.parse(Buffer.from(block.ratingKey, 'base64url'))[2]))];
   equal(pickKeys.sort(), ['10', '11', '8']); // The same native key on a different server cannot become a member.
   // A pre-upgrade schedule has only the generated IDs and guide labels.

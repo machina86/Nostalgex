@@ -125,7 +125,7 @@ object Collections {
         /** For naming the manifest overlap's channel; defaults to [staticChannels] by id. */
         val channelsByID: Map<Int, StockChannel>? = null,
         val franchiseChannels: List<StockChannel> = emptyList(),
-        val itemKey: (MediaItem) -> String = { it.ratingKey },
+        val itemKey: (MediaItem) -> String = { it.id },
         val enabledKeys: Set<String> = emptySet(),
         /** channels-memberships.json, or null. */
         val manifest: JsonObject? = null,
@@ -205,7 +205,11 @@ object Collections {
 
     fun channelLabel(ch: StockChannel) = "CH ${ch.number ?: ch.id} ${ch.name}"
 
-    /** Name-similarity match against the stock lineup (Swift `staticChannelLookup`). */
+    /** True when every member is a music video: the stock channels are films and shows, so a name match means nothing. */
+    fun isMusicVideoSet(items: List<MediaItem>): Boolean =
+        items.isNotEmpty() && items.all { it.librarySource == "musicVideo" }
+
+    /** Name-similarity match against the stock lineup (Swift `CollectionStockMatch`). */
     fun matchStaticChannel(title: String?, staticChannels: List<StockChannel>): String? {
         val clean = cleanTitle(title)
         if (clean.isEmpty()) return null
@@ -271,7 +275,7 @@ object Collections {
     fun foldTarget(
         collection: Candidate,
         franchiseChannels: List<StockChannel>,
-        itemKey: (MediaItem) -> String = { it.ratingKey },
+        itemKey: (MediaItem) -> String = { it.id },
         threshold: Int = OVERLAP_THRESHOLD,
     ): String? {
         if (franchiseChannels.isEmpty()) return null
@@ -446,7 +450,8 @@ object Collections {
                 episodeCount = counts.episodes,
                 items = items,
                 enabled = c.id in ctx.enabledKeys,
-                matchedChannel = matchStaticChannel(c.title, ctx.staticChannels),
+                // A set of music videos is not a copy of a film channel: "80's" is not 80S SITCOMS.
+                matchedChannel = if (isMusicVideoSet(items)) null else matchStaticChannel(c.title, ctx.staticChannels),
                 // One entry per show, so a long show does not outweigh the rest of the set.
                 contentOverlap = contentOverlap(titleRepresentatives(items), ctx.manifest, channelsByID),
                 foldedInto = null,

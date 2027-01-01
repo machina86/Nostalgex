@@ -287,6 +287,17 @@ function NxCollectionsMatchStatic(title as Dynamic, staticChannels as Object) as
     return invalid
 end function
 
+' True when every member is a music video. The stock channels are films and
+' shows, so a name match means nothing for one (isMusicVideoSet upstream).
+function NxCollectionsIsMusicVideoSet(items as Object) as Boolean
+    if items = invalid or items.Count() = 0 then return false
+    for each it in items
+        if it = invalid then return false
+        if NxToStr(it.librarySource) <> "musicVideo" then return false
+    end for
+    return true
+end function
+
 ' Math.round((count / total) * 100), in Doubles as JS has it: 23 of 40 is
 ' 57.49999999999999 there, so 57. Int() of a Double is exact here.
 function NxCollectionsPercent(count as Integer, total as Integer) as Integer
@@ -505,11 +516,13 @@ function NxCollectionsBuildCandidates(raw as Object, indexByServer as Object, ct
                 id: NxToStr(c.id), title: NxFranchiseUpper(title), serverTitle: title,
                 movieCount: counts.movies, showCount: counts.shows, episodeCount: counts.episodes,
                 items: items, enabled: enabledKeys.DoesExist(NxToStr(c.id)),
-                matchedChannel: NxCollectionsMatchStatic(c.title, staticChannels),
+                matchedChannel: invalid,
                 ' One entry per show, so a long show does not outweigh the rest.
                 contentOverlap: NxCollectionsContentOverlap(NxCollectionsRepresentatives(items), ctx.manifest, channelsByID),
                 foldedInto: invalid
             }
+            ' A set of music videos is not a copy of a film channel: "80's" is not 80S SITCOMS.
+            if not NxCollectionsIsMusicVideoSet(items) then candidate.matchedChannel = NxCollectionsMatchStatic(c.title, staticChannels)
             candidate.foldedInto = NxCollectionFold(candidate, targets, defs)
             ' Stable insertion by title, code-point order.
             i = out.Count()
@@ -809,6 +822,10 @@ function NxPlexPagedFrom(fetcher as Object, path as String, listKey as String, p
         if type(data) <> "roAssociativeArray" then return invalid
         container = {}
         if type(data.MediaContainer) = "roAssociativeArray" then container = data.MediaContainer
+        ' An answer with no list in it did not work (plexPageList on the web, I-162): not an empty list unless it says
+        ' size or totalSize 0, as Plex does. A section's collections are then skipped, a collection's children drop it,
+        ' and a section list that fails fails the read.
+        if type(container[listKey]) <> "roArray" and not NxPlexPageSaysEmpty(container) then return invalid
         page = NxList(container[listKey])
         fresh = []
         for each entry in page
@@ -835,6 +852,13 @@ function NxPlexPagedFrom(fetcher as Object, path as String, listKey as String, p
         start = start + page.Count()
     end for
     return all
+end function
+
+' Whether an answer with no list in it says the list is empty (size or totalSize 0).
+function NxPlexPageSaysEmpty(container as Object) as Boolean
+    if NxIsNumber(container.size) and container.size = 0 then return true
+    if NxIsNumber(container.totalSize) and container.totalSize = 0 then return true
+    return false
 end function
 
 ' An entry's ratingKey, else its key, as text; invalid when it has neither.

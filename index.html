@@ -927,6 +927,73 @@
     <div class="changelog-body">
     <!-- CHANGELOG:START (auto-generated) -->
     <div class="changelog__entry changelog__entry--latest">
+      <div class="changelog__meta"><span class="changelog__platform">Apple TV</span><span class="changelog__version">1.0.37</span><span class="changelog__date">DEC 2026</span></div>
+      <h3>Fewer repeat movies, and a guide that tells you what's missing</h3>
+      <ul>
+        <li>Film channels repeat movies a lot less, and the same movie rarely airs on two channels on the same day.</li>
+        <li>If a show or library doesn't load, Nostalgex asks again and tells you what's missing. GUIDE READY now says things like 2 SHOWS MISSING, and the guide you already had stays put.</li>
+        <li>A library you switch off stays off, even if the server had trouble right after.</li>
+        <li>MY COLLECTIONS now holds every collection that isn't a franchise, holiday lists included. A few movies from one series no longer turn a big mixed collection into a franchise. Collections newly listed there start switched off.</li>
+      </ul>
+      <h4 class="changelog__section">Fixes</h4>
+      <ul>
+        <li>Channel numbers like CH 07 show both digits on the info card.</li>
+        <li>The guide has room under the last row.</li>
+        <li>RESCAN LIBRARY keeps your saved guide until the new one is ready.</li>
+        <li>RESCAN LIBRARY reads every library again, even ones an unfinished load had kept.</li>
+        <li>In full screen with Retro on, a 4:3 show keeps its shape, with black bars at the sides, instead of being cropped.</li>
+        <li>On servers that copy Jellyfin's API, playback works when Jellyfin's own stream isn't used.</li>
+      </ul>
+    </div>
+    <div class="changelog__entry">
+      <div class="changelog__meta"><span class="changelog__platform">Web and Docker</span><span class="changelog__version">1.0.28</span><span class="changelog__date">DEC 2026</span></div>
+      <h3>One Plex server that refuses you no longer signs you out</h3>
+      <h4 class="changelog__section">Fixes</h4>
+      <ul>
+        <li>With more than one Plex server, one that refuses you no longer signs you out or empties the guide. The others build it, and the one that refused shows as 1 SERVER MISSING while your saved titles from it are kept.</li>
+        <li>RESCAN and a server switch now finish with the servers that answer, instead of stopping at the one that refuses.</li>
+        <li>If every server refuses you, the screen says so and keeps your saved sign-in and guide, instead of telling you to sign in again.</li>
+      </ul>
+    </div>
+    <div class="changelog__entry">
+      <div class="changelog__meta"><span class="changelog__platform">Web and Docker</span><span class="changelog__version">1.0.27</span><span class="changelog__date">DEC 2026</span></div>
+      <h3>Fewer repeat movies, new titles found by themselves, and a guide that tells you what's missing</h3>
+      <ul>
+        <li>Film channels repeat movies a lot less, and the same movie rarely airs on two channels on the same day.</li>
+        <li>When a show, library or server doesn't load, the guide says what's missing in the corner notice and in Settings, like GUIDE READY: 36 TITLES, 2 SHOWS MISSING. A show that fails is asked for once more first.</li>
+        <li>New movies and shows turn up by themselves. When you open the page and your guide is 6 hours old, it checks your server for new titles. You don't need a tab left open.</li>
+        <li>With more than one Plex server, you stay signed in and your server picks are remembered across tabs and restarts.</li>
+        <li>MY COLLECTIONS now holds every collection that isn't a franchise, holiday lists included. A few movies from one series no longer turn a big mixed collection into a franchise. Collections newly listed there start switched off.</li>
+        <li>Settings uses the whole window, laid out like the Apple TV's.</li>
+        <li>A DOWNLOAD button in the tuner's bar, with the Apple TV, Roku and Android TV apps in one place. Instagram moved to Settings, under Support.</li>
+      </ul>
+      <h4 class="changelog__section">Fixes</h4>
+      <ul>
+        <li>A library you switch off stays off, even if the server had trouble right after.</li>
+        <li>The guide scrolls smoother while a big library refreshes in the background.</li>
+        <li>With two Plex servers, a title that shares an id with the other server's no longer takes its place in the guide.</li>
+      </ul>
+    </div>
+    <div class="changelog__entry">
+      <div class="changelog__meta"><span class="changelog__platform">Android TV</span><span class="changelog__version">release 19</span><span class="changelog__date">DEC 2026</span></div>
+      <h3>THE TELLY on Android TV, a smaller app, and Up works in the Now Playing panel's lists</h3>
+      <ul>
+        <li>THE TELLY: eight channels of British, Irish, Australian and New Zealand shows and films from your library. Turn it on in Settings, Channels & Bundles.</li>
+        <li>The app is smaller to download and install.</li>
+      </ul>
+      <h4 class="changelog__section">New channels</h4>
+      <ul>
+        <li>THE TELLY: BRITCOM, PANEL SHOWS, TELLY DRAMA, PROPER COPPERS, PERIOD PIECE, TELLY DOCS, AUSSIE TV and PICTURE HOUSE, CH 140 to 147. A channel airs once your library has enough for it.</li>
+      </ul>
+      <h4 class="changelog__section">Fixes</h4>
+      <ul>
+        <li>Jellyfin: movies inside a collection no longer go missing when the server groups movies into collections.</li>
+        <li>Up works inside the Now Playing panel's lists. Open STREAM QUALITY, SUBTITLE LANGUAGE or SLEEP TIMER and Up moves through the rows, so you can get back from LOW to AUTO.</li>
+        <li>On Plex, a subtitle track no longer makes your server re-encode the picture. Subtitles Plex used to burn in, like forced tracks, no longer show.</li>
+        <li>The seasonal bundle invite no longer says THE twice.</li>
+      </ul>
+    </div>
+    <div class="changelog__entry">
       <div class="changelog__meta"><span class="changelog__platform">Apple TV</span><span class="changelog__version">1.0.36</span><span class="changelog__date">DEC 2026</span></div>
       <h3>THE TELLY, five new franchise channels, and a TUNING IN screen</h3>
       <ul>

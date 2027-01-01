@@ -251,6 +251,19 @@ export async function collectionsVectors(upstream) {
       { id: "b:2", title: "B short", childKeys: ["1", "3"], serverKey: "b" },
     ], { enabledKeys: ["b:1"] });
   }
+  {
+    // A set of music videos is never a copy of a film or TV channel by name: "80's" is not
+    // 80S SITCOMS. A film set with the same name still matches, and so does a set that is
+    // only partly music videos.
+    const vid = (k) => ({ ...mv(`v${k}`, null), title: `Video ${k}`, librarySource: "musicVideo" });
+    const items = [1, 2, 3, 4, 5, 6].map(vid).concat([1, 2, 3].map((k) => mv(k, null)));
+    run("music videos never match a stock channel by name", items, [
+      { id: "srv:mv80", title: "80's", childKeys: ["v1", "v2", "v3"], serverKey: "srv" },
+      { id: "srv:mv90", title: "90's", childKeys: ["v4", "v5", "v6"], serverKey: "srv" },
+      { id: "srv:film80", title: "80's Films", childKeys: ["1", "2", "3"], serverKey: "srv" },
+      { id: "srv:mix80", title: "80's Mix", childKeys: ["v1", "v2", "1"], serverKey: "srv" },
+    ], { staticChannels: lineup, channels: lineup });
+  }
 
   // ── Plex calls ──
   const plexCases = [];
@@ -281,16 +294,17 @@ export async function collectionsVectors(upstream) {
     "/library/collections/10/children": { MediaContainer: { Metadata: [{ ratingKey: "1" }, { ratingKey: "2" }] } },
   });
   await plex("no section list throws", {});
+  // An empty Plex list says `size: 0`. One with neither a list nor a size is a failed read on the web (#393).
   await plex("music and photo sections are skipped; odd rows and titles", {
     "/library/sections": { MediaContainer: { Directory: [{ key: "4", type: "artist" }, { key: "5", type: "photo" }, { key: "6", type: "show" }] } },
     "/library/sections/6/collections": { MediaContainer: { Metadata: [
       { ratingKey: 20, title: "" }, { title: "no key" }, { ratingKey: "21" }, { ratingKey: "22", title: "Empty" },
     ] } },
     "/library/collections/20/children": { MediaContainer: { Metadata: [{ ratingKey: 7 }, { ratingKey: "8" }] } },
-    "/library/collections/21/children": { MediaContainer: {} },
+    "/library/collections/21/children": { MediaContainer: { size: 0 } },
     "/library/collections/22/children": { MediaContainer: { size: 0 } },
   });
-  await plex("no sections", { "/library/sections": { MediaContainer: {} } });
+  await plex("no sections", { "/library/sections": { MediaContainer: { size: 0 } } });
 
   // ── Jellyfin and Emby calls ──
   // Upstream reads four BoxSets at once, so its call order isn't the port's;
