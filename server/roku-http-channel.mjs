@@ -71,10 +71,11 @@ export function createRokuHttpHandler({ ingress, deviceIngress, sessions, origin
     if (record.origin !== origin) throw new Error('Invalid ticket origin');
     return { key: Buffer.from(record.key, 'hex'), device: record.device };
   }
-  function reply(response, status, value) {
+  function reply(response, status, value, retryAfter) {
     const body = JSON.stringify(value);
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-      'Content-Length': Buffer.byteLength(body), 'X-Content-Type-Options': 'nosniff' });
+      'Content-Length': Buffer.byteLength(body), 'X-Content-Type-Options': 'nosniff',
+      ...(status === 429 && retryAfter ? { 'Retry-After': String(retryAfter) } : {}) });
     response.end(body);
   }
   async function dispatch(context, message) {
@@ -171,7 +172,7 @@ export function createRokuHttpHandler({ ingress, deviceIngress, sessions, origin
       } finally { if (invitation) transport.busy = false; }
     } catch (error) {
       const typed = error instanceof AdminSessionError || error instanceof IngressError;
-      reply(response, typed ? error.status : 503, { error: { code: typed ? error.code : 'roku_http_unavailable' } });
+      reply(response, typed ? error.status : 503, { error: { code: typed ? error.code : 'roku_http_unavailable' } }, error.retryAfter);
     }
     return true;
   };

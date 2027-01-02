@@ -13,6 +13,7 @@ const guideStatus = new Map([['invalid_guide_window', 400], ['guide_access_requi
   ['guide_busy', 503], ['guide_unavailable', 503], ['guide_verification_pending', 503]]);
 
 export function createGuideHandler({ ingress, credentials, readGuide, sessions, administratorAuthorization, browserSessions }) {
+  let nextBusyWarning = 0;
   const authorizeAdmin = sessions && createAdminRequestAuthorizer({ ingress, sessions });
   return async function handle(request, response, sealedContext) {
     const path = request.url?.split('?')[0];
@@ -56,6 +57,10 @@ export function createGuideHandler({ ingress, credentials, readGuide, sessions, 
         browser ? await readGuide.forAdministrator(actor, body) : await readGuide(token, body);
       send(200, page);
     } catch (error) {
+      if (error instanceof GuideReadError && error.code === 'guide_busy' && performance.now() >= nextBusyWarning) {
+        nextBusyWarning = performance.now() + 60_000;
+        console.warn('Server Sync: guide_busy (another guide read is active)');
+      }
       const ingressError = error instanceof IngressError || error instanceof AdminSessionError;
       const status = ingressError ? error.status : error instanceof GuideReadError ? guideStatus.get(error.code) : undefined;
       send(status ?? 503, { error: { code: status ? error.code : 'guide_unavailable' } }, {

@@ -59,7 +59,20 @@ entries are never evicted to admit new peers. IPv6 spelling changes and mapped
 IPv4 cannot reset a peer budget. Backward/invalid clocks fail closed. These are
 conservative starting bounds for sensitive route classes, not measured client
 polling budgets or a distributed denial-of-service defense. Keep a policy alive
-across requests; do not construct it inside a handler.
+across requests. Do not construct it inside a handler.
+
+The bundled runtime keeps separate budgets for control requests (including
+login, session creation and TV approval), guide page reads, Roku HTTP
+challenges and Roku HTTP exchanges. All clients behind the same proxy still
+share each budget. LAN Roku guide reads inside an exchange count against
+the exchange budget. A busy reader can separately return HTTP 503.
+
+For troubleshooting, run `docker compose logs --since 2h nostalgex-server`
+and look for `Server Sync: too_many_attempts` (HTTP 429, group and seconds
+until reset) or `Server Sync: guide_busy` (a concurrent guide read). Each
+budget logs once per exhausted window. Concurrent reads log at most once
+per minute. Neither warning includes request data. The browser retries a TV
+approval once after an explicit ingress limit, provided the panel stays open.
 
 The adapter rejects duplicate header fields, more than 64 fields or 8 KiB of
 headers, request targets over 1,024 characters, query strings, absolute targets

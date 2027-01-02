@@ -12,7 +12,8 @@
     });
     let result;
     try { result = await response.json(); } catch { /* A proxy may return an error page. */ }
-    if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code });
+    if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code,
+      retryAfter: Number(response.headers.get('Retry-After')) });
     if (!result || typeof result !== 'object') throw new Error('Invalid pairing response');
     return result;
   }
@@ -399,6 +400,30 @@
       approvalMessage.textContent = '';
       render();
     });
+    async function submitApproval(signal, path, body) {
+      try { return await api(path, signal, body); }
+      catch (error) {
+        // Only the ingress limiter guarantees this request never reached
+        // the approval handler. Never replay a timeout or ambiguous failure.
+        if (error.status !== 429 || error.code !== 'too_many_attempts' || signal.aborted) throw error;
+        const seconds = error.retryAfter || 60;
+        if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw error;
+        approvalMessage.textContent = 'Server Sync is busy. Retrying approval in ' + seconds + (seconds === 1 ? ' second…' : ' seconds…');
+        await new Promise(resolve => {
+          const timeout = setTimeout(done, seconds * 1000);
+          function done() {
+            clearTimeout(timeout);
+            signal.removeEventListener('abort', done);
+            resolve();
+          }
+          signal.addEventListener('abort', done, { once: true });
+        });
+        signal.throwIfAborted();
+        approvalMessage.textContent = 'Retrying TV approval…';
+        return api(path, signal, body);
+      }
+    }
+
     approval.addEventListener('submit', event => {
       event.preventDefault();
       const enteredCode = normalizeApprovalCode(code.value);
@@ -418,13 +443,13 @@
         approvalMessage.textContent = 'Checking the TV code and approving the device…';
         render();
         if (httpCode) {
-          const view = await api('roku/invite', signal, { code: enteredCode.toLowerCase() });
+          const view = await submitApproval(signal, 'roku/invite', { code: enteredCode.toLowerCase() });
           if (signal.aborted) return;
           if (view.state !== 'registered' || view.origin !== httpOrigin) throw new Error('Invalid HTTP approval response');
           approvalMessage.textContent = 'Setup code accepted. The TV will finish pairing after verifying Plex access.';
         } else {
           const userCode = enteredCode.slice(0, 4) + '-' + enteredCode.slice(4);
-          const view = await api('pairing/approve', signal, { userCode });
+          const view = await submitApproval(signal, 'pairing/approve', { userCode });
           if (signal.aborted) return;
           if (view.state !== 'approved') throw new Error('Invalid approval response');
           approvalMessage.textContent = 'Device approved. Continue on the TV.';

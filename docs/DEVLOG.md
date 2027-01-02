@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2027-01-01 (Server Sync approval under load)
+
+**Changed.** On feature/server-sync, guide pages no longer consume the proxy's TV approval budget. Roku HTTP challenges and exchanges also have separate limits. Each group retains its per-peer and global caps. A rate-limited approval waits for the reset and retries once while the panel stays open. The server logs a bounded warning for rate limits and for a busy guide reader.
+
+**Tested.** A shared-socket fixture reproduced the rejected approval after 30 guide requests and passed with separate budgets. Chromium and Firefox each passed 171 checks. The cause of a reported phone sign-in prompt remains unconfirmed.
+
 ## 2027-01-01 (Refresh shared codec metadata after upgrade)
 
 **Changed.** On feature/server-sync, a recent index could keep both codecs at Unknown for up to a day after updating. Server Sync now refreshes older indexes after Plex access is verified. A marker on the new index prevents repeated scans when Plex omits codecs.

@@ -62,6 +62,20 @@ function list(value) {
   return JSON.parse(value);
 }
 
+// One long-lived budget per route class. Exact paths only, with the same
+// header, socket, origin and transport checks for every class.
+function pollingIngress(options, paths, regularName, pollingName) {
+  const policy = name => createIngressPolicy({ ...options, onLimit: retryAfter =>
+    console.warn(`Server Sync: too_many_attempts group=${name} retryAfterSec=${retryAfter}`) });
+  const regular = policy(regularName);
+  const polling = policy(pollingName);
+  return Object.freeze({
+    authorize(request, flags) {
+      return (paths.includes(request.url) ? polling : regular).authorize(request, flags);
+    },
+  });
+}
+
 // Validate all enabled ingress settings before opening stores or creating state.
 export function readRuntimeConfiguration(env = process.env) {
   if (env.NOSTALGEX_SERVER_MODE !== 'on') throw new Error('Server Mode is disabled');
@@ -99,7 +113,9 @@ export function readRuntimeConfiguration(env = process.env) {
         !origins.includes(browserLocalOrigin))) throw new Error('Browser guide loopback origin must match configured ingress');
     ingressOptions = { origins, trustedProxyAddresses, trustedProxySocket, allowLanHttp, browserLocalOrigin, lanHttpNetworks,
       allowHttpAdmin: lanHttpNetworks !== undefined || env.NOSTALGEX_ALLOW_HTTP_ADMIN === undefined || allowHttpAdmin };
-    ingress = createIngressPolicy(ingressOptions);
+    // A guide window can take several pages. Keep sign-in, viewer
+    // session creation, edits and TV approvals on the original budget.
+    ingress = pollingIngress(ingressOptions, ['/api/v1/guide', '/api/v1/admin/guide', '/api/v1/browser/guide'], 'control', 'guide');
     hasHttpsOrigin = origins.some((value) => value.toLowerCase().startsWith('https:'));
     // This process serves HTTP only. HTTPS must be attested by an explicitly
     // trusted TLS terminator, never an arbitrary forwarded header or downgrade.
@@ -135,7 +151,8 @@ export function readRuntimeConfiguration(env = process.env) {
   }
   // Device polling and browser approval have independent limits even when
   // both arrive at the backend through the same nginx socket peer.
-  const rokuHttpIngress = rokuHttpOrigin ? createIngressPolicy(ingressOptions) : null;
+  // A challenge and the exchange it enables are separate operations.
+  const rokuHttpIngress = rokuHttpOrigin ? pollingIngress(ingressOptions, ['/api/v1/roku/http-challenge'], 'roku_exchange', 'roku_challenge') : null;
   if (plexOwner && (!provider || env.NOSTALGEX_LAN_HTTP_SUBNETS === undefined)) throw new Error('Plex ownership requires the private browser ingress policy');
   return { dataDirectory, name, ingress, provider, plexOwner, trustedProxySocket, rokuPairing, rokuPairingPreview, browserLocalOrigin, rokuDiscoveryOrigin,
     rokuHttpOrigin, rokuHttpIngress, allowHttpAdmin, allowHttpPlex };

@@ -58,6 +58,31 @@ try {
     NOSTALGEX_TRUSTED_PROXY_ADDRESSES: '["127.0.0.1"]', NOSTALGEX_PROVIDER_MODE: 'on',
     NOSTALGEX_PROVIDER_KEY_FILE: join(temporary, 'fixture.key'), NOSTALGEX_ROKU_PAIRING: 'on', NOSTALGEX_ROKU_DISCOVERY: 'on' };
   equal(readRuntimeConfiguration(discovery).rokuDiscoveryOrigin, origin);
+  // Compose sends every client through one socket. A burst of paginated
+  // guide reads must not prevent a phone from approving a TV.
+  const lan = 'http://192.168.40.2:8080';
+  const shared = readRuntimeConfiguration({ ...env, NOSTALGEX_PROXY_SOCKET: 'on',
+    NOSTALGEX_SERVER_ORIGINS: JSON.stringify([lan]), NOSTALGEX_ROKU_HTTP_ORIGIN: lan,
+    NOSTALGEX_PROVIDER_MODE: 'on', NOSTALGEX_PROVIDER_KEY_FILE: discovery.NOSTALGEX_PROVIDER_KEY_FILE });
+  function attempt(policy, path, client = '192.168.40.3') {
+    return policy.authorize({ method: 'POST', url: '/api/v1/' + path, socket: {},
+      rawHeaders: ['Host', new URL(lan).host, 'Origin', lan, 'X-Forwarded-Proto', 'http', 'X-Forwarded-For', client] });
+  }
+  function limited(policy, path) {
+    assert.throws(() => attempt(policy, path, '192.168.40.4'), { status: 429, code: 'too_many_attempts' });
+    checks++;
+  }
+  for (let i = 0; i < 30; i++) attempt(shared.ingress, 'browser/guide');
+  limited(shared.ingress, 'admin/guide');
+  limited(shared.ingress, 'guide');
+  equal(attempt(shared.ingress, 'admin/roku/invite').origin, lan);
+  for (let i = 1; i < 30; i++) attempt(shared.ingress, 'admin/session');
+  limited(shared.ingress, 'admin/pairing/approve');
+  limited(shared.ingress, 'browser/guide-session');
+  for (let i = 0; i < 30; i++) attempt(shared.rokuHttpIngress, 'roku/http-challenge');
+  limited(shared.rokuHttpIngress, 'roku/http-challenge');
+  for (let i = 0; i < 30; i++) attempt(shared.rokuHttpIngress, 'roku/http-exchange');
+  limited(shared.rokuHttpIngress, 'roku/http-exchange');
   const severalOrigins = { ...discovery, NOSTALGEX_SERVER_ORIGINS: JSON.stringify([origin, otherOrigin]) };
   await rejects(async () => readRuntimeConfiguration(severalOrigins));
   equal(readRuntimeConfiguration({ ...severalOrigins, NOSTALGEX_ROKU_DISCOVERY_ORIGIN: otherOrigin }).rokuDiscoveryOrigin, otherOrigin);

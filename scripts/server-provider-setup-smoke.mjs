@@ -455,7 +455,9 @@ try {
     if (challenge.status === 429) break;
     equal(challenge.status, 200);
   }
-  equal((await ask('/api/v1/roku/http-challenge', proxiedRoku, {})).status, 429);
+  const limitedChallenge = await ask('/api/v1/roku/http-challenge', proxiedRoku, {});
+  equal(limitedChallenge.status, 429);
+  equal(Number(limitedChallenge.headers['retry-after']) >= 1 && Number(limitedChallenge.headers['retry-after']) <= 60, true);
   equal((await ask('/api/v1/admin/roku/invite', operatorHeaders, { code: '123456' })).status, 400);
   const invite = await ask('/api/v1/admin/roku/invite', operatorHeaders, { code: setupCode });
   equal(invite.status, 201);

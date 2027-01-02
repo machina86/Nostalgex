@@ -125,10 +125,17 @@ denied(() => authorize({ url: '/' + 'a'.repeat(1024) }), 414, 'uri_too_long');
 denied(() => authorize({ method: 'TRACE' }), 405, 'method_not_allowed');
 
 let monotonic = 0;
-const limit = createAttemptLimiter({ now: () => monotonic });
+const notices = [];
+const limit = createAttemptLimiter({ now: () => monotonic, onLimit: delay => notices.push(delay) });
 for (let i = 0; i < 30; i++) limit('::ffff:192.168.1.25');
 denied(() => limit('192.168.1.25'), 429, 'too_many_attempts');
+monotonic = 57_500;
+assert.throws(() => limit('192.168.1.25'), { status: 429, retryAfter: 3 }); checks++;
+equal(notices, [60]);
 monotonic = 60_000; limit('192.168.1.25'); checks++;
+for (let i = 1; i < 30; i++) limit('192.168.1.25');
+denied(() => limit('192.168.1.25'), 429, 'too_many_attempts');
+equal(notices, [60, 60]);
 monotonic = 59_999; denied(() => limit('192.168.1.25'), 503, 'ingress_unavailable');
 const globalLimit = createAttemptLimiter();
 for (let i = 1; i <= 120; i++) globalLimit(`10.20.30.${i}`);

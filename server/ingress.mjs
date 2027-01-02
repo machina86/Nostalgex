@@ -45,18 +45,27 @@ function headersOf(request) {
 
 // One policy per protected route class/process. Both success and failure consume
 // an attempt. Never evict live peer buckets to make room for an attacker.
-export function createAttemptLimiter({ now = () => performance.now() } = {}) {
-  let start = now(), total = 0;
+export function createAttemptLimiter({ now = () => performance.now(), onLimit } = {}) {
+  let start = now(), total = 0, reported = false;
   const peers = new Map();
   return (peer) => {
     const time = now();
     if (!Number.isFinite(time) || time < start) deny(503, 'ingress_unavailable');
-    if (time - start >= 60_000) { start = time; total = 0; peers.clear(); }
-    if (++total > 120) deny(429, 'too_many_attempts');
+    if (time - start >= 60_000) { start = time; total = 0; reported = false; peers.clear(); }
+    function exhausted() {
+      const error = new IngressError(429, 'too_many_attempts');
+      error.retryAfter = Math.ceil((60_000 - (time - start)) / 1000);
+      if (!reported) {
+        reported = true;
+        onLimit?.(error.retryAfter);
+      }
+      throw error;
+    }
+    if (++total > 120) exhausted();
     const key = address(peer);
     if (!key) deny(403, 'transport_denied');
     const count = (peers.get(key) || 0) + 1;
-    if (count > 30) deny(429, 'too_many_attempts');
+    if (count > 30) exhausted();
     peers.set(key, count); // At most 120 entries, bounded by the global budget.
   };
 }
@@ -84,7 +93,7 @@ export function createLanHttpNetworks(value, lanAddress) {
 // Proxies MUST overwrite X-Forwarded-For/Proto, preserve Host for validation,
 // and strip all other forwarding headers.
 export function createIngressPolicy({ origins, allowLanHttp = false, allowHttpAdmin = true, browserLocalOrigin,
-  lanHttpNetworks, trustedProxyAddresses = [], trustedProxySocket = false, now } = {}) {
+  lanHttpNetworks, trustedProxyAddresses = [], trustedProxySocket = false, now, onLimit } = {}) {
   if (!Array.isArray(origins) || !origins.length || origins.length > 16
       || origins.some((value) => !origin(value)) || typeof allowLanHttp !== 'boolean' || typeof allowHttpAdmin !== 'boolean'
       || !Array.isArray(trustedProxyAddresses) || trustedProxyAddresses.length > 16
@@ -94,7 +103,7 @@ export function createIngressPolicy({ origins, allowLanHttp = false, allowHttpAd
   }
   const expected = new Set(origins.map(origin));
   const proxies = new Set(trustedProxyAddresses.map(address));
-  const limit = createAttemptLimiter({ now });
+  const limit = createAttemptLimiter({ now, onLimit });
   return Object.freeze({
     authorize(request, { browser = false } = {}) {
       const remoteAddress = request.socket.remoteAddress;

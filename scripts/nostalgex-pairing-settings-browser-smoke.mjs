@@ -146,6 +146,11 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
       if (path === 'session/restore') return reply(200, { role: 'admin', csrfToken: csrf });
       if (headers['x-nostalgex-csrf'] !== csrf) return reply(403, fail('csrf_required'));
       if (path === 'lineup/current') return reply(200, { ...saved, ...(httpOrigin && { rokuHttpOrigin: httpOrigin }) });
+      if (['roku/invite', 'pairing/approve'].includes(path) && approvalFailure) {
+        const { status, code } = approvalFailure;
+        approvalFailure = undefined;
+        return route.fulfill({ status, json: fail(code), headers: { 'Retry-After': '1' } });
+      }
       if (path === 'roku/invite' && httpOrigin) return reply(201, { origin: httpOrigin, state: 'registered' });
       if (path === 'lineup/editor' && (publishedDraft || draft?.lineup)) return reply(200, { ...saved, draft: publishedDraft || draft });
       if (path === 'lineup/stage') { staged = true; return reply(201, { draftId: ids.draftId }); }
@@ -184,7 +189,6 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
       }
       if (path === 'pairing/approve') {
         if (pauseApproval) { approvalEntered?.(); await pauseApproval; }
-        if (approvalFailure) return reply(approvalFailure.status, fail(approvalFailure.code));
         return providerVerified ? reply(200, { state: 'approved' }) : reply(403, fail('provider_access_unverified'));
       }
       return reply(404, fail('not_found'));
@@ -338,7 +342,10 @@ try {
   await panel.getByText('A decision was already recorded for this code. Check the TV.').waitFor(); checks++;
   failApproval(429, 'too_many_attempts');
   await input.press('Enter');
-  await panel.getByText('The server is busy. Wait a moment, then try Approve again.').waitFor(); checks++;
+  await panel.getByText('Server Sync is busy. Retrying approval in 1 second…').waitFor();
+  equal(await approve.isDisabled(), true);
+  await panel.getByText('Device approved. Continue on the TV.').waitFor();
+  equal(paths.filter(row => row.path === 'pairing/approve').length, 5);
   expireSession();
   await input.fill(openCode);
   await input.press('Enter');
@@ -738,6 +745,7 @@ try {
   equal(await attached.page.locator('[data-pair-approval] input').count(), 1);
   equal(await attached.page.locator('[data-pair-invite]').count(), 0);
   await setupCode.fill('AB12-AB12-AB12-AB12-AB12-AB12-AB12-AB12');
+  attached.failApproval(429, 'too_many_attempts');
   await attached.page.getByRole('button', { name: 'APPROVE TV' }).click();
   await attached.page.getByText(/Setup code accepted/).waitFor();
   const registration = attached.paths.find(row => row.path === 'roku/invite');
@@ -748,7 +756,7 @@ try {
   await setupCode.press('Enter');
   await attached.page.getByText('Device approved. Continue on the TV.').waitFor();
   equal(attached.paths.find(row => row.path === 'pairing/approve').body, { userCode: 'ABCD-3456' });
-  equal(attached.paths.filter(row => row.path === 'roku/invite').length, 1);
+  equal(attached.paths.filter(row => row.path === 'roku/invite').map(row => row.body), [registration.body, registration.body]);
   equal(attached.paths.some(row => row.path === 'lineup/editor'), true);
   equal(attached.paths.some(row => row.path === 'lineup/update'), false);
   const legacy = await attached.page.evaluate(async () => {

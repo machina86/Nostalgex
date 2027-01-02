@@ -90,7 +90,7 @@ export function createPairingHandler({ ingress, sessions, pairing, credentials, 
         error instanceof PairingError ? errors.get(error.code) : undefined;
       send(status ?? 503, { error: { code: status ? error.code : 'pairing_unavailable' } }, {
         Connection: 'close', ...(status === 405 ? { Allow: 'POST' } : {}),
-        ...(status === 429 ? { 'Retry-After': '30' } : {}),
+        ...(status === 429 ? { 'Retry-After': String(error.retryAfter ?? 30) } : {}),
       });
     }
     return true;
