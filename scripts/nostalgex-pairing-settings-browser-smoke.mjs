@@ -17,7 +17,7 @@ const browser = await engine.launch({ headless: true });
 let checks = 0;
 const equal = (actual, expected) => { assert.deepEqual(actual, expected); checks++; };
 
-async function fixture({ selfhost = true, origin = base, available = true, adminHttpBlocked = false, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof,
+async function fixture({ slowStart = false, selfhost = true, origin = base, available = true, adminHttpBlocked = false, existingSession = false, publishedDraft, backend = 'plex', draft, viewerProof,
   lanViewer = false, guideChannelId = 70012, guideFranchises = false, guideShowKey, httpOrigin, ownerState, plexProof, indexFailed = false, approvalFragment, signInOnPage = false } = {}) {
   const context = await browser.newContext();
   const paths = [];
@@ -91,6 +91,14 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
         return reply(200, { view: saved, token: viewerToken, editorToken });
       }
       if (path === 'guide' && viewerToken && headers.authorization === 'Bearer ' + viewerToken) {
+        if (slowStart && !body.cursor && !body.ifCacheTag) {
+          slowStart = 'continuation';
+          if (paths.filter(row => row.path === 'guide').length === 1) return reply(503, fail('guide_busy'));
+        }
+        if (slowStart === 'continuation' && body.cursor) {
+          slowStart = false;
+          return route.fulfill({ status: 429, json: fail('too_many_attempts'), headers: { 'Retry-After': '1' } });
+        }
         if (guideFailure) return reply(503, fail(guideFailure));
         if (body.cursor && busyContinuation) {
           busyContinuation = false;
@@ -645,7 +653,7 @@ try {
   await multi.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
   equal(multi.errors, []);
   await multi.context.close();
-  const viewer = await fixture({ publishedDraft, viewerProof, origin: 'http://localhost:8081', guideChannelId: 1, guideShowKey: '43' });
+  const viewer = await fixture({ slowStart: true, publishedDraft, viewerProof, origin: 'http://localhost:8081', guideChannelId: 1, guideShowKey: '43' });
   await viewer.context.route('https://shared-plex.fixture.example/photo/**', route => {
     const url = new URL(route.request().url());
     if (url.searchParams.get('url') !== '/library/metadata/43/thumb' ||
@@ -670,6 +678,8 @@ try {
     const item = sharedTuner.snapshot.channels[0]._manifestBlocks[0].item;
     return [item.videoCodec, item.audioCodec];
   }), ['hevc', 'eac3']);
+  equal(viewer.paths.filter(row => row.path === 'guide').map(row => row.body.cursor),
+    [undefined, undefined, 'fixture-cursor', 'fixture-cursor']);
   const beforeRefresh = viewer.paths.filter(row => row.path === 'guide').length;
   equal(await viewer.page.evaluate(async () => {
     const { channels, expiresAt } = sharedTuner.snapshot;

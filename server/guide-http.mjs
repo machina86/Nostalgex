@@ -59,12 +59,13 @@ export function createGuideHandler({ ingress, credentials, readGuide, sessions, 
     } catch (error) {
       if (error instanceof GuideReadError && error.code === 'guide_busy' && performance.now() >= nextBusyWarning) {
         nextBusyWarning = performance.now() + 60_000;
-        console.warn('Server Sync: guide_busy (another guide read is active)');
+        console.warn('Server Sync: guide_busy (guide scans at capacity)');
       }
       const ingressError = error instanceof IngressError || error instanceof AdminSessionError;
       const status = ingressError ? error.status : error instanceof GuideReadError ? guideStatus.get(error.code) : undefined;
       send(status ?? 503, { error: { code: status ? error.code : 'guide_unavailable' } }, {
-        Connection: 'close', ...(status === 405 ? { Allow: 'POST' } : {}),
+        Connection: 'close', ...(status === 429 && error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {}),
+        ...(status === 405 ? { Allow: 'POST' } : {}),
         ...(!browser && status === 401 ? { 'WWW-Authenticate': 'Bearer' } : {}), ...(error instanceof GuideReadError &&
           error.code === 'guide_busy' ? { 'Retry-After': '1' } : {}),
       });

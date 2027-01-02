@@ -42,7 +42,8 @@
         body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       });
       const result = await response.json().catch(() => null);
-      if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code });
+      if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: result?.error?.code,
+        retryAfter: Number(response.headers.get('Retry-After')) });
       if (!result || typeof result !== 'object') throw new Error('Invalid guide response');
       return result;
     }

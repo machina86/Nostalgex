@@ -6,6 +6,9 @@ import { allowsLibraryRead } from './access-policy.mjs';
 import { parseScheduleItemKey, scheduleItemKey } from './schedule-item-key.mjs';
 
 const pageSize = 48;
+const readAhead = 16 * pageSize;
+const maxCachedItems = 4096;
+const cacheLifetimeMs = 60_000;
 const maxWindow = 6 * 3600;
 const maxChannels = 16;
 const maxPageBytes = 128 * 1024;
@@ -39,10 +42,47 @@ function projectItem(item, playback) {
   };
 }
 
-export function createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference, now = Date.now }) {
+export function createGuideReader({ canonical, credentials, channelSchedule, libraryIndex, playbackReference, now = Date.now, elapsed = () => performance.now() }) {
   const cursorKey = randomBytes(32);
   const administratorCursors = new WeakMap();
-  let reading = false;
+  // Only projected item metadata is reusable. Keys include server, library
+  // and item ID. The authorized schedule filters those keys before lookup.
+  const cache = new Map();
+  let version;
+  function currentCache(window) {
+    const next = JSON.stringify([window.generation, window.scope]);
+    if (version !== next) {
+      cache.clear();
+      version = next;
+    }
+    return next;
+  }
+
+  // Share only the item lookup for an identical in-flight selection. Each
+  // reader still validates its own grant, cursor, expiry and response.
+  const scans = new Map();
+  async function scanItems(scope, sources, items) {
+    for await (const row of libraryIndex.readItems(scope)) {
+      const source = sources.get(row.providerServerId);
+      if (row.providerKind !== source?.kind || !source.libraries.includes(row.libraryId)) continue;
+      const key = scheduleItemKey(row);
+      if (items.has(key)) {
+        if (items.get(key)) fail('guide_unavailable');
+        items.set(key, projectItem(row, playbackReference(row)));
+      }
+    }
+    return items;
+  }
+
+  function pageItems(window, sources, items) {
+    const key = JSON.stringify([window.generation, window.scope, [...sources], [...items.keys()]]);
+    if (scans.has(key)) return scans.get(key);
+    if (scans.size >= 4) fail('guide_busy');
+    const scan = scanItems(window.scope, sources, items).finally(() => scans.delete(key));
+    scans.set(key, scan);
+    return scan;
+  }
+
   function readGuide(secret, query) {
     return read(query, verified => {
       const device = credentials.getScopedDevice(secret);
@@ -123,7 +163,6 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
     // The tag is scoped to the authenticated reader and exact guide window.
     // Renewing its validity only needs the current schedule and access checks.
     if (ifCacheTag === cacheTag) return { ...metadata(), unchanged: true };
-    if (reading) fail('guide_busy');
     let skip = 0;
     if (cursor) {
       const [position, digest] = cursor.split('.');
@@ -131,9 +170,11 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
       skip = Number(position);
     }
 
-    reading = true;
     try {
       const blocks = [], items = new Map(), selected = new Set();
+      const generation = currentCache(window);
+      const at = elapsed();
+      const missing = new Map();
       let seen = 0, more = false;
       for (const { channel, ratingKey, startSec, endSec } of window.airings(channelSet)) {
         const item = parseScheduleItemKey(ratingKey);
@@ -145,26 +186,36 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
           selected.add(channel.id);
         }
         if (seen++ < skip) continue;
-        if (blocks.length === pageSize) { more = true; break; }
+        if (blocks.length === pageSize) {
+          more = true;
+          // A miss already requires a full index pass. Collect a bounded
+          // set of upcoming keys during that pass for subsequent pages.
+          if (!missing.size || seen - skip > readAhead) break;
+          if (!items.has(ratingKey)) missing.set(ratingKey, null);
+          continue;
+        }
         const bundle = channel.bundle ? { id: text(channel.bundle.id, 64), name: text(channel.bundle.name, 128) } : undefined;
         blocks.push({ channel: { id: channel.id, number: channel.number, name: text(channel.name, 128), ...(bundle && { bundle }) },
           startSec, endSec, ratingKey });
-        items.set(ratingKey, null);
+        const cached = cache.get(ratingKey);
+        if (cached && cached.until > at) items.set(ratingKey, cached.item);
+        else missing.set(ratingKey, null);
       }
 
-      if (items.size) {
-        for await (const row of libraryIndex.readItems(window.scope)) {
-          const source = sources.get(row.providerServerId);
-          if (row.providerKind !== source?.kind || !source.libraries.includes(row.libraryId)) continue;
-          const key = scheduleItemKey(row);
-          if (items.has(key)) {
-            if (items.get(key)) fail('guide_unavailable');
-            items.set(key, projectItem(row, playbackReference(row)));
-          }
+      if (missing.size) {
+        const projected = await pageItems(window, sources, missing);
+        const until = elapsed() + cacheLifetimeMs;
+        const store = generation === version && window.isCurrent();
+        for (const [key, item] of projected) {
+          if (!item) continue;
+          items.set(key, item);
+          if (!store) continue;
+          cache.delete(key);
+          if (cache.size >= maxCachedItems) cache.delete(cache.keys().next().value);
+          cache.set(key, { item, until });
         }
-        if ([...items.values()].some(item => !item)) fail('guide_unavailable');
+        if (blocks.some(block => !items.has(block.ratingKey))) fail('guide_unavailable');
       }
-
       const next = skip + blocks.length;
       const page = { ...metadata(), nextCursor: more ? next + '.' + signature(next) : null,
         airings: blocks.map(({ ratingKey, ...block }) => ({ ...block, ...items.get(ratingKey) })) };
@@ -173,6 +224,6 @@ export function createGuideReader({ canonical, credentials, channelSchedule, lib
     } catch (error) {
       if (error instanceof GuideReadError) throw error;
       fail('guide_unavailable');
-    } finally { reading = false; }
+    }
   };
 }

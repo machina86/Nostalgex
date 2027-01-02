@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openChannelSchedule } from '../server/channel-schedule.mjs';
 import { bootstrapAdministrator, openCredentialStore } from '../server/credentials.mjs';
+import { scheduleItemKey } from '../server/schedule-item-key.mjs';
 import { createGuideReader } from '../server/guide-reader.mjs';
 import { createGuideHandler } from '../server/guide-http.mjs';
 import { createBrowserGuideSessions } from '../server/browser-guide-sessions.mjs';
@@ -94,8 +95,9 @@ try {
       await pause;
     },
   };
+  let elapsed = 0;
   const guide = createGuideReader({ canonical, credentials: store, channelSchedule: schedule, libraryIndex,
-    playbackReference: plexGuidePlaybackReference, now: () => now });
+    playbackReference: plexGuidePlaybackReference, now: () => now, elapsed: () => elapsed });
   equal(plexGuidePlaybackReference({ ...items[0], ratingKey: '../outside' }), null);
   for (const secret of [admin, 'invalid', legacy.token, old.token, invalidPrincipal.token]) {
     await rejects(() => guide(secret, dense), 'guide_access_required');
@@ -150,6 +152,39 @@ try {
   const sampleWindow = schedule.openWindow(dense.fromSec, dense.toSec);
   const sampleAirings = [...sampleWindow.airings(new Set(dense.channelIds))];
   const firstAiring = sampleAirings.find(airing => airing.startSec === page.airings[0].startSec);
+  // 960 distinct entries, 20 pages per browser. All pages retain the
+  // caller's own cache tag and cursor even when the index work is shared.
+  const lineup = Array.from({ length: 960 }, (_, i) => ({ ...items[0], ratingKey: String(i + 1) }));
+  let passes = 0;
+  const large = createGuideReader({ canonical, credentials: store, playbackReference: plexGuidePlaybackReference,
+    now: () => now, elapsed: () => elapsed,
+    libraryIndex: { async *readItems() { passes++; yield* lineup; } },
+    channelSchedule: { openWindow: () => ({ ...sampleWindow, *airings() {
+      for (const row of lineup) yield { ...firstAiring, ratingKey: scheduleItemKey(row) };
+    } }) } });
+  async function openBrowser(id) {
+    const actor = { id, scopeEpoch: scope.scopeEpoch, principal: 'fixture-principal', expiresAt: time() + 120, isCurrent: () => true };
+    const keys = [];
+    let cursor, tag;
+    do {
+      const part = await large.forBrowser(actor, { ...dense, cursor });
+      tag ??= part.cacheTag;
+      assert.equal(part.cacheTag, tag);
+      keys.push(...part.airings.map(row => row.playback.ratingKey));
+      cursor = part.nextCursor;
+    } while (cursor);
+    equal(keys, lineup.map(row => row.ratingKey));
+    return tag;
+  }
+  const [phoneTag, desktopTag] = await Promise.all([openBrowser('phone'), openBrowser('desktop')]);
+  equal(phoneTag !== desktopTag, true);
+  equal(passes, 2);
+  await openBrowser('another');
+  equal(passes, 2);
+  elapsed += 60_000;
+  await openBrowser('phone');
+  equal(passes, 4);
+
   const manyChannelsGuide = createGuideReader({ canonical, credentials: store, libraryIndex,
     playbackReference: plexGuidePlaybackReference, now: () => now, channelSchedule: {
       openWindow: () => ({ ...sampleWindow, *airings(channelIds) {
@@ -195,7 +230,18 @@ try {
     type === 'episode' && showKey === '22' && playback.ratingKey === '2'), true);
   equal(page.airings[0].showKey, undefined);
 
+  // Simultaneous starts share one scanner. Cache hits still bypass it.
+  elapsed += 60_000;
+  const beforeConcurrent = scans;
+  const concurrent = await Promise.all([guide(first.token, dense), guide(second.token, dense)]);
+  equal(scans, beforeConcurrent + 1);
+  equal(concurrent[0].airings, concurrent[1].airings);
+  equal(concurrent[0].cacheTag !== concurrent[1].cacheTag, true);
+  const warm = await guide(second.token, dense);
+  equal(warm.airings, concurrent[1].airings);
+  equal(scans, beforeConcurrent + 1);
   async function duringRead(secret, change, expected) {
+    elapsed += 60_000;
     const reached = new Promise(done => { started = done; });
     let resume;
     pause = new Promise(done => { resume = done; });
@@ -205,11 +251,26 @@ try {
     finally { started = pause = undefined; resume(); }
     await outcome;
   }
+  // A fifth distinct lookup backs off, but a matching reader can still join.
+  const busyReader = createGuideReader({ canonical, credentials: store, libraryIndex,
+    playbackReference: plexGuidePlaybackReference, now: () => now, channelSchedule: {
+      openWindow: from => ({ ...sampleWindow, generation: String(from), *airings() {
+        yield firstAiring;
+      } }),
+    } });
+  const inFlight = [1, 2, 3, 4].map(i => busyReader(first.token, { ...dense, fromSec: dense.fromSec - i }));
+  await rejects(() => busyReader(first.token, dense), 'guide_busy');
+  equal((await busyReader(second.token, { ...dense, fromSec: dense.fromSec - 1 })).airings.length, 1);
+  await Promise.all(inFlight);
+  let stillAllowed, otherSource;
   await duringRead(second.token, async () => {
-    await rejects(() => guide(first.token, dense), 'guide_busy');
+    stillAllowed = guide(first.token, dense);
+    otherSource = guide(other.token, dense);
     equal((await guide(first.token, { ...dense, ifCacheTag: page.cacheTag })).unchanged, true);
     await store.revokeDevice(admin, second.deviceId);
   }, 'guide_access_required');
+  equal((await stillAllowed).airings, page.airings);
+  equal((await otherSource).airings.every(row => row.title === 'Other Server Short'), true);
   await rejects(() => guide(second.token, dense), 'guide_access_required');
   await duringRead(first.token, () => { confirmed = false; }, 'guide_verification_pending');
   await rejects(() => guide(first.token, { ...dense, ifCacheTag: page.cacheTag }), 'guide_verification_pending');
@@ -220,7 +281,9 @@ try {
   await rejects(() => guide(first.token, dense), 'guide_unavailable');
   await schedule.update();
   await rejects(() => guide(first.token, { ...dense, cursor: page.nextCursor }), 'guide_cursor_stale');
+  const beforeReplacement = scans;
   const replacement = await guide(first.token, dense);
+  equal(scans, beforeReplacement + 1);
   equal(replacement.generation === page.generation, false);
   equal((await guide(first.token, { ...dense, ifCacheTag: page.cacheTag })).cacheTag, replacement.cacheTag);
 

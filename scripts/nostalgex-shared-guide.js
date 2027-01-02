@@ -3,6 +3,7 @@
   'use strict';
 
   async function readWindow(read, signal, previous, clock = Date.now, elapsed = () => performance.now()) {
+    const deadline = elapsed() + 40000;
     const fromSec = Math.floor(clock() / 1800000) * 1800;
     const window = { fromSec, toSec: fromSec + 10800 };
     const channels = new Map(), cursors = new Set();
@@ -19,9 +20,21 @@
           page = await read('guide', signal, query);
           break;
         } catch (error) {
-          const wait = 1000 + Math.random() * 500;
-          if (!cursor || error.code !== 'guide_busy' || attempt === 2 || elapsed() + wait >= expiresAt) throw error;
-          await new Promise(resolve => setTimeout(resolve, wait));
+          const limited = error.status === 429 && error.code === 'too_many_attempts' &&
+            Number.isInteger(error.retryAfter) && error.retryAfter > 0;
+          const wait = (limited ? error.retryAfter : 1) * 1000 + Math.random() * 500;
+          if ((!limited && error.code !== 'guide_busy') || attempt === 2 ||
+              elapsed() + wait >= Math.min(expiresAt, deadline)) throw error;
+          signal?.throwIfAborted();
+          await new Promise(resolve => {
+            const timer = setTimeout(done, wait);
+            function done() {
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', done);
+              resolve();
+            }
+            signal?.addEventListener('abort', done, { once: true });
+          });
           if (elapsed() >= expiresAt) throw error;
         }
       }

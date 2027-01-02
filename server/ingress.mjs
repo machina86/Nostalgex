@@ -45,7 +45,7 @@ function headersOf(request) {
 
 // One policy per protected route class/process. Both success and failure consume
 // an attempt. Never evict live peer buckets to make room for an attacker.
-export function createAttemptLimiter({ now = () => performance.now(), onLimit } = {}) {
+export function createAttemptLimiter({ now = () => performance.now(), onLimit, peerLimit = 30 } = {}) {
   let start = now(), total = 0, reported = false;
   const peers = new Map();
   return (peer) => {
@@ -65,7 +65,7 @@ export function createAttemptLimiter({ now = () => performance.now(), onLimit } 
     const key = address(peer);
     if (!key) deny(403, 'transport_denied');
     const count = (peers.get(key) || 0) + 1;
-    if (count > 30) exhausted();
+    if (count > peerLimit) exhausted();
     peers.set(key, count); // At most 120 entries, bounded by the global budget.
   };
 }
@@ -93,7 +93,7 @@ export function createLanHttpNetworks(value, lanAddress) {
 // Proxies MUST overwrite X-Forwarded-For/Proto, preserve Host for validation,
 // and strip all other forwarding headers.
 export function createIngressPolicy({ origins, allowLanHttp = false, allowHttpAdmin = true, browserLocalOrigin,
-  lanHttpNetworks, trustedProxyAddresses = [], trustedProxySocket = false, now, onLimit } = {}) {
+  lanHttpNetworks, trustedProxyAddresses = [], trustedProxySocket = false, now, onLimit, guidePages = false } = {}) {
   if (!Array.isArray(origins) || !origins.length || origins.length > 16
       || origins.some((value) => !origin(value)) || typeof allowLanHttp !== 'boolean' || typeof allowHttpAdmin !== 'boolean'
       || !Array.isArray(trustedProxyAddresses) || trustedProxyAddresses.length > 16
@@ -103,7 +103,9 @@ export function createIngressPolicy({ origins, allowLanHttp = false, allowHttpAd
   }
   const expected = new Set(origins.map(origin));
   const proxies = new Set(trustedProxyAddresses.map(address));
-  const limit = createAttemptLimiter({ now, onLimit });
+  // A paginated guide window can use up to 64 requests. Compose routes
+  // every browser through a single Unix peer. Keep the global 120 cap.
+  const limit = createAttemptLimiter({ now, onLimit, peerLimit: guidePages && trustedProxySocket ? 120 : 30 });
   return Object.freeze({
     authorize(request, { browser = false } = {}) {
       const remoteAddress = request.socket.remoteAddress;

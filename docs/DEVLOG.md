@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2027-01-01 (Concurrent guide startup)
+
+**Changed.** On feature/server-sync, a phone and desktop could exhaust the shared proxy limit and interrupt each other's index scans. The server now shares matching scans, allows four distinct scans and reuses up to 4,096 projected items for 60 seconds within one schedule and index generation. Each request still checks access. Only guide pages on the trusted Unix socket can use the full 120 requests per minute. The web tuner retries interrupted pages within the guide expiry.
+
+**Tested.** Two simultaneous 20-page fixture loads used two scans total. A third reader needed no new scan until expiry. Chromium and Firefox passed 172 checks each. Live startup time after a Docker rebuild is unmeasured.
+
 ## 2027-01-01 (Server Sync approval under load)
 
 **Changed.** On feature/server-sync, guide pages no longer consume the proxy's TV approval budget. Roku HTTP challenges and exchanges also have separate limits. Each group retains its per-peer and global caps. A rate-limited approval waits for the reset and retries once while the panel stays open. The server logs a bounded warning for rate limits and for a busy guide reader.

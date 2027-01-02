@@ -72,7 +72,12 @@ try {
     assert.throws(() => attempt(policy, path, '192.168.40.4'), { status: 429, code: 'too_many_attempts' });
     checks++;
   }
-  for (let i = 0; i < 30; i++) attempt(shared.ingress, 'browser/guide');
+  // Two browsers opening 20 pages apiece behind the same Compose proxy.
+  for (let page = 0; page < 20; page++) {
+    attempt(shared.ingress, 'browser/guide', '192.168.40.3');
+    attempt(shared.ingress, 'browser/guide', '192.168.40.4');
+  }
+  for (let i = 40; i < 120; i++) attempt(shared.ingress, 'browser/guide');
   limited(shared.ingress, 'admin/guide');
   limited(shared.ingress, 'guide');
   equal(attempt(shared.ingress, 'admin/roku/invite').origin, lan);

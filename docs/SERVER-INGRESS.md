@@ -53,9 +53,12 @@ or provider/library authorization.
 ## Resource limits and route integration
 
 Every authorization attempt consumes a monotonic fixed-window budget, including
-failures: thirty per socket peer per minute and 120 globally per policy. A proxy's
-clients share its socket-peer budget. There are at most 120 peer records; live
-entries are never evicted to admit new peers. IPv6 spelling changes and mapped
+failures. Each policy allows 120 requests globally per minute and normally
+30 per socket peer. Guide page reads on the trusted Unix socket can use the
+full 120 because all browsers share that socket and a single window can
+span 64 pages. Sign-in and approval limits stay at 30 per peer.
+A proxy's clients share its socket-peer budget. Up to 120 peer records are kept.
+Live entries are never evicted to admit new peers. IPv6 spelling changes and mapped
 IPv4 cannot reset a peer budget. Backward/invalid clocks fail closed. These are
 conservative starting bounds for sensitive route classes, not measured client
 polling budgets or a distributed denial-of-service defense. Keep a policy alive
@@ -65,11 +68,20 @@ The bundled runtime keeps separate budgets for control requests (including
 login, session creation and TV approval), guide page reads, Roku HTTP
 challenges and Roku HTTP exchanges. All clients behind the same proxy still
 share each budget. LAN Roku guide reads inside an exchange count against
-the exchange budget. A busy reader can separately return HTTP 503.
+the exchange budget.
+
+Each guide request checks current library access and the schedule version.
+A scan can collect metadata for up to 16 pages at once. The process reuses
+up to 4,096 projected items for 60 seconds, keyed by server, library and
+item ID. A change to the schedule generation, library index or lineup scope
+invalidates the cache. The server never caches complete HTTP responses or
+shares viewer cursors. Matching lookups can join the same scan. A fifth
+distinct concurrent scan returns HTTP 503. Browsers retry busy pages and
+honor the server's rate-limit delay while their window remains valid.
 
 For troubleshooting, run `docker compose logs --since 2h nostalgex-server`
 and look for `Server Sync: too_many_attempts` (HTTP 429, group and seconds
-until reset) or `Server Sync: guide_busy` (a concurrent guide read). Each
+until reset) or `Server Sync: guide_busy` (all four scans in use). Each
 budget logs once per exhausted window. Concurrent reads log at most once
 per minute. Neither warning includes request data. The browser retries a TV
 approval once after an explicit ingress limit, provided the panel stays open.

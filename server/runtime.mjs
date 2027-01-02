@@ -65,7 +65,7 @@ function list(value) {
 // One long-lived budget per route class. Exact paths only, with the same
 // header, socket, origin and transport checks for every class.
 function pollingIngress(options, paths, regularName, pollingName) {
-  const policy = name => createIngressPolicy({ ...options, onLimit: retryAfter =>
+  const policy = name => createIngressPolicy({ ...options, guidePages: name === 'guide', onLimit: retryAfter =>
     console.warn(`Server Sync: too_many_attempts group=${name} retryAfterSec=${retryAfter}`) });
   const regular = policy(regularName);
   const polling = policy(pollingName);

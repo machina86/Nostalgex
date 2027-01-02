@@ -3150,7 +3150,10 @@
             return;
           }
         }
-        if (error.status === 429) delay = 12000 + Math.random() * 4000;
+        if (error.status === 429) {
+          delay = error.retryAfter > 0 && error.retryAfter <= 60 ?
+            error.retryAfter * 1000 + Math.random() * 500 : 12000 + Math.random() * 4000;
+        }
         if (!state.snapshot) state.message = 'Shared guide unavailable. Retrying…';
         else if (error.code === 'guide_unavailable') {
           state.message = state.snapshot.revision === state.view?.configRevision ? 'Waiting for the updated shared guide…' :
