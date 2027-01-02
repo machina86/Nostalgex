@@ -37,7 +37,8 @@ async function readManifest(path) {
         footer.items < 0 || footer.items > maxItems || !Number.isSafeInteger(footer.collectionRecords) ||
         footer.collectionRecords < 0 || footer.collectionRecords > maxCollectionRecords ||
         !Number.isSafeInteger(footer.completedAt) || footer.completedAt < 0) fail('index_storage_unavailable');
-    return { version: header.version, configRevision: header.configRevision, scopeEpoch: header.scopeEpoch, generation: header.generation,
+    return { version: header.version, sourceCodecs: header.sourceCodecs === true,
+      configRevision: header.configRevision, scopeEpoch: header.scopeEpoch, generation: header.generation,
       items: footer.items, collectionRecords: footer.collectionRecords, completedAt: footer.completedAt };
   } finally { await file.close(); }
 }
@@ -53,7 +54,7 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
 
   async function build(verified) {
     const scope = { configRevision: verified.configRevision, scopeEpoch: verified.scopeEpoch };
-    const header = { version: 2, ...indexScope(scope), generation: randomUUID() };
+    const header = { version: 2, sourceCodecs: true, ...indexScope(scope), generation: randomUUID() };
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(30 * 60_000)]);
     let items = 0, collectionRecords = 0, childKeys = 0, bytes = 0, file, installed = false;
     async function check() {
@@ -116,7 +117,11 @@ export async function openLibraryIndex({ dataDirectory, canonical, scan, onAcces
   function update() {
     if (closed || storageFailed) return;
     const verified = canonical.getVerifiedLineup();
-    if (!verified || (sameScope(manifest, indexScope(verified)) && now() >= manifest.completedAt && now() - manifest.completedAt < maxAge)) return;
+    if (!verified) return;
+    // Pre-codec indexes still serve the guide until a replacement is ready.
+    // Mark the scan rather than checking rows, since Plex may omit both codecs.
+    if (manifest?.sourceCodecs && sameScope(manifest, indexScope(verified)) &&
+        now() >= manifest.completedAt && now() - manifest.completedAt < maxAge) return;
     if (operation) {
       if (!sameScope(activeScope, verified)) pending = true;
       return operation;

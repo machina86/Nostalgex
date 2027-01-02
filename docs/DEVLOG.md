@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2027-01-01 (Refresh shared codec metadata after upgrade)
+
+**Changed.** On feature/server-sync, a recent index could keep both codecs at Unknown for up to a day after updating. Server Sync now refreshes older indexes after Plex access is verified. A marker on the new index prevents repeated scans when Plex omits codecs.
+
+**Tested.** A fixture reproduced the stale index. The old data stayed readable after a failed scan, a successful retry populated the fields, and a restart reused the refreshed index.
+
 ## 2027-01-01 (Shared guide source codecs)
 
 **Changed.** On feature/server-sync, Playback Information showed Unknown for both codecs because the Plex scan and shared guide omitted them. The index now keeps recognized codec names for the first media version and passes them to Roku and the web tuner. The guide still excludes file paths. Playback selection and activity reporting are unchanged.

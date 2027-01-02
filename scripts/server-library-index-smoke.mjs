@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openLibraryIndex } from '../server/library-index.mjs';
@@ -149,6 +149,34 @@ try {
   equal(membership.flatMap(row => row.childKeys), movies.map(movie => movie.ratingKey));
   equal(membership.every(row => row.libraryId === '1' && row.providerServerId === grant.providerServerId && row.collectionId === '700'), true);
   equal(requests.some(r => r.path.includes('/collections/701/') || r.path.includes('/sections/3/')), false);
+  // Simulate a still-fresh pre-codec index. It remains readable through a
+  // failed upgrade, then gets replaced without waiting for the daily refresh.
+  await index.close();
+  const legacy = (await readFile(file, 'utf8')).trimEnd().split('\n').map(line => {
+    const row = JSON.parse(line);
+    delete row.sourceCodecs;
+    delete row.videoCodec;
+    delete row.audioCodec;
+    return JSON.stringify(row);
+  }).join('\n') + '\n';
+  await writeFile(file, legacy);
+  index = await open();
+  mode = 'outage';
+  const beforeUpgrade = requests.length;
+  await index.update();
+  equal(requests.length > beforeUpgrade, true);
+  equal(await readFile(file, 'utf8'), legacy);
+  equal((await read()).length, 57);
+  await index.close();
+  mode = 'ok';
+  index = await open();
+  await index.update();
+  equal((await read())[0].videoCodec, 'hevc');
+  await index.close();
+  index = await open();
+  const afterUpgrade = requests.length;
+  await index.update();
+  equal(requests.length, afterUpgrade);
   const replacement = await readFile(file, 'utf8');
   await index.close(); base = scope();
   index = await openLibraryIndex({ dataDirectory, canonical, async scan(_, { append }) {

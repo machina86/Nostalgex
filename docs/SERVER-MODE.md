@@ -111,9 +111,11 @@ Clients keep using the previous guide during a temporary busy response or
 access check until its authorized validity expires.
 
 **Playback Information** shows the source video and audio codecs from the
-first Plex media version when available. After an upgrade, an existing index
-gains these fields on the next successful library refresh, normally within
-24 hours. Missing or unrecognized codecs appear as **Unknown**. These labels
+first Plex media version when available. After an upgrade, the server refreshes an
+older index once Plex access is verified, even if the index is less than a
+day old. The old index stays readable until the scan succeeds. Tune again
+after the updated guide arrives to see the new fields. Missing or unrecognized
+codecs appear as **Unknown**. These labels
 do not identify whether Plex copied or converted the stream. Shared Roku
 playback skips the activity tracker, so these labels work without Now Playing
 or watch history reports.
