@@ -1,4 +1,5 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
+import { sourceCodecs } from './source-codecs.mjs';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { allowsLibraryRead } from './access-policy.mjs';
@@ -29,6 +30,7 @@ function projectItem(item, playback) {
   const showKey = playback.providerKind === 'plex' && typeof item.showKey === 'string' &&
     /^\d{1,24}$/.test(item.showKey) && item.showKey !== playback.ratingKey ? item.showKey : undefined;
   return {
+    ...sourceCodecs(item),
     type: item.type, title: text(item.title, 192), contentRating: text(item.contentRating, 32),
     ...(item.type === 'episode' ? { episodeTitle: text(item.episodeTitle, 128),
       season: positiveInt(item.season) ? item.season : 0, episode: positiveInt(item.episode) ? item.episode : 0,

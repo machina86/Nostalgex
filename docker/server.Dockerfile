@@ -2,7 +2,7 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY server/ ./server/
-COPY scripts/nostalgex-server-resolve.js ./scripts/nostalgex-server-resolve.js
+COPY scripts/nostalgex-server-resolve.js scripts/nostalgex-playback-info.js ./scripts/
 COPY scripts/nostalgex-collections.js scripts/nostalgex-channel-filter.cjs scripts/nostalgex-daily-manifest.js ./scripts/
 COPY scripts/nostalgex-franchise-builder.js scripts/nostalgex-franchise-lineup.js ./scripts/
 COPY channels.json channels-memberships.json franchises.json ./

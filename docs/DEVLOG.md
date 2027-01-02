@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2027-01-01 (Shared guide source codecs)
+
+**Changed.** On feature/server-sync, Playback Information showed Unknown for both codecs because the Plex scan and shared guide omitted them. The index now keeps recognized codec names for the first media version and passes them to Roku and the web tuner. The guide still excludes file paths. Playback selection and activity reporting are unchanged.
+
+**Tested.** The server index and guide fixtures, Chromium pairing checks, Roku interpreter checks and isolated backend image passed. A live Plex refresh and TV display check remain open.
+
 ## 2027-01-01 (Server Sync web tuner merge)
 
 **Changed.** On feature/server-sync, merged upstream main through 452e49a1. The web tuner now requests the selected Plex file while keeping the stream settings used by Server Sync. Repeated clicks share one server lookup, and a lookup that finishes after an account change cannot add a server to the new session.

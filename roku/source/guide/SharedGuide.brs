@@ -52,6 +52,7 @@ function NxSharedGuide(page as Dynamic, sourceId as String, serverIndex as Integ
         block = {
             startSec: airing.startSec, endSec: airing.endSec,
             ratingKey: key, serverIndex: serverIndex, type: airing.type,
+            videoCodec: NxToStr(airing.videoCodec), audioCodec: NxToStr(airing.audioCodec),
             line: line, title: title, episodeTitle: episodeTitle,
             seasonNumber: NxNumberOr0(airing.season), episodeNumber: NxNumberOr0(airing.episode),
             contentRating: NxToStr(airing.contentRating), summary: "", year: "",

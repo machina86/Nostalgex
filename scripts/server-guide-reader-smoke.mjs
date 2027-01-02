@@ -44,7 +44,7 @@ const item = (resource, libraryId, title, genre, duration, contentRating = 'PG',
   ratingKey, duration, contentRating, serverToken: 'fixture-media-secret', serverUrl: 'https://hidden.example',
 });
 const items = [
-  item('source-one', '1', 'Authorized Short', 'Comedy', 1),
+  { ...item('source-one', '1', 'Authorized Short', 'Comedy', 1), videoCodec: 'hevc', audioCodec: 'eac3' },
   item('source-one', '2', 'Restricted Short', 'Comedy', 1),
   item('source-two', '1', 'Other Server Short', 'Comedy', 1),
   { ...item('source-one', '1', 'Authorized Series', 'Drama', 80, 'PG', '2'), type: 'episode',
@@ -108,6 +108,7 @@ try {
   const page = await guide(first.token, dense);
   equal(page.airings.length, 48);
   equal(page.airings.every(airing => airing.title === 'Authorized Short'), true);
+  equal([page.airings[0].videoCodec, page.airings[0].audioCodec], ['hevc', 'eac3']);
   equal(page.airings[0].playback, { providerKind: 'plex', providerServerId: 'source-one', libraryId: '1',
     ratingKey: '1', metadataPath: '/library/metadata/1' });
   equal(page.validUntil, page.serverTimeSec + 60);
@@ -187,6 +188,7 @@ try {
   const overnight = request('2025-11-03T04:50:00Z', '2025-11-03T05:20:00Z', 70002);
   const overnightPage = await guide(first.token, overnight);
   const midnight = seconds('2025-11-03T05:00:00Z');
+  equal(overnightPage.airings.every(row => !('videoCodec' in row) && !('audioCodec' in row)), true);
   equal(overnightPage.airings.some(block => block.startSec < midnight && block.endSec > midnight), true);
   equal(overnightPage.airings.every(block => block.endSec - block.startSec === 4800), true);
   equal(overnightPage.airings.every(({ type, showKey, playback }) =>

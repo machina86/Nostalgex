@@ -57,6 +57,8 @@
         if (!channels.has(channel.id)) channels.set(channel.id, { id: channel.id, number: channel.number,
           name: channel.name, bundleId: channel.bundle?.id, enabled: true, shared: true, schedule: [], _manifestBlocks: [] });
         const item = { title, shared: true, episodeTitle: typeof episodeTitle === 'string' ? episodeTitle : '',
+          videoCodec: typeof airing.videoCodec === 'string' ? airing.videoCodec : '',
+          audioCodec: typeof airing.audioCodec === 'string' ? airing.audioCodec : '',
           type: airing.type, seasonNumber: airing.season, episodeNumber: airing.episode, contentRating: airing.contentRating,
           ratingKey: playback.ratingKey, serverID: playback.providerServerId, startSec, endSec, duration: (endSec - startSec) / 60 };
         if (item.type === 'episode' && typeof showKey === 'string' && /^\d{1,24}$/.test(showKey) &&

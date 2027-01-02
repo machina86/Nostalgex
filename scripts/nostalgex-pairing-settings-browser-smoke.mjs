@@ -43,7 +43,7 @@ async function fixture({ selfhost = true, origin = base, available = true, admin
     if (body.ifCacheTag === cacheTag) return { ...metadata, unchanged: true };
     const airings = [{ title: revised && !body.cursor ? 'Updated program' : title,
         channel: { id: guideChannelId, number: 12, name: 'Shared Channel' }, startSec, endSec: startSec + (body.cursor ? 600 : 630),
-        type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }];
+        videoCodec: 'hevc', audioCodec: 'eac3', type: 'movie', playback: { providerKind: 'plex', providerServerId: 'fixture-plex', ratingKey: '42', metadataPath: '/library/metadata/42' } }];
     if (guideShowKey && !body.cursor) Object.assign(airings[0], { type: 'episode', showKey: guideShowKey });
     if (guideFranchises && !body.cursor) {
       airings.push({ ...airings[0], channel: { id: 100, number: 300, name: 'STAR WARS' } });
@@ -659,6 +659,10 @@ try {
   await viewer.page.locator('#grid-body').getByText('Live <Fixture>', { exact: true }).waitFor({ state: 'attached' });
   await viewer.page.locator('#grid-body').getByText('The next program', { exact: true }).waitFor({ state: 'attached' });
   equal(await viewer.page.getByRole('button', { name: 'Open Server Sync Settings' }).count(), 0);
+  equal(await viewer.page.evaluate(() => {
+    const item = sharedTuner.snapshot.channels[0]._manifestBlocks[0].item;
+    return [item.videoCodec, item.audioCodec];
+  }), ['hevc', 'eac3']);
   const beforeRefresh = viewer.paths.filter(row => row.path === 'guide').length;
   equal(await viewer.page.evaluate(async () => {
     const { channels, expiresAt } = sharedTuner.snapshot;

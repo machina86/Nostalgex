@@ -1,4 +1,5 @@
 // Copyright (c) 2024 Chad Mueller / Muell Haus Inc., MIT License.
+import { sourceCodecs } from './source-codecs.mjs';
 import { createPlexJsonClient, PlexAccessError } from './plex-client.mjs';
 import { createPlexSelectionReader } from './plex-selection.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -44,7 +45,7 @@ function program(row, library, source, show) {
   const musicSection = /music.?video|^music$|^mv[s]?$/i.test(library.name.trim());
   const musicVideo = musicSection || (!show && duration <= 10 && metadata.genres.some(genre => /music/i.test(genre)));
   const season = number(row.parentIndex), episode = number(row.index);
-  return { ...metadata, title: metadata.title || 'Unknown', type: show ? 'episode' : 'movie',
+  return { ...metadata, ...sourceCodecs(row.Media?.[0]), title: metadata.title || 'Unknown', type: show ? 'episode' : 'movie',
     providerKind: source.providerKind, providerServerId: source.providerServerId, libraryId: library.id, ratingKey: String(row.ratingKey),
     librarySource: musicVideo ? 'musicVideo' : show ? 'tv' : 'movie', duration,
     genres: musicSection && !metadata.genres.some(genre => /music/i.test(genre)) ? [...metadata.genres, 'Music Video'] : metadata.genres,

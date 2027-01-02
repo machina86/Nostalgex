@@ -180,6 +180,10 @@ sub Main()
                 print "PREVIEW FAILED bundle on a later page was not a sidebar target"
                 return
             end if
+            if block.videoCodec <> "hevc" or block.audioCodec <> "eac3" or channels[17].blocks[0].videoCodec <> "" then
+                print "PREVIEW FAILED source codecs or legacy airing"
+                return
+            end if
             if block.ratingKey <> "123" or block.serverIndex <> 2 or block.partKey <> invalid or block.line <> "Fixture" then
                 print "PREVIEW FAILED wrong mapped airing"
                 return
@@ -304,6 +308,8 @@ function NxServerRequest(method as String, url as String, headers as Object, bod
             if query.cursor <> cursor or query.fromSec <> test.fromSec then return { code: 422, json: invalid }
             page.airings.Push(fixtureAiring(51, query.fromSec + 600, query.fromSec + 1200, sourceId))
             laterAiring = fixtureAiring(68, query.fromSec, query.fromSec + 600, sourceId)
+            laterAiring.Delete("videoCodec")
+            laterAiring.Delete("audioCodec")
             laterAiring.channel.bundle = { id: "later", name: "Later Bundle" }
             page.airings.Push(laterAiring)
         else if test.name = "cached-guide" and test.guideReads = 3 then
@@ -361,7 +367,7 @@ end function
 
 function fixtureAiring(id as Integer, startSec as LongInteger, endSec as LongInteger, sourceId as String) as Object
     return {
-        title: "Fixture", type: "movie", startSec: startSec, endSec: endSec,
+        videoCodec: "hevc", audioCodec: "eac3", title: "Fixture", type: "movie", startSec: startSec, endSec: endSec,
         channel: { id: id, number: id - 40, name: "Fixture channel", bundle: { id: "fixture", name: "Fixture Bundle" } },
         playback: { providerKind: "plex", providerServerId: sourceId, ratingKey: "123", metadataPath: "/library/metadata/123", partKey: "/ignored" }
     }

@@ -110,6 +110,14 @@ unchanged device grant extends access without forcing a fresh guide download.
 Clients keep using the previous guide during a temporary busy response or
 access check until its authorized validity expires.
 
+**Playback Information** shows the source video and audio codecs from the
+first Plex media version when available. After an upgrade, an existing index
+gains these fields on the next successful library refresh, normally within
+24 hours. Missing or unrecognized codecs appear as **Unknown**. These labels
+do not identify whether Plex copied or converted the stream. Shared Roku
+playback skips the activity tracker, so these labels work without Now Playing
+or watch history reports.
+
 On Roku, a program already playing through Plex can finish while the app
 refreshes an expired guide in the background. Pressing Back opens the guide
 and keeps the program playing in the preview. The **Shared TV guide** bar
