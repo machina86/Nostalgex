@@ -3,6 +3,12 @@
 Why things changed, and what state they were left in. Newest first.
 Commits carry the detail of *what*; this carries the *why*.
 
+## 2027-01-01 (Server Sync web tuner merge)
+
+**Changed.** On feature/server-sync, merged upstream main through 452e49a1. The web tuner now requests the selected Plex file while keeping the stream settings used by Server Sync. Repeated clicks share one server lookup, and a lookup that finishes after an account change cannot add a server to the new session.
+
+**Tested.** Chromium passed 24 checks covering the account button, server switching and Plex file selection.
+
 ## 2027-01-01 (Server Sync upstream merge)
 
 **Changed.** On feature/server-sync, merged upstream main through 895f0df2. Shared guides keep their published days when a server upgrades from schedule schema 5. A rescan previously rebuilt those days with the new film rotation and could change what was already on air. New days use upstream's rotation. Standalone tuners keep upstream's cache rules.
@@ -436,6 +442,18 @@ Release 19 loads 50,000 items on the 512 MB limit with about 30 MB to spare, and
 
 **Next.** Cut with the next Android release.
 
+## 2026-12-27 (web tuner: a Plex title with two files plays the one that was chosen)
+
+**Why.** The scan keeps the version with the highest bitrate, as the Apple TV does. When a title needed a server stream, the request always said `mediaIndex=0`, and the audio and subtitle tracks were always read from the first version. With a 720p file listed before a 4K one, the 720p file played. A 4K file that could have played as it is was sent through the server because of the other file's tracks.
+
+**Changed.**
+- `plex-tuner.html`: the chosen version is found by its part key in the item's metadata, which is already read before a title plays. Its tracks are used, and its place in the list goes in the stream request. Saved libraries need no new read.
+- `scripts/plex-file-version-browser-smoke.mjs` (`npm run test:plex-file-version`): titles with the big file first, second and alone, with the audio and subtitle settings. Six of its nine checks fail without the change.
+
+**Half-done.** When the server does not send the metadata within 2.5 seconds, the first version is streamed, as before. Roku also always sends `mediaIndex=0` (`roku/source/plex/PlexPlayback.brs`). It was read, not run, and is not changed here.
+
+**State.** Checked in headless Chromium against a stub server. Not tried with a real Plex server. Viewers with two versions will now get the bigger file, so the server may have more to convert.
+
 ## 2026-12-26 (Android: the channel filter lets go of item facts a slice at a time, I-153)
 
 **Shipped.** On main, not in a released Android app yet.
@@ -752,6 +770,16 @@ Release 19 loads 50,000 items on the 512 MB limit with about 30 MB to spare, and
 
 **State.** 55 screens (the guide, Settings, the sign-in page) at phone, phone landscape, tablet, desktop and 960x540, compared before and after: identical, pixel for pixel. The sign-in screen, its error and waiting states, and the landing page's three palettes follow from the declaration comparison, not from screenshots of every state.
 
+## 2026-12-27 (web tuner: SIGN OUT no longer starts a Plex sign-in)
+
+**Why.** The account button in Settings had two click handlers, one in the HTML and one added by the script. SIGN OUT signed out with the first, and the second then found nobody signed in and asked plex.tv for a code. The viewer who had just signed out, of Jellyfin and Emby too, was shown ENTER THIS CODE AT PLEX.TV/LINK. CONNECT WITH PLEX asked for two codes and kept asking plex.tv about both.
+
+**Changed.**
+- `plex-tuner.html`: the handler in the HTML is gone. The one in the script is the same choice.
+- `scripts/account-button-browser-smoke.mjs` (`npm run test:account-button`): signs out of a Jellyfin stub and starts a Plex sign-in against a stub plex.tv. Four of its seven checks fail without the change.
+
+**State.** Checked in headless Chromium. Not tried with a real server.
+
 ## 2026-12-26 (web tuner: two Plex servers whose titles share ids each keep their own programmes)
 
 **Why.** A Plex ratingKey is a small number that is only unique on its own server, so two servers in one guide have many titles that share one. The web tuner stored a day's programmes by that number alone. On a channel holding both, every shared number came back as the title of the server read last: the other server's title never aired, and the one that did sat in a slot of the wrong length. With 60 films on each of two servers under the same numbers, 9 of 15 programmes in the next 24 hours had the other film's slot, and only one server's films were on. The Apple TV has the server in the id (`PlexAPIService.compositeID`).
@@ -765,6 +793,18 @@ Release 19 loads 50,000 items on the 512 MB limit with about 30 MB to spare, and
 **Not changed.** The rule that one title is not on two channels at the same moment (`resolveConflicts`, `findConflict`) compares ratingKeys on the Apple TV too, so it can still take two different titles for one. Android's scheduler stores ratingKeys as well; whether its items already carry the server in them was not checked.
 
 **State.** Checked with generated libraries, not with two real servers. The golden files from the Apple TV still match byte for byte.
+
+## 2026-12-27 (web tuner: a server switched on in Settings is added once, and not after a sign-out)
+
+**Why.** Switching a Plex server on looks for its address first. That can take 5 seconds, and nothing on screen says so. A second press in that time added the server twice, so each of its titles was in the library twice. Signing out in that time did not stop it either: the server was added after the sign-out, its library was read and saved, and a channel came on.
+
+**Changed.**
+- `plex-tuner.html`: a press on a server that is already being looked for does nothing, and an address that is found after a sign-out is dropped.
+- `scripts/server-switch-browser-smoke.mjs` (`npm run test:server-switch`): one press, on and off again, two quick presses, and a sign-out in between. Five of its eight checks fail without the change.
+
+**Half-done.** The row still does not show that a server is being looked for, and a server that cannot be reached is only named in the console.
+
+**State.** Checked in headless Chromium against stub servers. Not tried with a real Plex account.
 
 ## 2026-12-25 (repo: checkouts with CRLF or without symlinks)
 

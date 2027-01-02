@@ -783,7 +783,7 @@
       <div class="config-section-label" id="cfg-account-label" style="margin-top: 28px;">PLEX ACCOUNT</div>
       <div class="cfg-row" id="config-plex-status">
         <div class="cfg-row-title" id="cfg-server-name">Not connected</div>
-        <button class="plex-btn" id="cfg-plex-btn" style="font-size: var(--fs-cap); padding: 12px 22px;" onclick="if(plexConnected){signOut()}else{startPlexAuth()}">CONNECT WITH PLEX</button>
+        <button class="plex-btn" id="cfg-plex-btn" style="font-size: var(--fs-cap); padding: 12px 22px;">CONNECT WITH PLEX</button>
       </div>
       <section id="cfg-device-pairing" style="margin-top: 28px;" hidden>
         <div class="config-section-label">SERVER SYNC</div>
@@ -4426,7 +4426,7 @@
         activeTranscodeSession = { backend: request.backend, id: transcodeSessionId, serverUrl: itemServerUrl, token: itemServerToken };
         streamUrl = `${itemServerUrl}/video/:/transcode/universal/start.m3u8`
           + `?path=${encodeURIComponent('/library/metadata/' + item.ratingKey)}`
-          + `&mediaIndex=0&partIndex=0&protocol=hls`
+          + `&mediaIndex=${plexStreams ? plexStreams.mediaIndex : 0}&partIndex=0&protocol=hls`
           + `&directPlay=0&directStream=1`
           + `&offset=${Math.floor(item.offsetSeconds || 0)}`
           + `&copyts=1&X-Plex-Token=${itemServerToken}`
@@ -6441,8 +6441,12 @@
       if (!res.ok) return null;
       const data = await res.json();
       const meta = ((data.MediaContainer || {}).Metadata || [])[0];
-      const part = meta && meta.Media && meta.Media[0] && meta.Media[0].Part && meta.Media[0].Part[0];
-      const out = { audio: [], subtitles: [] };
+      // The version the scan chose (pickBestVersion), known by its part: its tracks, and its place in the server's list for a
+      // server stream. The first one when the file has been replaced since.
+      const versions = (meta && meta.Media) || [];
+      const mediaIndex = Math.max(0, versions.findIndex(m => m.Part && m.Part[0] && m.Part[0].key === item.partKey));
+      const part = versions[mediaIndex] && versions[mediaIndex].Part && versions[mediaIndex].Part[0];
+      const out = { audio: [], subtitles: [], mediaIndex };
       for (const st of ((part && part.Stream) || [])) {
         const lang = String(st.languageCode || '').toLowerCase();
         if (st.streamType === 2) {
@@ -9160,6 +9164,8 @@
     }
   }
 
+  // The servers whose address is being looked for, which takes up to 5 seconds: a second press in that time does nothing.
+  const serversBeingAdded = new Set();
   async function toggleServerInSettings(machineIdentifier, serverName) {
     await syncServerChoice();   // another tab may have changed the choice since this one last looked
     const server = discoveredServers.find(s =>
@@ -9177,9 +9183,12 @@
         machineIdentifier ? s.machineIdentifier !== machineIdentifier : s.name !== serverName
       );
     } else {
+      if (serversBeingAdded.has(server)) return;
+      serversBeingAdded.add(server);
       const token = server.accessToken || plexToken;
       const currentToken = plexToken;
-      const conn = await findWorkingConnection(server, token);
+      let conn;
+      try { conn = await findWorkingConnection(server, token); } finally { serversBeingAdded.delete(server); }
       if (!plexConnected || plexToken !== currentToken || !discoveredServers.includes(server)) return;
       if (!conn) {
         console.warn(`[Nostalgex] Cannot reach ${server.name}`);
